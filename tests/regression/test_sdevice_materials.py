@@ -440,6 +440,32 @@ class FailClosedTest(unittest.TestCase):
                                     band_edge_sensitive=True, allow_lossy=True)
         self.assertEqual([("Bandgap", "Bgn2Chi")], [(x["section"], x["parameter"]) for x in result.report["lossy"]])
 
+    def test_bennett_wilson_schottky_imports_bgn_partition(self) -> None:
+        with _tmpdir() as tmp:
+            for fraction in (0., 0.5, 1.):
+                with self.subTest(fraction=fraction):
+                    par = _write_par(Path(tmp), f"Bandgap {{\n Bgn2Chi = {fraction}\n}}\n")
+                    result = mat.emit_materials(par, active_models=["BennettWilson"],
+                                                temperature_K=300., mesh_materials=["Si"],
+                                                band_edge_sensitive=True, schottky_work_function=True)
+                    silicon = _material(result, "Si")
+                    self.assertEqual([], result.report["lossy"])
+                    self.assertEqual(fraction, silicon["schottky_bgn_to_affinity"])
+                    self.assertAlmostEqual(4.072740384615385, silicon["schottky_affinity_eV"])
+                    self.assertEqual([], sv.collect_errors(SCHEMA, result.materials))
+
+    def test_work_function_schottky_imports_thermal_affinity_without_bgn(self) -> None:
+        with _tmpdir() as tmp:
+            par = _write_par(Path(tmp), "* Use the default material parameters.\n")
+            result = mat.emit_materials(par, active_models=["SRH"], temperature_K=300.,
+                                        mesh_materials=["Si"], band_edge_sensitive=True,
+                                        schottky_work_function=True)
+        silicon = _material(result, "Si")
+        self.assertAlmostEqual(4.072740384615385, silicon["schottky_affinity_eV"])
+        self.assertEqual(4.05, silicon["electron_affinity_eV"])
+        self.assertNotIn("schottky_bgn_to_affinity", silicon)
+        self.assertEqual([], sv.collect_errors(SCHEMA, result.materials))
+
     def test_missing_section_for_active_model_is_e404(self) -> None:
         with _tmpdir() as tmp:
             par = _write_par(Path(tmp), 'Material = "Silicon" {\nEpsilon\n{\n  epsilon = 11.7  # [1]\n}\n}\n')

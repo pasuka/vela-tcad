@@ -63,7 +63,8 @@ def _stage_pn2d(catalog, reference, entries):
             (inputs / ORIGINAL).write_text(original, encoding="utf-8")
         pn2d.stage_inputs(source, inputs, deck, spec, experiment, branch)
         solver = "umfpack" if kind == "bv" or branch == "forward" else "sparselu"
-        arguments = pn2d.sdevice_arguments(deck, compensated=kind != "0v")
+        arguments = pn2d.sdevice_arguments(deck, compensated=kind != "0v",
+                                           variant_diagnostics=experiment is not None)
         entries[key] = _entry(name, deck, key, arguments[:-1], solver, **shorthand)
 
 
@@ -84,9 +85,13 @@ def _stage_u2022(catalog, entries):
         inputs = catalog / key
         u2022.stage_inputs(family, inputs, stem, [grid_dir / f"{grid}.{ext}" for ext in ("grd", "dat")])
         deck = f"{stem}.cmd"
-        shutil.copyfile(family / deck, inputs / ORIGINAL)
+        original = family.parent / "source" / deck
+        shutil.copyfile(original, inputs / ORIGINAL)
+        arguments = COMPATIBLE_ARGS
+        if case in ("schottky_iv", "bjt_m1"):
+            arguments = [*arguments, "--diagnostic", "terminal-balance"]
         entries[key] = _entry(
-            label, deck, ctest, COMPATIBLE_ARGS, "pardiso_mkl" if case == "bjt_m1" else "umfpack",
+            label, deck, ctest, arguments, "pardiso_mkl" if case == "bjt_m1" else "umfpack",
         )
 
 
@@ -102,7 +107,7 @@ def stage_catalog(catalog, staging):
     shutil.copytree(work / "inputs", inputs)
     shutil.copyfile(bvmethods.FAMILY / "source" / bvmethods.DECK, inputs / ORIGINAL)
     entries[key] = _entry(
-        "BVMethods Full Breakdown", bvmethods.DECK, key, [*COMPATIBLE_ARGS, "--allow-lossy"],
+        "BVMethods Full Breakdown", bvmethods.DECK, key, bvmethods.sdevice_arguments(),
         "pardiso_mkl", stop_criterion="current",
     )
     return entries

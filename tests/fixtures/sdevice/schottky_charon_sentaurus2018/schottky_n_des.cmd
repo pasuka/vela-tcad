@@ -13,7 +13,8 @@ Electrode {
 }
 
 File {
-  Grid="schottky_n_msh.tdr"
+  Grid="schottky_n_msh.grd"
+  Parameter="models.par"
   Plot="schottky_n_des.tdr"
   Current="schottky_n_iv"
   Output="schottky_n_des.log"
@@ -23,23 +24,17 @@ Physics {
   Recombination(SRH)
 }
 
-Plot {
-  Potential ElectricField/Vector SpaceCharge
-  eDensity hDensity eCurrent/Vector hCurrent/Vector
-  eQuasiFermi hQuasiFermi
-  DonorConcentration AcceptorConcentration Doping
-  ConductionBandEnergy ValenceBandEnergy BandGap
-  SRH eMobility hMobility
-}
+Plot { Potential }
 
 Math {
+  PlotExplicit
   Extrapolate
   RelErrControl
   Digits=6
   ErrRef(Electron)=1.0e8
   ErrRef(Hole)=1.0e8
   Iterations=25
-  NotDamped=50
+  NotDamped=100
   NumberOfThreads=4
   ExitOnFailure
 }

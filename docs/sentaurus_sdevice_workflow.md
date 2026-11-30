@@ -71,7 +71,45 @@ vela device [选项] <name_des.cmd | name_des | name>
 预留检查先于 `-v`、`-P`、`--check`；`-h` 仍正常显示帮助。未知选项仍拒绝，不能静默忽略。
 迁移旧命令：输入检查使用 `--check`；设置线程数使用 `--threads N`。
 Vela 自有选项：`--check`、`--allow-lossy`、`--keep-intermediate/--no-keep-intermediate`、
-`--vtu-binary`、`--plot-final-only`。
+`--vtu-binary`、`--plot-final-only`、`--diagnostic`。
+Use repeatable `--diagnostic terminal-balance`, `--diagnostic continuity-balance`,
+`--diagnostic transport`, or `--diagnostic solver-history` to request reports. Terminal and continuity
+reports default to all declared electrodes when no contact list was provided.
+
+For a classical, voltage-driven silicon diode with one thermionic Schottky
+contact and one Ohmic contact, Vela selects Unit potential/density coordinates
+and uses `Math { Digits ErrRef(...) }` for its population update criterion.
+The qualified path uses constant mobility and basic SRH, with no circuit,
+load stage, or density gradient. It records the strategy in `decisions.json`.
+The CMD step controls drive Newton-iteration-based continuation. The update
+criterion does not imply native RHS norm or Bank-Rose damping equivalence.
+At 300 K, Schottky contacts specified by a work function in homogeneous
+Boltzmann silicon use the temperature-adjusted affinity and the intrinsic
+reference derived from the densities of states. The same reference applies
+with no bandgap narrowing. With explicit Bennett-Wilson narrowing, the
+importer also maps `Bandgap.Bgn2Chi`. The contact boundary evaluates the
+narrowing from local total impurity for the electron and hole injection barriers.
+The same population strategy covers a classical silicon voltage sweep with
+three Ohmic contacts, Fermi statistics, OldSlotboom, Masetti mobility,
+doping-dependent SRH, and ordinary Auger recombination. For this combination
+the emitted Auger source uses the classical excess product. Current targets,
+series circuits, density gradient and impact ionization use their own paths.
+
+PN2D's explicit compensated population path derives the existing atomic
+avalanche bundle for its qualified OldSlotboom, Masetti and Van Overstraeten
+GradQF combination on a non-obtuse mesh. The emitter rejects compensated PN2D
+avalanche on an obtuse mesh before running the solver. The C++ defaults and
+PN2D IV remain independent of this avalanche choice.
+
+The classical Fermi silicon/oxide voltage sweep with a single series contact,
+OldSlotboom, Masetti/Enormal/GradQF mobility and GradQF avalanche uses the
+qualified BVMethods Tri3 operator. Its execution CMD lists the supported
+basic fields explicitly. The built-in case requests solver history on the CLI.
+
+The run manifest records the CLI argument list, physical-constants profile
+and SHA-256 of the supplied CMD, parameter and grid inputs. The raw CMD hash
+preserves line endings. The existing normalized CMD hash remains in the
+stage plan and exported field metadata.
 
 ### 2.2 退出码
 
@@ -291,6 +329,11 @@ VTU 在文件闭合后按 C4 全局编号及 FilePrefix 复制，PVD 原子更�
 `--plot-final-only` 只发布最终 VTU；成功后的 `--no-keep-intermediate` 移除工作目录阶段 CSV/VTU，
 保留状态文件、输入、计划和诊断记录。失败与中止保留中间产物。FieldData 的 goal 状态针对该段；
 整个流程的完成状态见 `run_manifest.json` 的退出码和各段记录。
+
+`run_manifest.json` records the invocation arguments, physical constants
+profile, and byte-level SHA-256 for the CMD and the input files read during
+preparation under `input_files`. The existing top-level `sha256` remains the
+normalized CMD hash used by stage output metadata.
 
 PN2D voltage-sweep CI uses the `stage_vtk_bias_points` sidecar field to limit
 stage VTU output. Each key is a zero-based executable stage index encoded
@@ -531,9 +574,8 @@ Vela 替换：器件 plot `.tdr` → `.vtu`；`.sav` → `.h5`；另生成 `<plo
 
 | 编号 | 级别 | 退出码 | 模板 | 触发 |
 | --- | --- | --- | --- | --- |
-| W101 | warning | — | `Math keyword '{kw}' is unknown and ignored` | `Math{}` 中不在 Table 211 的关键字 |
-| W102 | warning | — | `Math keyword '{kw}' is recorded and ignored (no Vela equivalent)` | `NotDamped`、`Transient`、`Method`、`SubMethod`、`CNormPrint`、`WallClock`、`CheckUndefinedModels`、`ParameterInheritance` 等 |
-| W103 | warning | — | `Coupled option '{kw}' is recorded and ignored` | `Coupled(LineSearchDamping= Method= ...)` 中除 `Iterations` 外的选项 |
+| W102 | warning | — | `Math keyword '{kw}' is recorded and ignored (no Vela equivalent)` | `Transient=BE`、`Method`、`SubMethod`、线程数提示及诊断选项 |
+| W103 | warning | — | `Coupled option '{kw}' is recorded and ignored` | `Method`、`SubMethod`、`CNormPrint` |
 | W104 | warning | — | `Plot field '{name}' is not a known data name or alias; skipped` | `Plot{}` 未识别名字 |
 | W105 | warning | — | `CurrentPlot coordinate sample '{text}' is ignored` | `CurrentPlot{ <Field>((x y)) }` |
 | W106 | warning | — | `CurrentPlot integral or extremum '{text}' is ignored` | `CurrentPlot{ X(Integrate(...)) / Maximum(...) }` |
@@ -545,6 +587,7 @@ Vela 替换：器件 plot `.tdr` → `.vtu`；`.sav` → `.h5`；另生成 `<plo
 | W112 | warning | — | `Electrode attribute 'Resistor' accepted as an alias of 'Resist' (Table 206)` | `Resistor=` |
 | W113 | warning | — | `Electrode attribute '{kw}={value}' equals the default and is dropped` | `Poisson=Dirichlet`、`AreaFactor=1` |
 | W114 | warning | — | `Physics model '{key}' is recorded as metadata only` | 有效集中 `status=metadata_only` 的模型 |
+| W115 | warning | — | `Math RhsMin is recorded but the native RHS stopping test is not mapped` | Vela 的残差范数及接受规则仍按当前求解路径执行 |
 | W201 | warning | — | `Math '{kw}={value}' mapped heuristically to '{vela}'` | Iterations 映射 `solver.max_iter`；Digits/RelErrControl/ErrRef 仅记录，目标为空，不声明原生收敛等价 |
 | W202 | warning | — | `Plot field '{data_name}' is not available in Vela; skipped` | 如 `eTemperature` |
 | W203 | warning | — | `Implicit plot fields appended: {list}` | 无 `PlotExplicit` 时 |
@@ -574,6 +617,9 @@ Vela 替换：器件 plot `.tdr` → `.vtu`；`.sav` → `.h5`；另生成 `<plo
 | E115 | fatal | 1 | `Command file cannot be decoded as UTF-8/ASCII text or is empty` | |
 | E116 | fatal | 1 | `Coupled equation '{name}' is not supported` | `Contact Circuit Temperature eTemperature hTemperature hQuantumPotential` |
 | E117 | fatal | 1 | `Electrode Name=Regexp(...) is not supported` | |
+| E118 | fatal | 1 | `Math keyword '{kw}' is unknown or unsupported` | 如 `Cylindrical`、`AvalFlatElementExclusion`、`RhsAndUpdateConvergence` |
+| E119 | fatal | 1 | `Coupled option '{kw}' is unsupported` | 如 `CheckRhsAfterUpdate` |
+| E120 | fatal | 1 | `NotDamped={value} activates unsupported Bank-Rose damping before Iterations={iterations}` | 比较有载流子方程的联立阶段适用的两个设置 |
 | E201 | fatal | 2 | `No command file given (reading from stdin is not supported)` | 保留号；当前缺命令文件走 E202 |
 | E202 | fatal | 2 | `Option '{opt}' is not supported by vela device` | |
 | E301 | fatal | 3 | `File{Parameter} is not declared: vela device requires a parameter file (add Parameter="<name>.par" or export the defaults with 'vela device -P')` | 缺 `Parameter`/`Parameters` |
@@ -587,7 +633,7 @@ Vela 替换：器件 plot `.tdr` → `.vtu`；`.sav` → `.h5`；另生成 `<plo
 | E404 | fatal | 4 | `Parameter '{path}' of active model '{model}' cannot be imported ({status})` | `approximated` 无 `--allow-lossy`、`unsupported_*` |
 | E405 | fatal | 4 | `Mesh coordinates are implausible (bounding box {box} um)` | |
 | E406 | fatal | 4 | `Generated deck '{deck}' fails schema validation: {detail}` | |
-| E407 | fatal | 4 | `Stage chain is inconsistent: {detail}` | 状态文件依赖、`t` 越界、起始电压不一致 |
+| E407 | fatal | 4 | `Stage chain is inconsistent: {detail}` | 状态文件依赖、`t` 越界、起始电压不一致、补偿版 PN2D 雪崩网格含钝角 |
 | E408 | fatal | 4 | `Node-volume policy '{policy}' requires a non-obtuse mesh ({n} obtuse elements)` | |
 | E409 | fatal | 4 | `Sidecar '{file}' is invalid: {detail}` | 白名单外键、schema 失败、合并后 deck 失败 |
 | E410 | fatal | 4 | `Parameter file '{name}' cannot be parsed: {detail}` | `.par` 语法无法分类（`ParParseError`） |

@@ -7,8 +7,8 @@ Electrode {
  { Name="gate" Voltage=0 WorkFunction=4.6110036106760788 }
 }
 Physics { Temperature=300 }
-Plot { Potential eDensity hDensity eQuasiFermi hQuasiFermi ElectricField/Vector Doping }
-Math { RelErrControl Digits=8 Iterations=100 NotDamped=100 Method=Blocked }
+Plot { Potential }
+Math { PlotExplicit RelErrControl Digits=8 Iterations=100 NotDamped=100 Method=Blocked }
 Solve {
  Coupled(Iterations=100) { Poisson }
  Coupled { Poisson Electron Hole }

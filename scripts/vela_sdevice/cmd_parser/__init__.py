@@ -11,6 +11,7 @@ parameter-file and existence checks belong to the orchestrator gates.
 
 from __future__ import annotations
 
+from hashlib import sha256
 import os
 from pathlib import Path
 from typing import List, Optional, Union
@@ -34,6 +35,8 @@ __all__ = ["parse_cmd_file", "parse_cmd_text", "SCHEMA_ID", "SYNTAX_VERSION"]
 def parse_cmd_file(path: Union[str, "os.PathLike[str]"], *, arithmetic_input: Optional[dict] = None) -> dict:
     path = Path(path)
     data = path.read_bytes()
+    if arithmetic_input is not None:
+        arithmetic_input["raw_sha256"] = sha256(data).hexdigest()
     try:
         text = decode_bytes(data)
     except UnicodeDecodeError:
@@ -95,12 +98,21 @@ def parse_cmd_text(text: str, *, path_name: str, arithmetic_input: Optional[dict
 
     if files is None:
         files = skeleton_files(path_name)
+    plot["explicit"] = math.pop("plot_explicit", False)
     physics = combine_physics(physics_scopes, ctx)
     if arithmetic_input is not None:
         arithmetic_input["temperature_K"] = next(
             (s.temperature_literal for s in reversed(physics_scopes)
              if s.scope is None and s.temperature_literal is not None), "300")
     stages = build_stages(statements, files["current"]["resolved"])
+    for stage in stages:
+        if stage["kind"] in ("initial", "sweep") and stage["equations"] != ["Poisson"]:
+            iterations = stage["iterations"] or math["iterations"]
+            not_damped = stage.get("not_damped", math.get("not_damped"))
+            if not_damped is not None and not_damped < iterations:
+                line = statements[stage["statement_index"]]["line"]
+                ctx.error("E120", line, "Solve", source.line_text(line),
+                          value=not_damped, iterations=iterations)
     rejected_at_gate1 = bool(source.preprocessor_findings)
     analysis = build_analysis(stages, physics, math, rejected_at_gate1=rejected_at_gate1)
     verdict = _verdict(source.preprocessor_findings, ctx.errors)

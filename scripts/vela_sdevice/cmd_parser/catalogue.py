@@ -17,7 +17,6 @@ WARNING = "warning"
 FATAL = "fatal"
 
 TEMPLATES: Dict[str, Tuple[str, str]] = {
-    "W101": (WARNING, "Math keyword '{kw}' is unknown and ignored"),
     "W102": (WARNING, "Math keyword '{kw}' is recorded and ignored (no Vela equivalent)"),
     "W103": (WARNING, "Coupled option '{kw}' is recorded and ignored"),
     "W104": (WARNING, "Plot field '{name}' is not a known data name or alias; skipped"),
@@ -31,6 +30,7 @@ TEMPLATES: Dict[str, Tuple[str, str]] = {
     "W112": (WARNING, "Electrode attribute 'Resistor' accepted as an alias of 'Resist' (Table 206)"),
     "W113": (WARNING, "Electrode attribute '{kw}={value}' equals the default and is dropped"),
     "W114": (WARNING, "Physics model '{key}' is recorded as metadata only"),
+    "W115": (WARNING, "Math RhsMin is recorded but the native RHS stopping test is not mapped"),
     "E101": (FATAL, "Workbench preprocessor directive '{text}' is not supported; preprocess the deck first"),
     "E102": (FATAL, "Workbench placeholder '{text}' is not expanded"),
     "E103": (FATAL, "Tcl block '!( ... )!' is not supported"),
@@ -48,11 +48,14 @@ TEMPLATES: Dict[str, Tuple[str, str]] = {
     "E115": (FATAL, "Command file cannot be decoded as UTF-8/ASCII text or is empty"),
     "E116": (FATAL, "Coupled equation '{name}' is not supported"),
     "E117": (FATAL, "Electrode Name=Regexp(...) is not supported"),
+    "E118": (FATAL, "Math keyword '{kw}' is unknown or unsupported"),
+    "E119": (FATAL, "Coupled option '{kw}' is unsupported"),
+    "E120": (FATAL, "NotDamped={value} activates unsupported Bank-Rose damping before Iterations={iterations}"),
     "E301": (FATAL, "File{Parameter} is not declared: vela device requires a parameter file "
                     "(add Parameter=\"<name>.par\" or export the defaults with 'vela device -P')"),
 }
 
-_PLACEHOLDER = re.compile(r"\{(kw|text|name|key|detail|value)\}")
+_PLACEHOLDER = re.compile(r"\{(kw|text|name|key|detail|value|iterations)\}")
 
 
 def severity_of(message_id: str) -> str:

@@ -64,13 +64,13 @@
     {
       "case": "schottky_charon_sentaurus2018",
       "deck": "schottky_charon_sentaurus2018/schottky_n_des.cmd",
-      "origin": "reference_tcad/schottky_charon_sentaurus2018/source/schottky_n_des.cmd",
-      "sha256": "2d27fafd43a86501b1420ea3a6c42cf42f35c56198782684fd2162b5afd20d00",
+      "origin": "reference_tcad/schottky_charon_sentaurus2018/ci_u2022_12/schottky_n_des.cmd",
+      "sha256": "7ef5ab01b2afa778a91d06143b9f9cedcdc0d10ffaa6258bf06e1859ce4be56c",
       "golden": "schottky_charon_sentaurus2018/schottky_n_des.ir.json",
       "compare": "full",
-      "expected_exit_code": 3,
-      "coverage": ["Electrode before File", "Schottky Workfunction e/hRecVelocity", "* comments inside Electrode", "NewCurrentPrefix", "Current without extension", "ExitOnFailure", "NumberOfThreads", "LineSearchDamping ignored -> W103", "Parameter missing -> E301"],
-      "reference_artifacts": "complete on VM (deck-identical)"
+      "expected_exit_code": 0,
+      "coverage": ["Electrode before File", "Schottky Workfunction e/hRecVelocity", "* comments inside Electrode", "NewCurrentPrefix", "Current without extension", "ExitOnFailure", "NumberOfThreads", "Coupled LineSearchDamping, NotDamped", "Math PlotExplicit"],
+      "reference_artifacts": "qualified CI execution input with the native reference pinned separately"
     },
     {
       "case": "genius_bjt_sentaurus2022",

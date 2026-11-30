@@ -215,7 +215,10 @@ ContactState computeSchottkyContactState(const ContactBoundarySpec& spec,
                                          Real bandgap_eV,
                                          Real electronAffinity_eV,
                                          Real netDoping_m3,
-                                         Real temperature_K);
+                                         Real temperature_K,
+                                         std::optional<Real> narrowingToAffinity = std::nullopt,
+                                         Real deltaEg_eV = 0.,
+                                         bool useIntrinsicBandReference = false);
 
 } // namespace vela
 

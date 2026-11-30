@@ -41,7 +41,33 @@
     "temperature_K": 300.0,
     "method": "newton",
     "max_iter": 100,
-    "warm_start": true
+    "warm_start": true,
+    "state_variables": "potential_density",
+    "primary_variable_coordinates": "unit",
+    "quasi_fermi_reference": "none",
+    "quasi_fermi_update_limit_V": 0.0,
+    "line_search": false,
+    "population_stopping_rule": "native_approx",
+    "population_update_convergence": {
+      "digits": 6,
+      "electron_reference_cm3": 100000000.0,
+      "hole_reference_cm3": 100000000.0
+    },
+    "continuity_row_scaling": {
+      "enabled": false
+    },
+    "carrier_row_convergence": {
+      "mode": "report"
+    },
+    "global_continuity_closure": {
+      "mode": "report",
+      "tolerance": 0.01,
+      "source_floor": 1e-14
+    },
+    "coupled_operator": "legacy",
+    "carrier_statistics": {
+      "model": "boltzmann"
+    }
   },
   "output_csv": "stage00.csv",
   "contacts": [
@@ -76,24 +102,7 @@
     "vtk_prefix": "stage00",
     "vtk_format": "vtu",
     "vtk_fields": [
-      "ElectrostaticPotential",
-      "ElectricField/Vector",
-      "SpaceCharge",
-      "eDensity",
-      "hDensity",
-      "eCurrentDensity/Vector",
-      "hCurrentDensity/Vector",
-      "eQuasiFermiPotential",
-      "hQuasiFermiPotential",
-      "DonorConcentration",
-      "AcceptorConcentration",
-      "DopingConcentration",
-      "ConductionBandEnergy",
-      "ValenceBandEnergy",
-      "BandGap",
-      "srhRecombination",
-      "eMobility",
-      "hMobility"
+      "ElectrostaticPotential"
     ],
     "vtk_binary": false,
     "csv_all_contacts": true,

@@ -144,6 +144,35 @@ class FailClosedTest(unittest.TestCase):
         self.assert_fatal(ir, "E105", 17, "Thermode")
         self.assert_fatal(ir, "E105", 20, "System")
 
+    def test_unsupported_math_controls_fail_closed(self) -> None:
+        for keyword in ("AvalDensGradQF", "ElementVolumeAvalanche", "AvalFlatElementExclusion",
+                        "Cylindrical", "Traps", "CurrentWeighting", "RhsAndUpdateConvergence",
+                        "CheckRhsAfterUpdate", "UnknownMathOption"):
+            with self.subTest(keyword=keyword):
+                ir = self.findings(deck() + f"Math {{ {keyword} }}\n")
+                self.assert_fatal(ir, "E118", 17, keyword)
+
+    def test_rhs_min_is_recorded_as_an_unmapped_stopping_rule(self) -> None:
+        ir = self.findings(deck() + "Math { RHSMin=1e-20 }\n")
+        self.assertTrue(ir["verdict"]["accepted"])
+        self.assertEqual("1e-20", ir["math"]["ignored"][-1]["value"])
+        self.assertIn("W115", [warning["id"] for warning in ir["warnings"]])
+
+    def test_unknown_coupled_option_is_rejected(self) -> None:
+        text = deck().replace("Coupled {", "Coupled(CheckRhsAfterUpdate) {")
+        ir = self.findings(text)
+        self.assertFalse(ir["verdict"]["accepted"])
+        self.assertIn("E119", ir["verdict"]["fatal_ids"])
+
+    def test_bank_rose_damping_requires_explicit_supported_settings(self) -> None:
+        text = deck().replace("Iterations=20", "Iterations=20 NotDamped=19").replace(
+            "Coupled { Poisson }", "Coupled { Poisson Electron Hole }")
+        self.assert_fatal(self.findings(text), "E120", 14, "Coupled")
+        overridden = text.replace("Coupled {", "Coupled(Iterations=19) {")
+        self.assertTrue(self.findings(overridden)["verdict"]["accepted"])
+        stage_override = text.replace("Coupled {", "Coupled(NotDamped=20) {")
+        self.assertTrue(self.findings(stage_override)["verdict"]["accepted"])
+
     def test_unsupported_physics_E106(self) -> None:
         ir = self.findings(deck(physics="Mobility(DopingDep IALMob)\n  Thermodynamic\n  Traps((Donor Level EnergyMid=0 Conc=1e15))"))
         self.assert_fatal(ir, "E106", 10, "IALMob")
@@ -281,6 +310,20 @@ class NamingAndMappingTest(unittest.TestCase):
 
 
 class PropertyTest(unittest.TestCase):
+    def test_math_plot_explicit_applies_in_either_section_order(self) -> None:
+        prefix = deck().replace("Math {", "Math { PlotExplicit", 1)
+        for text in (prefix + "\nPlot { Potential }\n", "Plot { Potential }\n" + prefix):
+            ir = parse_cmd_text(text, path_name="explicit.cmd")
+            self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+            self.assertTrue(ir["plot"]["explicit"])
+            self.assertEqual(["ElectrostaticPotential"], [field["data_name"] for field in ir["plot"]["fields"]])
+            self.assertFalse(any(w["id"] in ("W101", "W108") for w in ir["warnings"]), ir["warnings"])
+
+    def test_plot_explicit_is_rejected_in_plot_section(self) -> None:
+        text = deck() + "\nPlot { PlotExplicit Potential }\n"
+        ir = parse_cmd_text(text, path_name="misplaced_plot_explicit.cmd")
+        self.assertIn("E104", ir["verdict"]["fatal_ids"])
+
     def test_nofermi_is_preserved_without_disabling_fermi_statistics(self) -> None:
         ir = parse_cmd_text(deck(physics="Fermi EffectiveIntrinsicDensity(OldSlotboom NoFermi)"),
                             path_name="control.cmd")

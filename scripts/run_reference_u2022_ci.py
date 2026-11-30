@@ -27,6 +27,7 @@ from vela_sdevice.plt import read_plt_document
 REFERENCE_ROOT = Path(__file__).resolve().parents[1] / "reference_tcad"
 CASES = {
     "schottky_iv": "schottky_charon_sentaurus2018",
+    "schottky_bgn_partition": "schottky_charon_sentaurus2018",
     "bjt_m0": "genius_bjt_sentaurus2022",
     "bjt_m1": "genius_bjt_sentaurus2022",
     "bjtcurrentbc": "bjtcurrentbc_sentaurus2022",
@@ -57,8 +58,11 @@ def verify_inputs(fixture):
 
 def stage_inputs(fixture, output, stem, grid, *, parameter="models.par"):
     output.mkdir()
-    for name in (stem + ".cmd", stem + ".vela.json", parameter):
+    for name in (stem + ".cmd", parameter):
         shutil.copyfile(fixture / name, output / name)
+    sidecar = fixture / (stem + ".vela.json")
+    if sidecar.is_file():
+        shutil.copyfile(sidecar, output / sidecar.name)
     for path in grid:
         shutil.copyfile(path, output / path.name)
 
@@ -76,6 +80,8 @@ def run_sdevice(launcher, output, stem, env, report, *, final_only=False):
     # Keep the original donor/acceptor import used by the published baselines.
     if report["case"] in {"bjtcurrentbc", "singledevice_idvg_linear"}:
         command.extend(["--doping-mode", "reported"])
+    if report["case"] in {"schottky_iv", "schottky_bgn_partition", "bjt_m1"}:
+        command.extend(["--diagnostic", "terminal-balance"])
     if final_only:
         command.append("--plot-final-only")
     log_path = output / "sd-sim.log"
@@ -151,14 +157,14 @@ def gate_cases(launcher, fixture, output, env, report):
             and all(abs(row["error_V"]) <= 1e-3 for row in results.values()))
 
 
-def schottky_gates(fixture, run, stage, report):
+def schottky_gates(fixture, run, stage, report, *, reference_name="sentaurus_reference.csv"):
     curve_path = run / stage["csv"]
     rows = [row for row in read_csv(curve_path) if row["converged"] == "1"]
     points = [
         {key: float(row[key]) for key in ("bias_V", "current_total_A_per_um")}
         for row in rows
     ]
-    curve = compare_curves(points, fixture / "sentaurus_reference.csv")
+    curve = compare_curves(points, fixture / reference_name, threshold_dex=0.02)
     branch = audit_stage_b(rows)
     components = audit_kcl(rows)
     terminals = {}
@@ -183,6 +189,36 @@ def schottky_gates(fixture, run, stage, report):
     return all(gate["status"] == "pass" for gate in (curve, branch, components)) and all(
         point["passed"] for point in port_kcl
     )
+
+
+def schottky_bgn_partition_gates(launcher, fixture, output, env, report):
+    stem = "schottky_n_des"
+    grid = [REFERENCE_ROOT / "sdevice_check_only" / f"schottky_n_msh.{ext}" for ext in ("grd", "dat")]
+    cases = report["bgn_partition"] = {}
+    for fraction, expected_psi in ((0, -0.188785970671752), (1, -0.043726038369063)):
+        work = output / f"chi{fraction}"
+        stage_inputs(fixture, work, stem, grid)
+        cmd = work / f"{stem}.cmd"
+        text = cmd.read_text(encoding="ascii")
+        text = text.replace("Physics {", "Physics {\n  EffectiveIntrinsicDensity(BandGapNarrowing(BennettWilson))", 1)
+        cmd.write_text(text, encoding="ascii")
+        (work / "models.par").write_text(
+            f"Bandgap {{\n Bgn2Chi={fraction}\n}}\nBennett {{\n Ebgn=0.00684\n Nref=1e14\n}}\n", encoding="ascii")
+
+        run, (equilibrium, sweep) = run_sdevice(launcher, work, stem, env, report, final_only=True)
+        material, = read_json(run / "materials.json")["materials"]
+        if material.get("schottky_bgn_to_affinity") != fraction:
+            raise ValueError(f"{stem}: expected Bennett-Wilson Bgn2Chi={fraction}")
+        zero, = run.glob(f'{Path(equilibrium["csv"]).stem}_*_0V.vtu')
+        bias, potential = read_vtu_potential(zero)
+        anode, = (c for c in read_json(run / "mesh.json")["contacts"] if c["name"] == "anode")
+        error = max(abs(potential[i] - expected_psi) for i in anode["node_ids"])
+        case = cases[str(fraction)] = {"expected_anode_potential_V": expected_psi,
+                                      "max_anode_potential_error_V": error}
+        curve_pass = schottky_gates(fixture, run, sweep, case,
+                                    reference_name=f"sentaurus_bennett_chi{fraction}.csv")
+        case["passed"] = curve_pass and bias == 0. and error <= 1e-4 and case["curve"]["one_volt"]["relative_error"] <= 1e-3
+    return all(case["passed"] for case in cases.values())
 
 
 def bjt_gates(fixture, run, stage, report, *, model):
@@ -747,6 +783,8 @@ def main():
         verify_inputs(fixture)
         if args.case == "gate_contacts":
             passed = gate_cases(launcher, fixture, output, env, report)
+        elif args.case == "schottky_bgn_partition":
+            passed = schottky_bgn_partition_gates(launcher, fixture, output, env, report)
         elif args.case in ("transportmodels_idvd", "transportmodels_dg_idvd"):
             passed = transportmodels_idvd_gates(
                 launcher, fixture, output, env, report, density_gradient=args.case == "transportmodels_dg_idvd")

@@ -321,7 +321,10 @@ ContactState computeSchottkyContactState(const ContactBoundarySpec& spec,
                                          Real bandgap_eV,
                                          Real electronAffinity_eV,
                                          Real netDoping_m3,
-                                         Real temperature_K)
+                                         Real temperature_K,
+                                         std::optional<Real> narrowingToAffinity,
+                                         Real deltaEg_eV,
+                                         bool useIntrinsicBandReference)
 {
     (void)netDoping_m3; // Reserved for a future image-force / doping correction.
 
@@ -348,6 +351,22 @@ ContactState computeSchottkyContactState(const ContactBoundarySpec& spec,
     }
 
     const Real Vt = constants::kb * temperature_K / constants::q;
+    Real intrinsicMidgapShift = 0.;
+    if (useIntrinsicBandReference || narrowingToAffinity) {
+        const Real partition = narrowingToAffinity.value_or(0.);
+        if (!spec.workFunction_eV || spec.barrier_eV || spec.electronBarrier_eV || spec.holeBarrier_eV ||
+            !std::isfinite(partition) || partition < 0. || partition > 1. ||
+            !isFinitePositive(Nc) || !isFinitePositive(Nv) ||
+            !std::isfinite(electronAffinity_eV) || !std::isfinite(deltaEg_eV) ||
+            deltaEg_eV < 0. || !isFinitePositive(bandgap_eV - deltaEg_eV)) {
+            throw std::invalid_argument(
+                "Schottky intrinsic band reference requires a work function, "
+                "positive density of states and a positive narrowed band gap.");
+        }
+        bandgap_eV -= deltaEg_eV;
+        electronAffinity_eV += partition * deltaEg_eV;
+        intrinsicMidgapShift = 0.5 * Vt * std::log(Nc / Nv);
+    }
     const Real phiBn = schottkyElectronBarrier_eV(spec, electronAffinity_eV);
     const Real phiBp = schottkyHoleBarrier_eV(spec, phiBn, bandgap_eV);
 
@@ -381,7 +400,7 @@ ContactState computeSchottkyContactState(const ContactBoundarySpec& spec,
         // effectivePoissonDirichletPotential semantics for metal gates.
         psiOffset = *spec.workFunction_eV - electronAffinity_eV - 0.5 * bandgap_eV;
     }
-    state.psi = spec.bias - psiOffset;
+    state.psi = spec.bias - psiOffset + intrinsicMidgapShift;
 
     // Carrier densities.  Prefer the Boltzmann form n = Nc*exp(-phi_Bn/Vt)
     // so the result is independent of the bulk doping.  Fall back to a

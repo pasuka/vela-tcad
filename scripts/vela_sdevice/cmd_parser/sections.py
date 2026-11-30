@@ -669,8 +669,7 @@ _PLOT_ALIASES = {
     "elifetime": "eLifetime", "hlifetime": "hLifetime", "equasifermienergy": "eQuasiFermiEnergy",
     "hquasifermienergy": "hQuasiFermiEnergy", "etrappedcharge": "eTrappedCharge", "htrappedcharge": "hTrappedCharge",
 }
-_PLOT_OPTIONS = {"-loadable", "loadable", "datasetsfromgrid", "-plotloadable", "plotloadable", "plotexplicit",
-                 "-plotexplicit", "explicit", "-explicit"}
+_PLOT_OPTIONS = {"-loadable", "loadable", "datasetsfromgrid", "-plotloadable", "plotloadable"}
 
 
 def plot_data_name(name: str) -> Optional[str]:
@@ -680,15 +679,15 @@ def plot_data_name(name: str) -> Optional[str]:
 def parse_plot_block(block: Block, ctx: ParseContext) -> dict:
     section = "Plot"
     fields: List[dict] = []
-    explicit = False
     for token in block.body:
         if token.kind != "word":
             ctx.syntax_error(SyntaxIssue(f"unexpected '{token.value}' in Plot", token.line, token.value), section)
             continue
         lower = token.value.lower()
+        if lower.removeprefix("-") in ("plotexplicit", "explicit"):
+            ctx.syntax_error(SyntaxIssue("Specify PlotExplicit in the Math section", token.line, token.value), section)
+            continue
         if lower in _PLOT_OPTIONS:
-            if "explicit" in lower and not lower.startswith("-"):
-                explicit = True
             ctx.warn("W108", token.line, section, token.value, kw=token.value)
             continue
         name, component = token.value, "scalar"
@@ -699,7 +698,7 @@ def parse_plot_block(block: Block, ctx: ParseContext) -> dict:
         if data_name is None:
             ctx.warn("W104", token.line, section, token.value, name=name)
         fields.append({"name": name, "data_name": data_name, "component": component, "line": token.line})
-    return {"explicit": explicit, "fields": fields}
+    return {"explicit": False, "fields": fields}
 
 
 def parse_current_plot_block(block: Block, ctx: ParseContext) -> dict:
@@ -735,16 +734,10 @@ def parse_current_plot_block(block: Block, ctx: ParseContext) -> dict:
 
 # --- Math ----------------------------------------------------------------------------
 
-_MATH_RECORDED = {"transient", "method", "submethod", "cnormprint", "wallclock",
-                  "checkundefinedmodels", "parameterinheritance", "cylindrical", "rhsmin", "rhsfactor",
-                  "rhsandupdateconvergence", "digits_dg", "errref_dg",
-                  "numberofsolverthreads", "acmethod", "acsubmethod", "iterations_dg", "damped",
-                  "stackednewtonweights", "newdiscretization", "elementvolumeavalanche",
-                  "avalflatelementexclusion", "elementedgecurrent", "avalanche", "gradquasifermi",
-                  "exitonfailure_dg", "spice_gmin", "traps", "currentweighting", "conductivemetal",
-                  "-metalconductivity", "metalconductivity", "extrapolate_dg", "printvolume", "surfaceconductivity",
-                  "elementcurrent", "eflux", "hflux", "quasifermitunneling"}
-
+_MATH_RECORDED = {
+    "method", "submethod", "cnormprint", "wallclock", "numberofsolverthreads",
+    "autocnpminstepfactor", "autonpminstepfactor", "newtonplot",
+}
 
 def parse_math_block(block: Block, ctx: ParseContext, math: dict) -> None:
     section = "Math"
@@ -784,6 +777,10 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict) -> None:
                 math["digits"] = coerce_value(value)
             elif base == "relerrcontrol":
                 math["rel_err_control"] = not negated
+            elif base == "plotexplicit":
+                if group is not None or value is not None:
+                    raise SyntaxIssue("PlotExplicit does not take arguments", key.line, text)
+                math["plot_explicit"] = not negated
             elif base == "errref":
                 carrier = group[0].value.lower() if group else ""
                 if carrier == "poisson":
@@ -844,14 +841,19 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict) -> None:
                 math["exit_on_failure"] = not negated
             elif base == "numberofthreads":
                 math["number_of_threads"] = parse_int(value, "NumberOfThreads")
-            elif base in _MATH_RECORDED:
+            elif base == "rhsmin":
+                if negated or group is not None or not parse_number(value, "RhsMin") > 0:
+                    raise SyntaxIssue("RhsMin requires a positive number", key.line, text)
+                math["ignored"].append({"keyword": name, "value": value.value,
+                                        "line": key.line, "finding_id": "W115"})
+                ctx.warn("W115", key.line, section, text)
+            elif base in _MATH_RECORDED or (base == "transient" and not negated
+                                            and value is not None and value.value.lower() == "be"):
                 math["ignored"].append({"keyword": name, "value": value.value if value else None,
                                         "line": key.line, "finding_id": "W102"})
                 ctx.warn("W102", key.line, section, text, kw=name)
             else:
-                math["ignored"].append({"keyword": name, "value": value.value if value else None,
-                                        "line": key.line, "finding_id": "W101"})
-                ctx.warn("W101", key.line, section, text, kw=name)
+                ctx.error("E118", key.line, section, text, kw=name)
     except SyntaxIssue as issue:
         ctx.syntax_error(issue, section)
 

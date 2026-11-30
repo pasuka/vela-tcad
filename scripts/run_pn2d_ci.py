@@ -54,12 +54,9 @@ def stage_inputs(source, output, deck, spec, experiment, branch):
         shutil.copyfile(source / name, output / name)
     (output / deck).write_text(text, encoding='utf-8')
     sidecar = Path(deck).with_suffix('.vela.json')
-    if (source / sidecar).is_file():
-        if deck == 'pn2d_bv_sdevice.cmd' and (
-            acceptance.read_json(source / sidecar) != acceptance.read_json(acceptance.COMPENSATED_BV_SIDECAR)
-        ):
+    if deck == 'pn2d_bv_sdevice.cmd':
+        if acceptance.read_json(source / sidecar) != acceptance.read_json(acceptance.COMPENSATED_BV_SIDECAR):
             raise ValueError('Archived BV sidecar differs from the qualified compensated profile')
-        shutil.copyfile(source / sidecar, output / sidecar)
 
 
 def select_field_snapshots(output, deck, case, spec, branch):
@@ -83,16 +80,19 @@ def select_field_snapshots(output, deck, case, spec, branch):
     campaign.write_json(path, sidecar)
 
 
-def sdevice_arguments(deck, compensated):
+def sdevice_arguments(deck, compensated, *, variant_diagnostics=False):
     args = ['--physical-constants-profile', 'sentaurus_u2022_12',
             '--threads', '1', '--allow-lossy', '--exit-on-failure']
     if compensated:
-        args.append('--pn2d-population')
+        args.extend(('--pn2d-population', '--compensated-population'))
+    if variant_diagnostics:
+        for diagnostic in ("terminal-balance", "continuity-balance", "transport"):
+            args.extend(("--diagnostic", diagnostic))
     return [*args, deck]
 
 
-def run_sdevice(launcher, output, deck, log, compensated, linear_solver):
-    args = [str(launcher), *sdevice_arguments(deck, compensated)]
+def run_sdevice(launcher, output, deck, log, compensated, linear_solver, *, variant_diagnostics=False):
+    args = [str(launcher), *sdevice_arguments(deck, compensated, variant_diagnostics=variant_diagnostics)]
     env = dict(os.environ, VELA_PYTHON=sys.executable, VELA_LINEAR_SOLVER=linear_solver,
                VELA_BIN=str(launcher.parent))
     with log.open('w', encoding='utf-8') as stream:
@@ -251,7 +251,7 @@ def main():
         select_field_snapshots(output, deck, case, spec, branch)
         try:
             run, status, plan = run_sdevice(args.launcher.resolve(), output, deck, log,
-                                            case != '0v', args.linear_solver)
+                                            case != '0v', args.linear_solver, variant_diagnostics=not is_base)
             if is_base:
                 result = compare_base(case, source, output / deck, run, status, plan)
             else:

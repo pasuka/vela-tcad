@@ -25,10 +25,9 @@
 
 using namespace vela;
 
-static DeviceMesh makePNMesh(bool withContacts = true)
+static DeviceMesh makePNMesh(bool withContacts = true, double L = 1.0e-6)
 {
     DeviceMesh mesh;
-    const double L = 1.0e-6;
     Node n0; n0.id=0; n0.x=0; n0.y=0; mesh.addNode(n0);
     Node n1; n1.id=1; n1.x=L; n1.y=0; mesh.addNode(n1);
     Node n2; n2.id=2; n2.x=L; n2.y=L; mesh.addNode(n2);
@@ -1984,6 +1983,58 @@ TEST_CASE("VTK triangle GSS source projection uses triangle records",
     std::error_code removeError;
     std::filesystem::remove(vtkPath, removeError);
 }
+TEST_CASE("VTU reports GradQuasiFermi avalanche coefficients in inverse centimetres",
+          "[impact][diagnostic][vtk]")
+{
+    const UnitScalingConfig scaling{UnitScalingMode::UnitScaling};
+    DeviceMesh mesh = makePNMesh(false, 1.0);
+    const MaterialDatabase material(scaling);
+    const auto doping = DopingModel::fromMeshAndRegions(mesh, {
+        {"n_region", 1.e16, 0.}, {"p_region", 0., 1.e16}});
+    const auto nodes = static_cast<int>(mesh.numNodes());
+    DDSolution sol;
+    sol.psi = VectorXd::Zero(nodes);
+    sol.phin.resize(nodes);
+    sol.phip.resize(nodes);
+    sol.n = VectorXd::Constant(nodes, 1.e15);
+    sol.p = VectorXd::Constant(nodes, 1.e15);
+    for (int i = 0; i < nodes; ++i) {
+        sol.phin(i) = 50. * mesh.getNode(i).x;
+        sol.phip(i) = -50. * mesh.getNode(i).x;
+    }
+    ImpactIonizationModelConfig impact;
+    impact.unitSystem = scaling.unitSystem();
+    impact.model = "selberherr";
+    impact.drivingForce = "quasi_fermi_gradient";
+    impact.quasiFermiGradientDiscretization = "cell_gradient";
+    impact.electronA = 1.e5;
+    impact.holeA = 2.e5;
+    impact.electronB = impact.holeB = 5.e5;
+    DDSolutionVtkOptions options;
+    options.format = "vtu";
+    options.fields = {"eAlphaAvalanche", "hAlphaAvalanche"};
+    const auto path = std::filesystem::temp_directory_path() / "vela_avalanche_cgs_units.vtu";
+    writeDDSolutionVTK(path.string(), mesh, material, doping, sol, mobilityModelConfig("constant"),
+                       recombinationModelConfig({"none"}), impact, {}, constants::T0, scaling,
+                       {}, nullptr, false, &options);
+    std::ifstream stream(path);
+    const std::string xml{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+    for (const auto& [name, prefactor] : {std::pair{"eAlphaAvalanche", 1.e5},
+                                         std::pair{"hAlphaAvalanche", 2.e5}}) {
+        const auto start = xml.find(std::string("Name=\"") + name + "\"");
+        REQUIRE(start != std::string::npos);
+        const auto dataStart = xml.find('>', start) + 1;
+        std::istringstream values(xml.substr(dataStart, xml.find("</DataArray>", dataStart) - dataStart));
+        for (int i = 0; i < nodes; ++i) {
+            Real alpha = 0.;
+            REQUIRE(static_cast<bool>(values >> alpha));
+            REQUIRE(alpha == Catch::Approx(prefactor * std::exp(-1.)).epsilon(1.e-10));
+        }
+    }
+    stream.close();
+    std::filesystem::remove(path);
+}
+
 TEST_CASE("VTK exports direct avalanche velocity alpha ion integral and impact drive scalars",
           "[impact][diagnostic][vtk]")
 {

@@ -27,8 +27,11 @@ through `sd-sim.exe`. See the [quick-start GIF](media/sds-getting-started-en.gif
 
 The 25 inputs correspond to 23 numerical CTest tests because the three
 gate inputs share a test. SDS runs frozen inputs prepared from the reference
-regressions. The package catalog lists the CTest ID and device label for each
-input. See the [regression guide](../tests/regression/README.md) to enable
+regressions. Each case stages its CMD, PAR and grid files. The frontend
+generates the stage JSON from those inputs and the arguments in the catalog.
+The Sentaurus Script tab shows the archived original CMD.
+The package catalog lists the CTest ID and device label for each input.
+See the [regression guide](../tests/regression/README.md) to enable
 additional source tests such as BJT M0, SLOT LDMOS BVDS, and SLOT LDMOS Id-Vg.
 
 ## Using the workbench

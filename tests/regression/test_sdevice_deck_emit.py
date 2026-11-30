@@ -333,6 +333,28 @@ Material="Silicon" {
         self.assertFalse(ir["math"]["extrapolate"])
         result = emit(ir, options=EmitOptions(pn2d_population=True))
         self.assertEqual(result.decks[-1]["sweep"]["continuation"]["predictor"]["mode"], "none")
+        self.assertFalse(any(deck["solver"].get("compensated_population_state") for deck in result.decks))
+        compensated = emit(ir, options=EmitOptions(pn2d_population=True, compensated_population=True))
+        self.assertTrue(all(deck["solver"]["compensated_population_state"] for deck in compensated.decks))
+
+    def test_pn2d_bv_derives_the_complete_non_obtuse_bundle(self):
+        source = REPO / "reference_tcad/pn2d_sentaurus2018/source/pn2d_bv_sdevice.cmd"
+        text = source.read_text(encoding="utf-8").replace("File {", 'File { Parameter="models.par"', 1)
+        ir = parse_cmd_text(text, path_name=source.name)
+        options = EmitOptions(pn2d_population=True, compensated_population=True)
+        sidecar = json.loads((REPO / "configs/pn2d_bv_compensated.vela.json").read_bytes())
+        archived = emit(ir, options=options, sidecar=sidecar)
+        derived = emit(ir, options=options)
+        self.assertEqual(derived.decks, archived.decks)
+        self.assertEqual(derived.decks[-1]["mesh_geometry"]["node_volume_policy"], "mixed_voronoi")
+        self.assertEqual(derived.decks[-1]["solver"]["impact_ionization"]["source_mapping_mode"],
+                         "element_vertex_box_measure")
+
+        obtuse = qualification(ir)
+        obtuse["qualification"]["non_obtuse"] = False
+        obtuse["angles"].update(max_deg=100, obtuse_element_count=1, obtuse_fraction=0.5)
+        with self.assertRaisesRegex(DeckEmitError, "Compensated PN2D avalanche requires a non-obtuse mesh"):
+            emit(ir, options=options, mesh_qualification=obtuse)
 
     def test_standard_sweep_extrapolation_honors_the_stage_override(self):
         source = FIXTURES / "pn2d_sentaurus2018/pn2d_iv_sdevice.cmd"
@@ -827,6 +849,53 @@ Material="Silicon" {
         self.assertEqual(result.decks[0]["solver"]["method"], "newton")
         self.assert_error("E407", emit, ir, sidecar={"schema": "vela.sdevice_sidecar.v1", "solver": {"method": "gummel"}})
 
+    def test_classical_schottky_voltage_sweep_derives_population_coordinates(self):
+        path = (REPO / "reference_tcad" / "schottky_charon_sentaurus2018"
+                / "ci_u2022_12" / "schottky_n_des.cmd")
+        text = path.read_text(encoding="utf-8").replace("anode", "left").replace("cathode", "right")
+        result = emit(parse_cmd_text(text, path_name="renamed.cmd"))
+        for deck in result.decks:
+            solver = deck["solver"]
+            self.assertEqual(solver["primary_variable_coordinates"], "unit")
+            self.assertEqual(solver["population_stopping_rule"], "native_approx")
+            self.assertEqual(solver["population_update_convergence"],
+                             {"digits": 6, "electron_reference_cm3": 1e8, "hole_reference_cm3": 1e8})
+            self.assertNotIn("reltol", solver)
+        self.assertEqual(result.decks[-1]["sweep"]["step_growth_mode"], "newton_iterations")
+        circuit_text = text.replace('Name="left" Voltage=0.0', 'Name="left" Voltage=0.0 Resist=10')
+        circuit = emit(parse_cmd_text(circuit_text, path_name="renamed.cmd")).decks[-1]
+        self.assertNotEqual(circuit["solver"].get("primary_variable_coordinates"), "unit")
+
+    def test_fermi_bipolar_voltage_sweep_derives_classical_auger(self):
+        path = (REPO / "reference_tcad" / "genius_bjt_sentaurus2022"
+                / "ci_u2022_12" / "bjt_m1_des.cmd")
+        text = path.read_text(encoding="utf-8").replace("emitter", "one").replace(
+            "base", "two").replace("collector", "three")
+        result = emit(parse_cmd_text(text, path_name="renamed.cmd"))
+        for deck in result.decks:
+            solver = deck["solver"]
+            self.assertEqual(solver["primary_variable_coordinates"], "unit")
+            self.assertEqual(solver["auger_excess_product"], "classical_np")
+            self.assertFalse(solver["auger_with_generation"])
+            self.assertNotIn("population_linear_defect", solver)
+            self.assertEqual(solver["population_update_convergence"],
+                             {"digits": 5, "electron_reference_cm3": 1e7, "hole_reference_cm3": 1e7})
+
+    def test_bvmethods_voltage_rule_matches_the_frozen_sidecar(self):
+        from run_bvmethods_ci import DECK, FAMILY, execution_deck
+
+        source = FAMILY / "source" / DECK
+        ir = parse_cmd_text(execution_deck(source.read_text(encoding="utf-8")), path_name=source.name)
+        materials = ("Si", "SiO2")
+        inputs = {"mesh_qualification": qualification(ir, materials),
+                  "materials_report": material_result(ir, materials).report}
+        frozen = json.loads(source.with_suffix(".vela.json").read_bytes())
+        baseline = emit(ir, **inputs, sidecar=frozen)
+        derived = emit(ir, **inputs, options=EmitOptions(allow_lossy=True, diagnostics=("solver-history",)))
+        self.assertEqual(baseline.decks, derived.decks)
+        self.assertEqual(derived.decks[-1]["solver"]["coupled_operator"], "bvmethods_tri3_qf")
+        self.assertTrue(derived.decks[-1]["solver"]["diagnostic_history"])
+
     def test_material_units_and_math_heuristics(self):
         ir = accepted("pn2d_sentaurus2018/pn2d_bv_sdevice.cmd")
         report = material_result(ir).report
@@ -882,6 +951,21 @@ Material="Silicon" {
         self.assertEqual(sweep["initial_step"], 1)
         self.assertEqual(sweep["min_step"], .01)
         self.assertEqual(sweep["max_step"], 10)
+
+    def test_requested_diagnostics_survive_stage_rebase(self):
+        original = emit(self.ir, options=EmitOptions(diagnostics=(
+            "terminal-balance", "continuity-balance", "transport",
+        )))
+        voltages = original.stage_plan["stages"][1]["electrode_voltages_start_V"]
+        rebased = rebase_stage(original, 1, voltages)
+        for result in (original, rebased):
+            deck = result.decks[1]
+            contacts = [contact["name"] for contact in deck["contacts"]]
+            self.assertEqual(deck["sweep"]["diagnostics"], {
+                "terminal_balance": {"enabled": True, "contacts": contacts},
+                "continuity_balance": {"enabled": True, "contacts": contacts},
+                "transport": {"enabled": True},
+            })
 
     def test_material_lifetimes_auger_and_si_band_to_band(self):
         ir = deepcopy(self.ir)
@@ -1079,7 +1163,7 @@ Solve {
 
     def test_writer_and_cli_roundtrip(self):
         result = emit(self.ir)
-        with tempfile.TemporaryDirectory(dir=REPO / "build") as temp:
+        with tempfile.TemporaryDirectory(prefix="vela-stage-plan-") as temp:
             root = Path(temp)
             write_stage_plan(root, result)
             self.assertEqual(json.loads((root / "stage_plan.json").read_text()), result.stage_plan)
@@ -1116,7 +1200,7 @@ class RunnerSmokeTests(unittest.TestCase):
             path_name="pn2d_short.cmd")
         materials = self.runner_materials(runner, ir)
         endpoints = []
-        with tempfile.TemporaryDirectory(dir=REPO / "build") as temp:
+        with tempfile.TemporaryDirectory(prefix="vela-pn2d-population-") as temp:
             for population in (False, True):
                 root = Path(temp) / str(population)
                 root.mkdir()
@@ -1177,7 +1261,7 @@ class RunnerSmokeTests(unittest.TestCase):
             "regions": [{"id": 0, "name": "bulk", "material": "Si", "cell_ids": [0, 1]}],
             "contacts": [{"id": 0, "name": "left", "region_id": 0, "node_ids": [0, 3], "edge_node_ids": [[0, 3]]},
                          {"id": 1, "name": "right", "region_id": 0, "node_ids": [1, 2], "edge_node_ids": [[1, 2]]}]}
-        with tempfile.TemporaryDirectory(dir=REPO / "build") as temp:
+        with tempfile.TemporaryDirectory(prefix="vela-ohmic-contact-") as temp:
             root = Path(temp)
             (root / "mesh.json").write_text(json.dumps(mesh))
             (root / "doping.csv").write_text("node_id,donors_cm3,acceptors_cm3\n" +
@@ -1216,7 +1300,7 @@ class RunnerSmokeTests(unittest.TestCase):
         materials = self.runner_materials(runner, ir)
         result = emit(ir, materials_report=materials.report,
                       sidecar={"schema": "vela.sdevice_sidecar.v1", "apply_to": [0, 1, 2], "solver": {"method": "newton"}})
-        with tempfile.TemporaryDirectory(dir=REPO / "build") as temp:
+        with tempfile.TemporaryDirectory(prefix="vela-stage-chain-") as temp:
             root = Path(temp)
             mesh = {"nodes": [{"id": 0, "x": 0, "y": 0}, {"id": 1, "x": 1, "y": 0},
                               {"id": 2, "x": 1, "y": 1}, {"id": 3, "x": 0, "y": 1}],

@@ -124,9 +124,11 @@ def _parse_coupled(head: Token, stream: TokenStream, ctx: ParseContext) -> dict:
                 if count < 0:
                     raise SyntaxIssue("NotDamped must be nonnegative", key.line, key.value)
                 statement["not_damped"] = count
-            else:
+            elif key.value.lower() in ("method", "submethod", "cnormprint"):
                 options[key.value] = value.value if value is not None else ""
                 ctx.warn("W103", key.line, SECTION, assignment_text(key, value), kw=key.value)
+            else:
+                ctx.error("E119", key.line, SECTION, assignment_text(key, value), kw=key.value)
     _, body, _ = stream.take_group()
     for token in body:
         if token.kind != "word":

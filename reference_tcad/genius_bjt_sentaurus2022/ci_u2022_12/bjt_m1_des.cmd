@@ -20,14 +20,7 @@ Physics {
   Recombination(SRH(DopingDependence) Auger)
 }
 
-Plot {
-  Potential ElectricField/Vector SpaceCharge
-  eDensity hDensity eCurrent/Vector hCurrent/Vector
-  eQuasiFermi hQuasiFermi Doping DonorConcentration AcceptorConcentration
-  eMobility hMobility SRHRecombination AugerRecombination
-  EffectiveBandGap EffectiveIntrinsicDensity
-  ConductionBand ValenceBand BandGap
-}
+Plot { Potential }
 
 Math {
   Extrapolate

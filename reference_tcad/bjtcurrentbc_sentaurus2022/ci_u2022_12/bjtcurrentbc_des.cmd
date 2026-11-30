@@ -27,8 +27,6 @@ Math{
   Extrapolate
   RelErrControl
   Digits=5
-  ErrReff(electron)= 1.0e7
-  ErrReff(hole)    = 1.0e7
   Iterations=20
   Notdamped=100
 }

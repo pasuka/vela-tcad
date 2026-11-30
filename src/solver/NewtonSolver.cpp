@@ -1225,22 +1225,31 @@ NewtonGlobalContinuityClosureEvaluation evaluateGlobalContinuityClosure(
     long double holeIntegratedSource = 0.0L;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const auto& row = rows[i];
-        if (electronContact[i])
+        // A Dirichlet contact contributes the internal edge flux at the
+        // constrained node. A natural contact contributes the opposite of
+        // the outward flux added to its active continuity row.
+        if (electronContact[i]) {
             electronContactFlux += static_cast<long double>(row.electronFlux);
-        else
+            evaluation.electron.contactNodeFluxAbsSum += std::abs(row.electronFlux);
+        } else {
+            electronContactFlux -= static_cast<long double>(row.electronBoundary);
+            evaluation.electron.contactNodeFluxAbsSum += std::abs(row.electronBoundary);
             electronIntegratedSource +=
                 static_cast<long double>(row.electronRecombination) +
                 static_cast<long double>(row.electronImpact);
-        if (holeContact[i])
+            evaluation.electron.integratedSourceAbsSum += std::abs(row.electronRecombination + row.electronImpact);
+        }
+        if (holeContact[i]) {
             holeContactFlux += static_cast<long double>(row.holeFlux);
-        else
+            evaluation.hole.contactNodeFluxAbsSum += std::abs(row.holeFlux);
+        } else {
+            holeContactFlux -= static_cast<long double>(row.holeBoundary);
+            evaluation.hole.contactNodeFluxAbsSum += std::abs(row.holeBoundary);
             holeIntegratedSource +=
                 static_cast<long double>(row.holeRecombination) +
                 static_cast<long double>(row.holeImpact);
-        if(electronContact[i])evaluation.electron.contactNodeFluxAbsSum+=std::abs(row.electronFlux);
-        else evaluation.electron.integratedSourceAbsSum+=std::abs(row.electronRecombination+row.electronImpact);
-        if(holeContact[i])evaluation.hole.contactNodeFluxAbsSum+=std::abs(row.holeFlux);
-        else evaluation.hole.integratedSourceAbsSum+=std::abs(row.holeRecombination+row.holeImpact);
+            evaluation.hole.integratedSourceAbsSum += std::abs(row.holeRecombination + row.holeImpact);
+        }
     }
     evaluation.electron.contactFlux = static_cast<Real>(electronContactFlux);
     evaluation.electron.integratedSource =
@@ -1270,6 +1279,13 @@ NewtonGlobalContinuityClosureEvaluation evaluateGlobalContinuityClosure(
 }
 
 namespace {
+
+CoupledDDBoundaryConditions naturalCarrierBoundaries(const CoupledDDBoundaryConditions& bcs)
+{
+    CoupledDDBoundaryConditions natural;
+    natural.thermionic = bcs.thermionic;
+    return natural;
+}
 
 std::array<int, 2> selectGlobalContinuityReplacementRows(
     const SparseMatrixd&,
@@ -4307,9 +4323,19 @@ CoupledDDBoundaryConditions NewtonSolver::buildBoundaryConditions(
             const Real bandgap_eV = material && material->bandgap_eV
                 ? *material->bandgap_eV
                 : std::numeric_limits<Real>::quiet_NaN();
-            const Real affinity_eV = material && material->electron_affinity_eV
-                ? *material->electron_affinity_eV
+            const auto partition = material ? material->schottky_bgn_to_affinity : std::nullopt;
+            const bool intrinsicReference = material && material->schottky_affinity_eV.has_value();
+            const Real affinity_eV = material
+                ? material->schottky_affinity_eV.value_or(
+                    material->electron_affinity_eV.value_or(std::numeric_limits<Real>::quiet_NaN()))
                 : std::numeric_limits<Real>::quiet_NaN();
+            std::optional<BennettWilsonBandgapNarrowing> schottkyNarrowing;
+            if (partition) {
+                if (cfg_.bandgapNarrowing.model != "bennett_wilson" ||
+                    usesFermiDirac(cfg_.carrierStatistics))
+                    throw std::invalid_argument("Schottky band-edge mapping requires Boltzmann Bennett-Wilson.");
+                schottkyNarrowing.emplace(cfg_.bandgapNarrowing);
+            }
 
             std::unordered_set<Index> contactNodes(
                 contact.node_ids.begin(), contact.node_ids.end());
@@ -4330,9 +4356,11 @@ CoupledDDBoundaryConditions NewtonSolver::buildBoundaryConditions(
                         "NewtonSolver: thermionic Schottky contact '" + contact.name +
                         "' has a node with zero boundary measure.");
                 }
+                const Real deltaEg = schottkyNarrowing
+                    ? schottkyNarrowing->deltaEg(doping_.totalImpurity(nid), 0., 0.) : 0.;
                 const ContactState state = computeSchottkyContactState(
                     spec, ni[nid], Nc[nid], Nv[nid], bandgap_eV, affinity_eV,
-                    doping_.netDoping(nid), cfg_.temperature_K);
+                    doping_.netDoping(nid), cfg_.temperature_K, partition, deltaEg, intrinsicReference);
                 bcs.psi[nid] = state.psi / potentialScale;
                 bcs.thermionic[nid] = CoupledDDThermionicBoundary{
                     electronVelocity,
@@ -4878,7 +4906,7 @@ NewtonSolver::makeArclengthConvergenceEvaluator(const std::string& activeContact
         } else {
             evaluation.blockNorms=blockResidualInfo(assembler->residual(x,bcs),self->mesh_.numNodes());
             constrained=assembler->carrierContinuityEquationTermDiagnostics(x,bcs);
-            unconstrained=assembler->carrierContinuityEquationTermDiagnostics(x,{});
+            unconstrained=assembler->carrierContinuityEquationTermDiagnostics(x, naturalCarrierBoundaries(bcs));
         }
         evaluation.carrierRows = evaluateCarrierRowConvergence(constrained,self->cfg_.carrierRowConvergence);
         std::vector<Index> electronContacts, holeContacts;
@@ -7297,7 +7325,7 @@ NewtonGlobalContinuityClosureEvaluation NewtonSolver::evaluateFrozenGlobalContin
     for (const auto& [node, value] : bcs.phin) ec.push_back(node);
     for (const auto& [node, value] : bcs.phip) hc.push_back(node);
     return evaluateGlobalContinuityClosure(
-        assembler.carrierContinuityEquationTermDiagnostics(x, {}),
+        assembler.carrierContinuityEquationTermDiagnostics(x, naturalCarrierBoundaries(bcs)),
         ec, hc, cfg_.globalContinuityClosure);
 }
 
@@ -8954,7 +8982,7 @@ NewtonResult NewtonSolver::solveClassicalWithFrozenElectronQuantumPotential(
             return NewtonGlobalContinuityClosureEvaluation{};
         return evaluateGlobalContinuityClosure(
             assembler.carrierContinuityEquationTermDiagnostics(
-                state, CoupledDDBoundaryConditions{}),
+                state, naturalCarrierBoundaries(bcs)),
             electronContactNodes,
             holeContactNodes,
             cfg_.globalContinuityClosure);

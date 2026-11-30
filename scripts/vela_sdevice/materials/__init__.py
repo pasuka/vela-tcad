@@ -380,6 +380,7 @@ class _Context:
     active_models: set
     band_edge_sensitive: bool
     constants_profile: str = "sentaurus_u2022_12"
+    schottky_work_function: bool = False
 
 
 def _all(values: Sequence[Any], target: float) -> bool:
@@ -396,6 +397,21 @@ _BGN_MODELS = ("OldSlotboom", "Slotboom", "BennettWilson", "delAlamo", "BandGapN
 
 def _bgn_active(ctx: _Context) -> bool:
     return any(m in ctx.active_models for m in _BGN_MODELS)
+
+
+def _schottky_classical_reference(ctx: _Context) -> bool:
+    return ctx.schottky_work_function and _at_reference_temperature(ctx) and "Fermi" not in ctx.active_models
+
+
+def _schottky_bgn_partition(bandgap: dict, ctx: _Context) -> Optional[float]:
+    values = bandgap.get("Bgn2Chi", [])
+    if (_schottky_classical_reference(ctx)
+            and ctx.active_models.intersection(_BGN_MODELS) == {"BennettWilson"}
+            and bandgap.get("dEg0(Bennett)", [0.0]) == [0.0]
+            and len(values) == 1 and isinstance(values[0], (int, float))
+            and not isinstance(values[0], bool) and 0. <= values[0] <= 1.):
+        return float(values[0])
+    return None
 
 
 #: (section, parameter) -> predicate(values, section_parameters, ctx) -> reason or None.
@@ -596,6 +612,9 @@ def _refine(param: _Param, classification: pmap.Classification, section_values: 
     status, reason = classification.status, classification.reason
     if status == pmap.STATUS_INACTIVE:
         return status, reason, None
+    if (role == ROLE_TRANSPORT and (param.section, param.base_name) == ("Bandgap", "Bgn2Chi")
+            and _schottky_bgn_partition(section_values, ctx) is not None):
+        return pmap.STATUS_EXACT, "Partition local Bennett-Wilson narrowing at the Schottky contact", "schottky"
     if (role == ROLE_DIELECTRIC and param.section == "Bandgap"
             and param.base_name in ("EgMin", "dEgMin")
             and _all(section_values.get("alpha", []), 0.0)
@@ -658,7 +677,7 @@ def emit_materials(par_path: Path, *, active_models: Sequence[str], temperature_
                    default_par: Optional[Path] = None, benchmark: Optional[str] = None,
                    effective_models: Optional[Sequence[dict]] = None,
                    constants_profile: str = "sentaurus_u2022_12",
-                   capture_arithmetic_inputs: bool = False,
+                   capture_arithmetic_inputs: bool = False, schottky_work_function: bool = False,
                    extended80_temperature_literal: Optional[str] = None) -> EmitResult:
     """Emit the C3 material file and the per-parameter report.
 
@@ -676,7 +695,8 @@ def emit_materials(par_path: Path, *, active_models: Sequence[str], temperature_
     models = [pmap.MODEL_ALIASES.get(m, m) for m in active_models]
     model_set = set(models)
     ctx = _Context(temperature_K=float(temperature_K), active_models=model_set,
-                   band_edge_sensitive=bool(band_edge_sensitive), constants_profile=constants_profile)
+                   band_edge_sensitive=bool(band_edge_sensitive), constants_profile=constants_profile,
+                   schottky_work_function=schottky_work_function and set(mesh_materials) == {"Si"})
 
     user_ir = _parse(par_path)
     default_ir = _parse(default_par) if default_par.exists() else {"blocks": [], "files": []}
@@ -767,7 +787,8 @@ def emit_materials(par_path: Path, *, active_models: Sequence[str], temperature_
                     "formula": param.formula, "values": param.values, "origin": param.origin,
                     "scope": param.scope_name, "source": param.source,
                     "status": status, "matrix_status": classification.status,
-                    "target": classification.entry.target if classification.entry else None,
+                    "target": ("materials.schottky_bgn_to_affinity" if refinement == "schottky" else
+                               classification.entry.target if classification.entry else None),
                     "requires_model": classification.entry.requires_model if classification.entry else None,
                     "reason": reason,
                 }
@@ -933,6 +954,14 @@ def _emit_material_entry(vela_name: str, role: str, sections: Dict[str, Dict[str
                              status="missing_parameter")
     derivation = values.pop("derivation")
     entry.update(values)
+    bandgap = sections["Bandgap"]
+    partition = _schottky_bgn_partition(bandgap, ctx) if role == ROLE_TRANSPORT else None
+    if partition is not None:
+        entry["schottky_bgn_to_affinity"] = partition
+    if role == ROLE_TRANSPORT and _schottky_classical_reference(ctx) and (
+            partition is not None or not _bgn_active(ctx)):
+        entry["schottky_affinity_eV"] = entry["electron_affinity_eV"] + 0.5 * (
+            bandgap["Eg0"][0] - entry["bandgap_eV"])
     quantum = sections.get("QuantumPotentialParameters", {}).get("gamma")
     if "eQuantumPotential" in model_set:
         if quantum:

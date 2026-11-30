@@ -160,7 +160,11 @@ class DeviceRun:
         self.extended_states = {}
         self.manifest = {"schema": "vela.sdevice_run_manifest.v1", "cmd": str(self.cmd),
             "sha256": self.ir["source"]["sha256"], "version": version_info(), "check_only": options.check,
+            "arguments": list(getattr(options, "invocation_arguments", ())),
+            "input_files": {"cmd": {"path": self.cmd.name, "sha256": source_arithmetic["raw_sha256"]}},
             "stages": [], "outputs": [], "decisions": [], "sidecar_overrides": [], "exit_code": None}
+        if diagnostics := getattr(options, "diagnostic", ()):
+            self.manifest["requested_diagnostics"] = list(dict.fromkeys(diagnostics))
 
     def log(self, level, text):
         if self.stream and log_enabled(self.options.log_level, level, text):
@@ -212,8 +216,13 @@ class DeviceRun:
             sidecar_path = self.cmd.with_suffix(".vela.json")
             slot_context = slot_report = None
             try:
-                sidecar = (json.loads(sidecar_path.read_text(encoding="utf-8"), parse_float=SourceNumber)
-                           if sidecar_path.exists() else None)
+                sidecar = None
+                if sidecar_path.exists():
+                    data = sidecar_path.read_bytes()
+                    self.manifest["input_files"]["sidecar"] = {
+                        "path": sidecar_path.name, "sha256": sha256(data).hexdigest(),
+                    }
+                    sidecar = json.loads(data.decode("utf-8"), parse_float=SourceNumber)
                 if isinstance(sidecar, dict) and "slot_ialmob" in sidecar:
                     sv.validate(sv.load_schema(resource_root() / "schemas/vela.sdevice_sidecar.v1.schema.json"), sidecar)
                     if set(sidecar) - {"schema", "description", "slot_ialmob"} or getattr(self.options, "pn2d_population", False):
@@ -273,6 +282,11 @@ class DeviceRun:
             mesh = import_grid(grid_path, self.work,
                                importer=importer[0] if importer else None,
                                decimal_doping=decimal_mesh, decimal_coordinates=decimal_mesh, doping_policy=policy)
+            inputs = self.manifest["input_files"]
+            source = mesh["source"]
+            inputs["grid"] = {"path": source["grid_file"], "sha256": source["sha256"]}
+            if "companion_file" in source:
+                inputs["grid_data"] = {"path": source["companion_file"], "sha256": source["companion_sha256"]}
             findings = [f for f in check_electrodes(mesh, [e["name"] for e in self.ir["electrodes"]]) if not f["matched"]]
             if findings:
                 raise RunError("E401", "Electrodes have no matching mesh contacts", findings=findings)
@@ -297,6 +311,7 @@ class DeviceRun:
                                                 slot_context["reference"], self.source_temperature)
                 write_json(self.work / "slot_ialmob_binding.json", slot_report)
                 material_report = {"schema": "vela.sdevice_materials_report.v1", "lossy": [], "inert": []}
+                inputs["parameter"] = slot_report["inputs"]["par"]
             else:
                 if default_par is not None and not default_par.is_file():
                     raise RunError("E303", f"Material defaults file '{default_par}' is unavailable")
@@ -305,19 +320,25 @@ class DeviceRun:
                     write_json(self.work / "execution_ir.json", self.ir)
                     self.manifest["bandgap_narrowing_default"] = "bennett_wilson"
                     self.log("PHYSICS", "Bennett–Wilson selected by the SLOT Fermi/PhuMob profile")
+                schottky = [e["attributes"] for e in self.ir["electrodes"] if e["attributes"].get("schottky")]
                 materials = emit_materials(self.cmd.parent / self.ir["files"]["parameter"]["resolved"],
                     default_par=default_par,
                     constants_profile=constants_profile,
                     active_models=active_models_from_ir(self.ir), temperature_K=self.ir["physics"]["temperature_K"] or 300,
                     mesh_materials=mesh["materials"], electrode_materials=electrode_materials,
                     effective_models=self.ir["physics"]["effective"], allow_lossy=self.options.allow_lossy,
-                    band_edge_sensitive=any(e["attributes"].get("schottky") for e in self.ir["electrodes"]),
+                    band_edge_sensitive=bool(schottky),
+                    schottky_work_function=precision == "double" and bool(schottky) and all(
+                        "barrier_V" not in e and ("workfunction_eV" in e or "material" in e) for e in schottky),
                     capture_arithmetic_inputs=self.arithmetic_input is not None,
                     extended80_temperature_literal=self.source_temperature if precision == "extended80" else None)
                 if slot_idvd and precision == "extended80":
                     materials.report["slot_idvd_population_coordinates"] = True
                 write_materials(self.work, materials)
                 material_report = materials.report
+                inputs["parameter"] = material_report["parameter_file"]
+                inputs["default_parameters"] = material_report["default_library"]
+            self.manifest["physical_constants_profile"] = constants_profile
             self.manifest["doping"] = mesh["doping"]["resolution"]
             write_json(self.work / "mesh_qualification.json", mesh)
             for kind in ("lossy", "inert"):
@@ -328,7 +349,9 @@ class DeviceRun:
                 options=EmitOptions(exit_on_failure=self.options.exit_on_failure, threads=self.options.threads,
                     plot_final_only=self.options.plot_final_only, vtu_binary=self.options.vtu_binary,
                     keep_intermediate=self.options.keep_intermediate, allow_lossy=self.options.allow_lossy,
-                    defer_current_times=True, pn2d_population=getattr(self.options, "pn2d_population", False)),
+                    defer_current_times=True, pn2d_population=getattr(self.options, "pn2d_population", False),
+                    compensated_population=getattr(self.options, "compensated_population", False),
+                    diagnostics=tuple(getattr(self.options, "diagnostic", ()))),
                 sidecar=sidecar, slot_context=slot_context)
             if material_report.get("slot_idvd_population_coordinates"):
                 contacts = self.result.decks[0]["contacts"]

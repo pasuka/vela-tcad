@@ -523,9 +523,19 @@ DDSolution runGummelImpl(const DeviceMesh&                          mesh,
             const Real bandgap_eV = materialOpt && materialOpt->bandgap_eV
                 ? *materialOpt->bandgap_eV
                 : std::numeric_limits<Real>::quiet_NaN();
-            const Real affinity_eV = materialOpt && materialOpt->electron_affinity_eV
-                ? *materialOpt->electron_affinity_eV
+            const auto partition = materialOpt ? materialOpt->schottky_bgn_to_affinity : std::nullopt;
+            const bool intrinsicReference = materialOpt && materialOpt->schottky_affinity_eV.has_value();
+            const Real affinity_eV = materialOpt
+                ? materialOpt->schottky_affinity_eV.value_or(
+                    materialOpt->electron_affinity_eV.value_or(std::numeric_limits<Real>::quiet_NaN()))
                 : std::numeric_limits<Real>::quiet_NaN();
+            std::optional<BennettWilsonBandgapNarrowing> schottkyNarrowing;
+            if (partition) {
+                if (cfg.bandgapNarrowing.model != "bennett_wilson" ||
+                    usesFermiDirac(cfg.carrierStatistics))
+                    throw std::invalid_argument("Schottky band-edge mapping requires Boltzmann Bennett-Wilson.");
+                schottkyNarrowing.emplace(cfg.bandgapNarrowing);
+            }
             const Real NcVal = materialOpt && materialOpt->Nc_m3
                 ? *materialOpt->Nc_m3 : 0.0;
             const Real NvVal = materialOpt && materialOpt->Nv_m3
@@ -534,9 +544,11 @@ DDSolution runGummelImpl(const DeviceMesh&                          mesh,
             for (Index nid : contact.node_ids) {
                 const double ni_node = ni_v[nid];
                 const double Ndop = doping.netDoping(nid);
+                const Real deltaEg = schottkyNarrowing
+                    ? schottkyNarrowing->deltaEg(doping.totalImpurity(nid), 0., 0.) : 0.;
                 const ContactState state = computeSchottkyContactState(
                     effSpec, ni_node, NcVal, NvVal,
-                    bandgap_eV, affinity_eV, Ndop, cfg.temperature_K);
+                    bandgap_eV, affinity_eV, Ndop, cfg.temperature_K, partition, deltaEg, intrinsicReference);
                 psiBC [nid] = state.psi;
                 nBC   [nid] = state.n;
                 pBC   [nid] = state.p;
@@ -1365,12 +1377,12 @@ void writeDDSolutionVTK(const std::string& filename,
     const std::vector<Real> electronImpactQfGradient_V_m = qfImpact
         ? detail::computeElectronAvalancheNodeQuasiFermiDrivingFields(
             impactIonizationConfig, mesh, nodeCells, sol.psi, sol.phin, sol.n,
-            effectiveNi, Vt)
+            effectiveNi, Vt, fieldFactor)
         : std::vector<Real>{};
     const std::vector<Real> holeImpactQfGradient_V_m = qfImpact
         ? detail::computeHoleAvalancheNodeQuasiFermiDrivingFields(
             impactIonizationConfig, mesh, nodeCells, sol.psi, sol.phip, sol.p,
-            effectiveNi, Vt)
+            effectiveNi, Vt, fieldFactor)
         : std::vector<Real>{};
     const std::vector<Real>& electronDrivingField_V_m = qfImpact
         ? electronImpactQfGradient_V_m
@@ -2059,8 +2071,8 @@ void writeDDSolutionVTK(const std::string& filename,
         totalRecombination_cm3_s[i] = srh_cm3_s[i] + auger_cm3_s[i] -
             bandToBandGeneration_cm3_s[i] - avalanche_cm3_s[i];
         effectiveBandGap_eV[i] = bandGap_eV[i] - bandgapNarrowing_eV[i];
-        electronAlpha_cm[i] = electronAlphaAvalanche[i] / 100.0;
-        holeAlpha_cm[i] = holeAlphaAvalanche[i] / 100.0;
+        electronAlpha_cm[i] = units.internalInverseLengthToMInv(electronAlphaAvalanche[i]) / 100.0;
+        holeAlpha_cm[i] = units.internalInverseLengthToMInv(holeAlphaAvalanche[i]) / 100.0;
     }
 
     scalar("ElectrostaticPotential", toVec(sol.psi));

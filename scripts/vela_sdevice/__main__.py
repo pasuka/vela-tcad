@@ -108,7 +108,9 @@ def main(argv=None):
     device.add_argument("--slot-dfise-grid", type=Path, metavar="GRD",
                         help="DF-ISE export corresponding to the native SLOT grid")
     device.add_argument("--pn2d-population", action="store_true",
-                        help="Use the qualified PN2D density reference profile, including its mixed-precision ExtendedPrecision path")
+                        help="Use the PN2D density coordinates and update criterion")
+    device.add_argument("--compensated-population", action="store_true",
+                        help="Use compensated state with --pn2d-population")
     device.add_argument("-i", action="store_true", dest="initial_only",
                         help="Vela limitation: run only the first emitted stage; native initial-save semantics not verified")
     device.add_argument("--exit-on-failure", action="store_true")
@@ -116,6 +118,8 @@ def main(argv=None):
     device.add_argument("--verbose", action="store_true")
     device.add_argument("--log-level", choices=FILE_LOG_LEVELS, default="debug",
                         help="Minimum severity in the SDevice output log (default: debug)")
+    device.add_argument("--diagnostic", choices=("terminal-balance", "continuity-balance", "transport", "solver-history"),
+                        action="append", default=[], help="Write an additional diagnostic report (repeatable)")
     device.add_argument("--allow-lossy", action="store_true")
     device.add_argument("--physical-constants-profile", choices=("codata2018", "sentaurus_u2022_12"),
                         help="must match the solver build; defaults to sentaurus_u2022_12; codata2018 remains an explicit rollback")
@@ -152,6 +156,8 @@ def main(argv=None):
         parser.error("No command file given (reading from stdin is not supported)")
     if options.threads is not None and options.threads < 1:
         parser.error("--threads must be positive")
+    if options.compensated_population and not options.pn2d_population:
+        parser.error("--compensated-population requires --pn2d-population")
     if options.check_arithmetic_input:
         if options.initial_only:
             parser.error("--check-arithmetic-input cannot be combined with -i")
@@ -173,6 +179,7 @@ def main(argv=None):
                 raise RunError("E407", f"Invalid SLOT IALMob inputs: {error}") from error
             print(json.dumps(report, indent=2))
             return 0
+        options.invocation_arguments = argv
         return DeviceRun(cmd, options).run()
     except RunError as error:
         print(str(error), file=sys.stderr)

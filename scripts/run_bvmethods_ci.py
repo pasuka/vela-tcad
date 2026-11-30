@@ -29,6 +29,21 @@ def reference_grid():
     return read_json(GATE_FIXTURES / 'manifest.json')['grids'][MESH_KEY]
 
 
+def execution_deck(original):
+    deck, grids = re.subn(r'(\bGrid\s*=\s*")n1_msh\.tdr(")', r'\g<1>n1_msh.grd\2', original)
+    deck, plots = re.subn(r'\bPlot\s*\{[^}]*\}',
+                          'Plot { Potential eDensity hDensity SpaceCharge Doping }', deck)
+    deck, maths = re.subn(r'\bMath\s*\{', 'Math {\n  PlotExplicit', deck)
+    if (grids, plots, maths) != (1, 1, 1):
+        raise ValueError('Expected one grid declaration, Plot and Math in the BVMethods source')
+    return deck
+
+
+def sdevice_arguments():
+    return ['--physical-constants-profile', 'sentaurus_u2022_12', '--threads', '1',
+            '--allow-lossy', '--exit-on-failure', '--diagnostic', 'solver-history']
+
+
 def stage_inputs(output, tdx=None, tdr=None):
     grid = reference_grid()
     inputs = output / 'inputs'
@@ -53,12 +68,8 @@ def stage_inputs(output, tdx=None, tdr=None):
 
     source = FAMILY / 'source'
     original = (source / DECK).read_text(encoding='utf-8')
-    deck, count = re.subn(r'(\bGrid\s*=\s*")n1_msh\.tdr(")', r'\g<1>n1_msh.grd\2', original)
-    if count != 1:
-        raise ValueError('Expected exactly one original BVMethods grid declaration')
-    (inputs / DECK).write_text(deck, encoding='utf-8')
-    for name in ('pp5_des.par', 'pp5_des.vela.json'):
-        shutil.copyfile(source / name, inputs / name)
+    (inputs / DECK).write_text(execution_deck(original), encoding='utf-8')
+    shutil.copyfile(source / 'pp5_des.par', inputs / 'pp5_des.par')
     write_json(output / 'staged.json', {'mesh_files': grid['files'], 'tdr_sha256': grid['source_tdr']['sha256'],
                                       'export': 'tdx -dd' if tdx else 'pinned tdx -dd export'})
 
@@ -68,13 +79,11 @@ def check_inputs(path):
     for name, digest in grid['files'].items():
         if sha(path / name) != digest:
             raise ValueError(f'{name}: staged mesh changed')
-    for name in ('pp5_des.par', 'pp5_des.vela.json'):
-        if sha(path / name) != sha(FAMILY / 'source' / name):
-            raise ValueError(f'{name}: staged input changed')
-    original = (FAMILY / 'source' / DECK).read_bytes()
-    staged = (path / DECK).read_bytes()
-    if not decks_equivalent(original, staged.replace(b'"n1_msh.grd"', b'"n1_msh.tdr"')):
-        raise ValueError('Staged BVMethods CMD differs from original')
+    if sha(path / 'pp5_des.par') != sha(FAMILY / 'source' / 'pp5_des.par'):
+        raise ValueError('pp5_des.par: staged input changed')
+    original = (FAMILY / 'source' / DECK).read_text(encoding='utf-8')
+    if not decks_equivalent(execution_deck(original).encode('utf-8'), (path / DECK).read_bytes()):
+        raise ValueError('Staged BVMethods CMD differs from its expected execution input')
 
 
 def curve(path):
@@ -181,11 +190,11 @@ def run_case(output, launcher, numerical_control=None):
     check_inputs(inputs)
     with tempfile.TemporaryDirectory(prefix='full-bv-', dir=output) as folder:
         work = Path(folder)
-        for source in inputs.iterdir():
-            shutil.copyfile(source, work / source.name)
+        for name in (*reference_grid()['files'], DECK, 'pp5_des.par'):
+            shutil.copyfile(inputs / name, work / name)
         if numerical_control:
             sidecar = work / 'pp5_des.vela.json'
-            data = read_json(sidecar)
+            data = read_json(FAMILY / 'source' / sidecar.name)
             overrides = NUMERICAL_CONTROLS[numerical_control]
             data.setdefault('solver', {}).update(overrides.get('solver', {}))
             if 'bvmethods_statistics' in overrides:
@@ -197,8 +206,7 @@ def run_case(output, launcher, numerical_control=None):
                    MKL_THREADING_LAYER='SEQUENTIAL', OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1')
         try:
             with (output / 'full-bv.log').open('w', encoding='utf-8') as log:
-                subprocess.run([str(launcher), '--physical-constants-profile', 'sentaurus_u2022_12',
-                                '--threads', '1', '--allow-lossy', '--exit-on-failure', DECK],
+                subprocess.run([str(launcher), *sdevice_arguments(), DECK],
                                cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
             report = qualify(run, work / 'n5_des.plt')
         except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
@@ -209,6 +217,9 @@ def run_case(output, launcher, numerical_control=None):
                          run / 'mesh_qualification.json', work / 'n5_des.log'):
                 if file.is_file():
                     shutil.copyfile(file, output / file.name)
+            decks = sorted(run.glob('simulation_stage*.json'))
+            if decks:
+                write_json(output / 'effective_stages.json', [read_json(deck) for deck in decks])
         write_json(output / 'full-bv.json', report)
         if not report['passed']:
             raise ValueError(f'BVMethods acceptance failed. See {output / "full-bv.json"}')

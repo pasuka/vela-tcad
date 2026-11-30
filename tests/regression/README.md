@@ -108,9 +108,19 @@ The staged CI sidecar sets `stage_vtk_bias_points` for spatial comparison and
 the final device plot. A VTU file is expected for each selected bias. The
 solver still runs the complete CMD sweep and checks all required current
 points. See the [SDevice output contract](../../docs/sentaurus_sdevice_workflow.md).
+The I-V and variant simulations select compensated state with
+`--pn2d-population --compensated-population`. The variants request terminal balance, continuity
+balance, and transport reports through `--diagnostic`. The BV case derives
+its qualified avalanche bundle on the non-obtuse mesh. The archive retains
+the historical sidecars for comparison.
 The compensated BV and all sixteen M3 sweep CTests select UMFPACK when CMake
 finds it. Builds without UMFPACK run those same cases and acceptance checks
 with Eigen SparseLU.
+The two obtuse-mesh CTests check that `sd-sim` rejects the compensated BV
+input with E407. They then run the two pinned meshes directly with assembled
+Delaunay edge weights and the complete SG/GSS-Laux source configuration. Both
+compare 400 exact nonzero bias points and enforce a 1% current-error limit
+and the existing fitted-knee and current-closure checks.
 The SDE test generates and reimports the PN2D mesh twice with pinned Gmsh.
 The job uploads JSON reports and logs as `pn2d-release-regression`.
 
@@ -273,13 +283,17 @@ For a fresh export with the qualified TDX and original TDR, configure
 `tdx -dd -M 0 -S 0 n1_msh.tdr n1_msh` and checks the output hashes against the
 same manifest. The GitHub runner uses the pinned files directly.
 
-The test runs the qualified U-2022.12 BVMethods CMD and sidecar through
-`sd-sim` with single-thread PARDISO. It checks the stage chain, the original
+The test runs a staged U-2022.12 BVMethods CMD through `sd-sim` with
+single-thread PARDISO. The CMD lists its five exported fields and the
+frontend selects the qualified Tri3 operator from the device, mesh and bias
+control. The original CMD serves as a native reference and is viewable in SDS.
+The test checks the stage chain, the original
 drain current stop, the interpolated BV, the native 0-100 V current curve and
 the accepted-point numerical checks. The native curve is bounded at 100 V. Its interpolated current gate is 2%
 with a 1e-12 A/um denominator floor. BV uses the first 1e-4 A/um
 crossing and a 0.5% tolerance against the qualified 6.673833 V anchor.
-Reports are written to `<build>/bvmethods-reports/`.
+Reports, including the effective stage configurations, are written to
+`<build>/bvmethods-reports/`.
 
 The shared fixture also supplies `bvmethods_ci_ABA_poisson`,
 `bvmethods_ci_ABA_coupled`, and `bvmethods_ci_voltage2current`. The versioned
@@ -293,7 +307,8 @@ methods.
 ## SDevice numerical reference regressions
 
 Enable `VELA_ENABLE_REFERENCE_U2022_CI` to register `reference_u2022_gate_contacts`,
-`reference_u2022_schottky_iv`, `reference_u2022_bjt_m0`, and `reference_u2022_bjt_m1`.
+`reference_u2022_schottky_iv`, `reference_u2022_schottky_bgn_partition`,
+`reference_u2022_bjt_m0`, and `reference_u2022_bjt_m1`.
 Use `ctest --test-dir <build> -N -L '^reference-u2022$'` to check registration
 for the configured source revision. These tests use the built `sd-sim` with
 the U-2022.12 constants profile. CI enables the group in its full suite and
@@ -301,6 +316,9 @@ exposes `suite=reference-u2022` for a manual run.
 
 Gate checks zero barrier, +0.55 V and -0.30 V barriers, and both zero and
 nonzero work-function offsets against the frozen analytical flat-band references.
+The Gate regression CMDs use `Math { PlotExplicit }` and `Plot { Potential }`
+to write only electrostatic potential. Each CMD runs with its PAR and GRD/DAT
+inputs, without a separate numerical configuration file.
 It checks 41 surface potential snapshots per CMD and brackets the flat-band
 crossing. The flat-band voltages, signed barrier shifts and zero work-function
 shift must each agree with their reference values within 1 mV. The
@@ -309,19 +327,30 @@ pins a GRD/DAT mesh generated from `gate_sde.cmd` using Gmsh 4.15.2.
 
 The [Schottky manifest](../../reference_tcad/schottky_charon_sentaurus2018/ci_u2022_12/manifest.json)
 and [BJT manifest](../../reference_tcad/genius_bjt_sentaurus2022/ci_u2022_12/manifest.json)
-pin the tested CMDs, parameter overrides, numerical sidecars and normalized
-reference currents. Schottky reuses the existing TDX GRD/DAT export. The BJT
+pin the tested CMDs, parameter overrides and normalized reference currents.
+The BJT manifest also pins the BJT M0 numerical sidecar.
+Schottky reuses the existing TDX GRD/DAT export. The BJT
 GRD/DAT files serialize the validated neutral mesh and species concentrations.
 Checksums use LF line endings. The tests run without Sentaurus, TDR or Gmsh.
 
 Schottky checks the complete 0-to-1 V forward sweep against 24 native
-positive-bias points (0.5 dex), monotonicity, and terminal current balance.
+positive-bias points (0.02 dex), monotonicity, and terminal current balance.
+Its numerical settings are derived from the CMD and the classical Schottky
+voltage-sweep strategy. The CLI requests terminal balance explicitly.
+The separate Bennett-Wilson regression runs both endpoints of `Bgn2Chi` on
+the same mesh. It also checks the zero-bias anode potential to 0.1 mV and
+the +1 V current to 0.1% against the pinned native curves.
 BJT M1 initializes at 0 V, ramps the base to 0.70 V, and compares both terminal
 balance and all 31 collector output points through 3.0 V. In the 0.5-to-3.0 V
 window, each terminal current and the current gain must agree to 0.05 dex.
-Its numerical regression uses EFT for the linear defect checks and records
-the requested collector points in CSV. `sd-sim` publishes only the final
+Its solver settings come from the CMD and the supported Fermi bipolar
+voltage-sweep strategy. It records the requested collector points in CSV.
+`sd-sim` publishes only the final
 collector field, with intermediate runner artifacts in the report directory.
+
+The BJTcurrentBC execution CMD omits the two misspelled `ErrReff` entries
+from the native input. These entries did not contribute to its earlier Vela
+stage settings. The native input hash remains pinned in the reference manifest.
 
 BJT M0 uses the same GRD/DAT mesh and retains Boltzmann statistics and SRH.
 Its CMD explicitly selects Bennett-Wilson, with coefficients from the archived

@@ -171,7 +171,8 @@ def _log_interpolate(points: list[dict[str, float]], bias: float) -> float:
     raise ValueError(f"candidate curve does not bracket {bias:g} V")
 
 
-def compare_curves(candidate: list[dict[str, float]], reference_path: Path = REFERENCE) -> dict[str, Any]:
+def compare_curves(candidate: list[dict[str, float]], reference_path: Path = REFERENCE,
+                   *, threshold_dex: float = 0.5) -> dict[str, Any]:
     reference = [
         {"bias_V": float(row["bias_V"]),
          "current_total_A_per_um": float(row["current_total_A_per_um"])}
@@ -197,12 +198,12 @@ def compare_curves(candidate: list[dict[str, float]], reference_path: Path = REF
     at_one = next(row for row in comparisons if abs(row["bias_V"] - 1.0) < 1.0e-12)
     maximum = max(row["absolute_log10_error_dex"] for row in comparisons)
     return {
-        "status": "pass" if len(comparisons) == 24 and monotonic and maximum <= 0.5 else "fail",
+        "status": "pass" if len(comparisons) == 24 and monotonic and maximum <= threshold_dex else "fail",
         "points_compared": len(comparisons),
         "bias_range_V": [comparisons[0]["bias_V"], comparisons[-1]["bias_V"]],
         "trend_match": monotonic,
         "maximum_log10_current_error_dex": maximum,
-        "threshold_dex": 0.5,
+        "threshold_dex": threshold_dex,
         "one_volt": at_one,
         "points": comparisons,
     }

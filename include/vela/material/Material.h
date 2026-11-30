@@ -19,6 +19,10 @@ struct Material {
 
     std::optional<Real> bandgap_eV;           ///< Band gap energy [eV]
     std::optional<Real> electron_affinity_eV; ///< Electron affinity [eV]
+    /// Reference affinity and local BGN partition used by Bennett-Wilson
+    /// Schottky work-function contacts. Bulk material references are separate.
+    std::optional<Real> schottky_affinity_eV;
+    std::optional<Real> schottky_bgn_to_affinity;
     std::optional<Real> Nc_m3;                ///< Effective conduction-band DOS [m^-3]
     std::optional<Real> Nv_m3;                ///< Effective valence-band DOS [m^-3]
     std::optional<Real> temperature_K;        ///< Material parameter temperature [K]

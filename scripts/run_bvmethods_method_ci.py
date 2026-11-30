@@ -45,7 +45,7 @@ def prepare(method, inputs, target):
     base, contract = reference(method, inputs)
     for name in ("n1_msh.grd", "n1_msh.dat", "pp5_des.par"):
         shutil.copyfile(inputs / name, target / name)
-    shutil.copyfile(inputs / "pp5_des.vela.json", target / "run.vela.json")
+    shutil.copyfile(FAMILY / "source" / "pp5_des.vela.json", target / "run.vela.json")
     cmd = (base / "run.cmd").read_text(encoding="utf-8")
     deck, count = re.subn(r'(\bGrid\s*=\s*")n1_msh\.tdr(")', r'\g<1>n1_msh.grd\2', cmd)
     require(count == 1, "Expected one original grid declaration")

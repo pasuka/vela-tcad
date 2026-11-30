@@ -258,7 +258,7 @@
       "required": ["explicit", "fields"],
       "additionalProperties": false,
       "properties": {
-        "explicit": {"type": "boolean", "description": "True when Math{PlotExplicit} or File{PlotExplicit} suppresses the implicit fields."},
+        "explicit": {"type": "boolean", "description": "True when Math{PlotExplicit} suppresses the implicit fields."},
         "fields": {
           "type": "array",
           "items": {

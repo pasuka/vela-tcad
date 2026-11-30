@@ -42,10 +42,10 @@
     "method": "newton",
     "max_iter": 25,
     "warm_start": true,
-    "quasi_fermi_reference": "contact_majority",
-    "quasi_fermi_update_limit_V": 0.1,
+    "quasi_fermi_reference": "none",
+    "quasi_fermi_update_limit_V": 0.0,
     "carrier_row_convergence": {
-      "mode": "enforce",
+      "mode": "report",
       "eps_row": 0.001,
       "scale_floor": 1e-30,
       "min_source_scale_fraction": 0.0,
@@ -53,7 +53,7 @@
       "min_newton_max_iter": 25
     },
     "continuity_row_scaling": {
-      "enabled": true,
+      "enabled": false,
       "flux_fraction": 0.0,
       "scale_floor": 1e-30,
       "min_source_scale": 1e-18,
@@ -61,9 +61,22 @@
       "max_weight": 1e+18
     },
     "global_continuity_closure": {
-      "mode": "enforce",
+      "mode": "report",
       "tolerance": 0.01,
       "source_floor": 1e-14
+    },
+    "state_variables": "potential_density",
+    "primary_variable_coordinates": "unit",
+    "line_search": false,
+    "population_stopping_rule": "native_approx",
+    "population_update_convergence": {
+      "digits": 6,
+      "electron_reference_cm3": 100000000.0,
+      "hole_reference_cm3": 100000000.0
+    },
+    "coupled_operator": "legacy",
+    "carrier_statistics": {
+      "model": "boltzmann"
     }
   },
   "output_csv": "stage01.csv",
@@ -99,24 +112,7 @@
     "vtk_prefix": "stage01",
     "vtk_format": "vtu",
     "vtk_fields": [
-      "ElectrostaticPotential",
-      "ElectricField/Vector",
-      "SpaceCharge",
-      "eDensity",
-      "hDensity",
-      "eCurrentDensity/Vector",
-      "hCurrentDensity/Vector",
-      "eQuasiFermiPotential",
-      "hQuasiFermiPotential",
-      "DonorConcentration",
-      "AcceptorConcentration",
-      "DopingConcentration",
-      "ConductionBandEnergy",
-      "ValenceBandEnergy",
-      "BandGap",
-      "srhRecombination",
-      "eMobility",
-      "hMobility"
+      "ElectrostaticPotential"
     ],
     "vtk_binary": false,
     "csv_all_contacts": true,
@@ -127,6 +123,10 @@
       }
     },
     "initial_state_file": "stage00_state.h5",
-    "vtk_bias_points": []
+    "vtk_bias_points": [],
+    "step_growth_mode": "newton_iterations",
+    "stop_below_minimum_step": true,
+    "preserve_step_after_output_clip": true,
+    "max_retries": 16
   }
 }

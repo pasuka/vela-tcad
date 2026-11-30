@@ -2502,7 +2502,7 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
                 scaling_.unitSystem.concentrationM3PerInternal() /
                 scaling_.unitSystem.currentDensityAM2PerInternal();
             const Real electronScale = boundary.electronVelocity * measure;
-            const Real holeScale = -boundary.holeVelocity * measure;
+            const Real holeScale = boundary.holeVelocity * measure;
             const auto excess = [](Real high, Real target, Real tail) {
                 return numerics::SplitCoordinate::sum(high, -target).shifted(tail);
             };
@@ -2512,6 +2512,8 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
             const auto holeBoundary = holeExcess.scaled(holeScale);
             term.electronBoundary = electronBoundary.hi + electronBoundary.lo;
             term.holeBoundary = holeBoundary.hi + holeBoundary.lo;
+            term.electronFluxAbsSum += std::abs(term.electronBoundary);
+            term.holeFluxAbsSum += std::abs(term.holeBoundary);
             if (transportJacobian) {
                 add(count+i, count+i, electronScale * n[i]);
                 add(2*count+i, 2*count+i, holeScale * p[i]);
@@ -3491,9 +3493,8 @@ VectorXd CoupledDDAssembler::residualImpl(
         }
     }
 
-    // Thermionic metal-semiconductor fluxes are natural (Robin) carrier
-    // boundaries.  The signs match Charon's Schottky evaluator:
-    //   Fn = sn * (n - n0), Fp = -sp * (p - p0).
+    // Both continuity rows use outward particle flux. A positive excess
+    // density therefore adds an outward thermionic flux for either carrier.
     // boundaryMeasure is the nodal half-edge length on the contact.  The
     // generic factor maps input velocity/concentration units onto the same
     // native line-flux units as the SG edge terms (it is one in both public
@@ -3509,8 +3510,8 @@ VectorXd CoupledDDAssembler::residualImpl(
         const Real measureFactor = boundary.boundaryMeasure * thermionicSurfaceFactor;
         add(phinOffset() + ii, boundary.electronVelocity
             * (n(ii) - boundary.electronEquilibriumDensity) * measureFactor);
-        add(phipOffset() + ii, -(boundary.holeVelocity
-            * (p(ii) - boundary.holeEquilibriumDensity) * measureFactor));
+        add(phipOffset() + ii, boundary.holeVelocity
+            * (p(ii) - boundary.holeEquilibriumDensity) * measureFactor);
         hasElectronContribution[static_cast<std::size_t>(ii)] = true;
         hasHoleContribution[static_cast<std::size_t>(ii)] = true;
     }
@@ -4105,6 +4106,26 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
         }
     }
 
+    if (!bcs.thermionic.empty()) {
+        const Real surfaceScale = scaling_.enabled
+            ? scaling_.unitSystem.velocityMPerSPerInternal()
+                * scaling_.unitSystem.concentrationM3PerInternal()
+                / scaling_.unitSystem.currentDensityAM2PerInternal()
+                / (scaling_.C0 * scaling_.D0)
+            : 1.0;
+        for (const auto& [node, boundary] : bcs.thermionic) {
+            const Real measure = boundary.boundaryMeasure * surfaceScale;
+            terms[node].electronBoundary = boundary.electronVelocity
+                * (n(node) - boundary.electronEquilibriumDensity) * measure;
+            terms[node].holeBoundary = boundary.holeVelocity
+                * (p(node) - boundary.holeEquilibriumDensity) * measure;
+            terms[node].electronFluxAbsSum += std::abs(terms[node].electronBoundary);
+            terms[node].holeFluxAbsSum += std::abs(terms[node].holeBoundary);
+            hasElectronContribution[node] = true;
+            hasHoleContribution[node] = true;
+        }
+    }
+
     for (Index i = 0; i < Nidx; ++i) {
         const int ii = static_cast<int>(i);
         terms[i].electronContinuityActive =
@@ -4123,10 +4144,12 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
         term.electronResidual = term.electronFlux
             + term.electronRecombination
             + term.electronImpact
+            + term.electronBoundary
             + term.electronGauge;
         term.holeResidual = term.holeFlux
             + term.holeRecombination
             + term.holeImpact
+            + term.holeBoundary
             + term.holeGauge;
     }
 
@@ -8676,9 +8699,9 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             add(phinOffset() + ii, phinOffset() + ii,
                 boundary.electronVelocity * dni_dphin * measureFactor);
             add(phipOffset() + ii, psiOffset() + ii,
-                -boundary.holeVelocity * dpi_dpsi * measureFactor);
+                boundary.holeVelocity * dpi_dpsi * measureFactor);
             add(phipOffset() + ii, phipOffset() + ii,
-                -boundary.holeVelocity * dpi_dphip * measureFactor);
+                boundary.holeVelocity * dpi_dphip * measureFactor);
             hasElectronContribution[static_cast<std::size_t>(ii)] = true;
             hasHoleContribution[static_cast<std::size_t>(ii)] = true;
         }

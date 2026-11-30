@@ -106,6 +106,45 @@ TEST_CASE("schottkyHoleBarrier_eV honours explicit hole_barrier_eV",
 // parseContactBoundarySpecs Schottky fields
 // ---------------------------------------------------------------------------
 
+TEST_CASE("Work-function Schottky BGN partitions the contact injection barriers", "[schottky]")
+{
+    ContactBoundarySpec spec;
+    spec.name = "anode";
+    spec.workFunction_eV = 4.75;
+    constexpr Real Eg = 1.1241592307692307;
+    constexpr Real chi = 4.072740384615385;
+    constexpr Real Nc = 2.856679145191179e19;
+    constexpr Real Nv = 3.104657033455896e19;
+    constexpr Real dEg = 0.14505993230268932;
+    const Real fraction = GENERATE(0.0, 0.5, 1.0);
+    const Real Vt = constants::kb * 300. / constants::q;
+    const auto noNarrowing = computeSchottkyContactState(
+        spec, 1.e10, Nc, Nv, Eg, chi, 1.e16, 300., fraction, 0.);
+    const auto narrowed = computeSchottkyContactState(
+        spec, 1.e10, Nc, Nv, Eg, chi, 1.e16, 300., fraction, dEg);
+
+    REQUIRE(narrowed.psi - noNarrowing.psi == Approx((fraction - 0.5) * dEg).margin(1.e-14));
+    REQUIRE(narrowed.n / noNarrowing.n == Approx(std::exp(fraction * dEg / Vt)));
+    REQUIRE(narrowed.p / noNarrowing.p == Approx(std::exp((1. - fraction) * dEg / Vt)));
+}
+
+TEST_CASE("Classical Schottky work function uses the intrinsic band reference without BGN", "[schottky]")
+{
+    ContactBoundarySpec spec;
+    spec.name = "anode";
+    spec.workFunction_eV = 4.75;
+    constexpr Real Eg = 1.1241592307692307;
+    constexpr Real chi = 4.072740384615385;
+    constexpr Real Nc = 2.856653288716314e19;
+    constexpr Real Nv = 3.1046289324748386e19;
+    const Real Vt = constants::kb * 300. / constants::q;
+    const Real ni = std::sqrt(Nc * Nv) * std::exp(-0.5 * Eg / Vt);
+    const auto state = computeSchottkyContactState(spec, ni, Nc, Nv, Eg, chi, 1.e16, 300.,
+                                                   std::nullopt, 0., true);
+    REQUIRE(state.n == Approx(ni * std::exp(state.psi / Vt)));
+    REQUIRE(state.p == Approx(ni * std::exp(-state.psi / Vt)));
+}
+
 TEST_CASE("parser captures Schottky fields", "[schottky]")
 {
     const nlohmann::json cfg = {
@@ -370,18 +409,36 @@ TEST_CASE("Newton thermionic Robin Schottky equilibrium converges",
     REQUIRE(result.solution.p.array().isFinite().all());
     REQUIRE((result.solution.n.array() > 0.0).all());
     REQUIRE((result.solution.p.array() > 0.0).all());
-    if (cfg.stateVariables == "potential_density") {
+    if (cfg.stateVariables == "potential_density")
         REQUIRE(result.solution.populationLow.size() == (compensated ? 3 * mesh.numNodes() : 0));
-        const NewtonSolver forward(mesh, matdb, doping,
-            {{"anode", 0.1}, {"cathode", 0.0}}, cfg, {}, {}, specs);
-        const auto biased = forward.solve(result.solution);
-        CAPTURE(biased.failureDiagnostics.failureReason);
-        REQUIRE(biased.converged);
-        const Real a = forward.evaluateStateTerminalCurrent(biased.solution, "anode", 1.);
-        const Real c = forward.evaluateStateTerminalCurrent(biased.solution, "cathode", 1.);
-        REQUIRE(a > 0.);
-        REQUIRE(std::abs(a + c) <= 1.e-7 * std::abs(a));
+
+    const NewtonSolver forward(mesh, matdb, doping,
+        {{"anode", 0.1}, {"cathode", 0.0}}, cfg, {}, {}, specs);
+    const auto biased = forward.solve(result.solution);
+    CAPTURE(biased.failureDiagnostics.failureReason);
+    REQUIRE(biased.converged);
+    const Real anodeCurrent = forward.evaluateStateTerminalCurrent(biased.solution, "anode", 1.);
+    const Real cathodeCurrent = forward.evaluateStateTerminalCurrent(biased.solution, "cathode", 1.);
+    REQUIRE(anodeCurrent > 0.);
+    REQUIRE(std::abs(anodeCurrent + cathodeCurrent) <= 1.e-7 * std::abs(anodeCurrent));
+
+    // At a fixed potential the same positive hole-density perturbation in
+    // either coordinate system must increase the outward thermionic flux.
+    DDSolution perturbed = biased.solution;
+    const Real holeQfShift = constants::kb * cfg.temperature_K / constants::q * std::log(2.);
+    const auto& anodeNodes = mesh.getContact(0).node_ids;
+    for (Index node : anodeNodes) {
+        perturbed.p(node) *= 2.;
+        perturbed.phip(node) += holeQfShift;
+        if (perturbed.hasReferencedHoleQuasiFermi())
+            perturbed.phipIncrement(node) += holeQfShift;
+        if (compensated)
+            perturbed.populationLow(2 * mesh.numNodes() + node) *= 2.;
     }
+    const auto operatingTerms = forward.evaluateCarrierTermDiagnostics(biased.solution, true);
+    const auto perturbedTerms = forward.evaluateCarrierTermDiagnostics(perturbed, true);
+    for (Index node : anodeNodes)
+        REQUIRE(perturbedTerms.rows[node].holeBoundary > operatingTerms.rows[node].holeBoundary);
 }
 
 TEST_CASE("Gummel rejects thermionic Robin Schottky contact", "[schottky]")

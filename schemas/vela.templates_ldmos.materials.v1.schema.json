@@ -47,6 +47,8 @@
           },
           "bandgap_eV": {"type": "number", "minimum": 0.0, "maximum": 100.0},
           "electron_affinity_eV": {"type": "number", "minimum": 0.0, "maximum": 100.0},
+          "schottky_affinity_eV": {"type": "number", "minimum": 0.0, "maximum": 100.0},
+          "schottky_bgn_to_affinity": {"type": "number", "minimum": 0.0, "maximum": 1.0},
           "conduction_band_density_of_states_cm3": {"type": "number", "minimum": 0.0, "maximum": 1e30},
           "valence_band_density_of_states_cm3": {"type": "number", "minimum": 0.0, "maximum": 1e30},
           "temperature_K": {"type": "number", "minimum": 1.0, "maximum": 1e5},

@@ -239,6 +239,7 @@ Material templatesLdmosMaterialFromJson(const nlohmann::json& j,
         {"name", "role", "eps_r", "intrinsic_carrier_density_cm3",
          "electron_mobility_cm2_per_V_s", "hole_mobility_cm2_per_V_s",
          "bandgap_eV", "electron_affinity_eV", "intrinsic_reference_potential_V",
+         "schottky_affinity_eV", "schottky_bgn_to_affinity",
          "conduction_band_density_of_states_cm3",
          "valence_band_density_of_states_cm3", "temperature_K",
          "electron_quantum_gamma", "electron_quantum_affinity_eV",
@@ -301,6 +302,12 @@ Material templatesLdmosMaterialFromJson(const nlohmann::json& j,
     if (j.contains("electron_affinity_eV"))
         mat.electron_affinity_eV = finiteInRange(
             j, "electron_affinity_eV", 0.0, 100.0, context);
+    if (j.contains("schottky_bgn_to_affinity") && !j.contains("schottky_affinity_eV"))
+        throw std::invalid_argument(context + ": Schottky BGN partition requires schottky_affinity_eV.");
+    if (j.contains("schottky_affinity_eV"))
+        mat.schottky_affinity_eV = finiteInRange(j, "schottky_affinity_eV", 0.0, 100.0, context);
+    if (j.contains("schottky_bgn_to_affinity"))
+        mat.schottky_bgn_to_affinity = finiteInRange(j, "schottky_bgn_to_affinity", 0.0, 1.0, context);
     if (j.contains("conduction_band_density_of_states_cm3")) {
         const Real value = finiteInRange(
             j, "conduction_band_density_of_states_cm3", 0.0, 1.0e30, context);
@@ -351,6 +358,8 @@ Material materialFromJson(const nlohmann::json& j,
     if (j.contains("mup")) mat.mup = scaling.mobilityToInternal(j.at("mup").get<Real>());
     setOptionalReal(j, "bandgap_eV", mat.bandgap_eV);
     setOptionalReal(j, "electron_affinity_eV", mat.electron_affinity_eV);
+    setOptionalReal(j, "schottky_affinity_eV", mat.schottky_affinity_eV);
+    setOptionalReal(j, "schottky_bgn_to_affinity", mat.schottky_bgn_to_affinity);
     if (j.contains("intrinsic_reference_potential_V"))
         mat.intrinsic_reference_potential_V = finiteInRange(
             j, "intrinsic_reference_potential_V", -10.0, 10.0, "MaterialDatabase");

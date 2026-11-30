@@ -346,10 +346,10 @@ cmake --build --preset windows-ucrt64-release-sentaurus2022
 regenerate Formula-1 `Nc`, `Nv`, and `ni` under the selected constants, including
 the existing active OldSlotboom offset. They emit `physical_constants_profile`
 in materials, the material report, and generated decks. Point `VELA_BIN` at
-the matching build. The CMD frontend defaults to `sentaurus_u2022_12` when its
-sidecar selects `bvmethods_operator_profile: "bvmethods_tri3_qf"`. Select a
-compatible runner with `VELA_BIN`, or explicitly choose `codata2018` for a
-matching CODATA2018 build. Other CMD profiles also default to compatible constants; use explicit CODATA2018 for historical inputs.
+the matching build. The generic CMD frontend defaults to `sentaurus_u2022_12`.
+Select a compatible runner with `VELA_BIN`, or explicitly choose `codata2018`
+for a matching CODATA2018 build. A bound SLOT input follows the profile of
+its reference deck.
 The JSON field declares an expected profile; it cannot
 switch constants inside a running binary. Explicit mismatches fail before
 assembly. Untagged external material files retain CODATA2018 semantics and
@@ -382,11 +382,13 @@ Contacts spanning several volume regions additionally retain `adjacent_regions`
 as sorted numeric region IDs. Their legacy `region_id` is the smallest adjacent
 ID; edge/node sets remain authoritative. See [P5 modeling](sde_bv_modeling.md).
 
-`vela device` reads a preprocessed single-device SDevice command file, imports
-its grid and declared `File{Parameter}`, validates them, then emits one
+`sd-sim` and `vela device` read a preprocessed single-device SDevice command file, import
+its grid and declared `File{Parameter}`, validate them, then emit one
 `format_version: 2` JSON deck per stage. The source `.cmd` owns electrodes,
-physics, goals and filenames; the optional `.vela.json` sidecar owns only the
-documented numerical/diagnostic overrides. `--check` performs those gates and
+physics, goals and filenames. Qualified device and mesh combinations also
+select frontend numerical strategies. The optional `.vela.json` sidecar can
+override documented numerical and diagnostic settings for controlled tests.
+`--check` performs the input gates and
 writes `stage_plan.json` without starting the solver. It is separate from
 passing a hand-written JSON deck to `vela_example_runner`.
 
@@ -658,8 +660,10 @@ Newton numerical and geometry controls added for explicit validation profiles:
   configured report/enforce gates remain. See the
   [coordinate-policy audit](validation/potential_density_policy_audit_2026-10-29.md).
   `sd-sim --pn2d-population <cmd>` enables this path for classical silicon
-  voltage stages with ohmic Anode and Cathode contacts. It retains the CMD
-  physics and the BV sidecar. Coupled stages select Unit coordinates and
+  voltage stages with ohmic Anode and Cathode contacts. Add
+  `--compensated-population` to select the compensated state used by SDS.
+  The frontend derives the qualified PN2D BV avalanche bundle for the
+  supported non-obtuse silicon inputs. Coupled stages select Unit coordinates and
   relative-update stopping with CMD Digits and ErrRef values. With omitted
   ErrRef, the reference values are 0.0258 V for Poisson and 1e10 cm⁻³ for
   each carrier. The relative error uses the existing population RMS evaluator
@@ -810,8 +814,9 @@ Newton numerical and geometry controls added for explicit validation profiles:
   The population direct solve audits the original system at componentwise
   backward error 1e-10 and scaled linear residual 1e-8·max(1,‖b_scaled‖∞), using
   up to at least three correction solves when needed. Legacy QF defaults remain.
-  CMD selects these options through its Vela sidecar; no Sentaurus keyword is
-  invented. Population HDF5 archives retain SI output fields plus authoritative
+  The CMD frontend derives qualified population settings from the input.
+  Developer sidecars provide explicit numerical overrides.
+  Population HDF5 archives retain SI output fields plus authoritative
   internal n/p coordinates and their explicit SI conversion factor. Same-unit
   restores recover the original carrier bits, while cross-unit/legacy restores
   convert the SI fields. Mesh identity and mixed QF-buffer checks still apply.
@@ -2048,7 +2053,9 @@ Prototype notes:
   engineering smoke model.
 - The Newton `thermionic_robin` path pins only electrostatic potential at the
   Schottky contact. Carrier quasi-Fermi potentials remain unknown, and the
-  continuity rows receive `sn*(n-n0)` and `-sp*(p-p0)` boundary fluxes.
+  continuity rows receive the outward particle fluxes `sn*(n-n0)` and
+  `sp*(p-p0)`. Conventional electron and hole currents use their respective
+  charge signs when reported at terminals.
 - In `unit_scaling` mode, all three velocity fields are interpreted in cm/s;
   without it they are interpreted in m/s. The `_m_per_s` spelling is retained
   for schema compatibility.
@@ -2378,6 +2385,12 @@ Notes:
   affinity before local bandgap narrowing. The fallback is the material's
   `electron_affinity_eV`. The SDevice importer derives this semiconductor
   value as `Chi0 + (Eg(Tpar) - Eg(T))/2` using the imported Varshni law.
+- For a Boltzmann Schottky contact specified by a work function,
+  `schottky_affinity_eV` supplies the affinity at the deck temperature before
+  doping-induced narrowing. The contact uses the intrinsic reference derived
+  from the conduction and valence densities of states. If Bennett-Wilson
+  narrowing is active, `schottky_bgn_to_affinity` sets the fraction of local
+  gap narrowing applied to that affinity and requires `schottky_affinity_eV`.
 - `contact_boundary_reconstruction` controls only Ohmic-contact boundary
   quasi-Fermi/carrier reconstruction in the Newton path. Accepted values are
   `dominant_signed_contact_mean` (default, current behavior) and
@@ -2446,7 +2459,7 @@ Notes:
   If an absolute QF was explicitly edited and is inconsistent with its saved
   pair under the ordinary Newton restart check, the absolute value takes
   precedence. `contact_basin` continues to reset the QF fields intentionally.
-- The explicit BVMethods CMD sidecar profile defaults both QF cap fields to
+- The BVMethods CMD frontend defaults both QF cap fields to
   `0`, overriding any implicit cap inherited from warm-start emission. Explicit
   sidecar cap values remain available for comparisons. This profile rule does
   not alter the separate load-line inner-voltage update control or the

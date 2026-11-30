@@ -83,6 +83,8 @@ class EmitOptions:
     allow_lossy: bool = False
     defer_current_times: bool = False
     pn2d_population: bool = False
+    compensated_population: bool = False
+    diagnostics: tuple[str, ...] = ()
 
 
 @dataclass
@@ -518,6 +520,16 @@ def emit_stage_plan(ir: dict, *, mesh_qualification: dict, materials_report: dic
         raise DeckEmitError("E407", detail=f"malformed emitter input: {error}") from error
 
 
+def _apply_avalanche_profile(deck, profile, math_cfg):
+    bundle = AVALANCHE_PROFILES[profile]
+    deck["solver"]["impact_ionization"].update(
+        bundle["impact_ionization"], quasi_fermi_gradient_discretization="cell_gradient",
+        contact_electric_field_fallback=True,
+        source_jacobian="local_ad" if math_cfg["aval_derivatives"] else "frozen")
+    deck["mesh_geometry"].update(bundle["mesh_geometry"])
+    return bundle
+
+
 def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha: str,
           options: EmitOptions, sidecar: dict | None, rebases: dict,
           current_starts: dict | None = None, saved_voltages: dict | None = None,
@@ -530,6 +542,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     fixed_slot_bias = slot_profile in ("slot_population_fixed_bias_v1", _SLOT_IDVD_PROFILE)
     if not ir["verdict"]["accepted"]:
         raise DeckEmitError(ir["verdict"]["fatal_ids"][0], detail="rejected execution IR")
+    if options.compensated_population and not options.pn2d_population:
+        raise DeckEmitError("E407", detail="compensated population requires the PN2D population path")
     try:
         sv.validate(sv.load_schema(REPO / "schemas/vela.sentaurus_execution_ir.v2.schema.json"), ir)
         sv.validate(sv.load_schema(REPO / "schemas/vela.mesh_qualification.v1.schema.json"), mesh)
@@ -619,14 +633,66 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                   "Implicit plot fields appended", "W203")
     fields = list(dict.fromkeys(fields))
     math_cfg = ir["math"]
+    series_contacts = {e["name"] for e in electrodes if e.get("series_resistance_ohm_um", 0) > 0}
+    source_stages = ir["stages"]
+    voltage_sweeps = [stage for stage in source_stages if stage["kind"] == "sweep"]
+    coupled_dd = {"Poisson", "Electron", "Hole"}
+    classical_voltage_stages = bool(voltage_sweeps) and all(
+        not stage.get("current_mode_contacts")
+        and ((stage["kind"] == "initial" and set(stage["equations"]) in ({"Poisson"}, coupled_dd))
+             or (stage["kind"] == "sweep" and "voltage_V" in stage.get("goal", {})
+                 and set(stage["equations"]) == coupled_dd))
+        for stage in source_stages
+    )
+    bvmethods_strategy = (
+        not slot_context and sidecar is None
+        and classical_voltage_stages
+        and math_cfg["aval_derivatives"]
+        and not math_cfg.get("aval_postprocessing")
+        and solver.get("carrier_statistics", {}).get("model") == "fermi_dirac"
+        and solver.get("arithmetic_precision", "double") == "double"
+        and solver["mobility"]["model"] == "masetti_field_lombardi"
+        and solver["mobility"].get("high_field_driving_force") == "quasi_fermi_gradient"
+        and solver["impact_ionization"].get("model") == "van_overstraeten"
+        and solver["impact_ionization"].get("driving_force") == "quasi_fermi_gradient"
+        and solver.get("bandgap_narrowing", {}).get("model") == "old_slotboom"
+        and solver.get("band_to_band", {}).get("model", "none") == "none"
+        and solver["temperature_K"] == 300
+        and solver["recombination"] == ["srh"]
+        and "Si" in mesh["materials"] and "SiO2" in mesh["materials"]
+        and len(series_contacts) == 1
+        and all(stage["goal"]["contact"] in series_contacts for stage in voltage_sweeps)
+        and not math_cfg.get("compute_ionization_integrals")
+    )
+    population_strategy = None
+    if (not slot_context and set(mesh["materials"]) == {"Si"}
+            and solver.get("arithmetic_precision", "double") == "double"
+            and solver["impact_ionization"]["model"] == "none"
+            and not solver.get("electron_quantum_potential", {}).get("enabled", False)
+            and math_cfg["rel_err_control"]
+            and classical_voltage_stages and not series_contacts):
+        contact_types = sorted(c["type"] for c in contacts)
+        statistics = solver.get("carrier_statistics", {}).get("model", "boltzmann")
+        srh_doping = solver.get("srh_doping_dependence", {}).get("enabled", False)
+        if (contact_types == ["ohmic", "schottky"] and statistics == "boltzmann"
+                and solver["mobility"]["model"] == "constant"
+                and solver["recombination"] == ["srh"] and not srh_doping):
+            population_strategy = "thermionic silicon diode"
+        elif (contact_types == ["ohmic"] * 3 and statistics == "fermi_dirac"
+              and solver["mobility"]["model"] == "masetti"
+              and solver.get("bandgap_narrowing", {}).get("model") == "old_slotboom"
+              and set(solver["recombination"]) == {"srh", "auger"} and srh_doping
+              and not solver.get("auger_with_generation")):
+            population_strategy = "Fermi silicon bipolar voltage sweep"
     for keyword in ("digits", "rel_err_control", "err_ref_poisson_V", "err_ref_electron_cm3", "err_ref_hole_cm3"):
-        if math_cfg.get(keyword) is not None and not options.pn2d_population:
+        if math_cfg.get(keyword) is not None and not options.pn2d_population and not population_strategy:
             _decision(decisions, keyword, math_cfg[keyword], None, None,
                       "Recorded without loosening Vela convergence tolerances", "W201")
     for ignored in math_cfg["ignored"]:
         _decision(decisions, ignored["keyword"], ignored["value"], None, None,
                   "Recorded and ignored", ignored["finding_id"])
-    if not slot_idvd_population and not options.pn2d_population and not (sidecar or {}).get("bvmethods_operator_profile"):
+    if (not slot_idvd_population and not options.pn2d_population and not bvmethods_strategy
+            and not (sidecar or {}).get("bvmethods_operator_profile")):
         for key in ("line_search_damping", "not_damped"):
             if key in math_cfg:
                 _decision(decisions, key, math_cfg[key], None, None,
@@ -978,6 +1044,27 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             _decision(decisions, "Set(mode current)", fixed_current, "sweep.fixed_contact_current",
                       fixed_current, "Hold the previously reached current while sweeping another terminal", stage=index)
         deck["sweep"] = sweep
+        if population_strategy and method != "poisson_only":
+            update = {"digits": math_cfg["digits"]}
+            for key, target in (("err_ref_poisson_V", "potential_reference_V"),
+                                ("err_ref_electron_cm3", "electron_reference_cm3"),
+                                ("err_ref_hole_cm3", "hole_reference_cm3")):
+                if math_cfg.get(key) is not None:
+                    update[target] = math_cfg[key]
+            stage_solver = deck["solver"]
+            stage_solver.update(method="newton", warm_start=True, state_variables="potential_density",
+                                primary_variable_coordinates="unit", quasi_fermi_reference="none",
+                                quasi_fermi_update_limit_V=0.0, line_search=False,
+                                population_stopping_rule="native_approx", population_update_convergence=update)
+            stage_solver.setdefault("continuity_row_scaling", {})["enabled"] = False
+            stage_solver.setdefault("carrier_row_convergence", {})["mode"] = "report"
+            stage_solver.setdefault("global_continuity_closure", {}).update(
+                mode="report", tolerance=0.01, source_floor=1e-14)
+            if population_strategy == "Fermi silicon bipolar voltage sweep":
+                stage_solver["auger_excess_product"] = "classical_np"
+            _decision(decisions, "Voltage sweep", population_strategy,
+                      "solver.population_update_convergence", update,
+                      "Use the CMD update metric and Unit population coordinates for coupled Newton", stage=index)
         if use_sidecar:
             overrides = {key: deepcopy(value) for key, value in sidecar.items()
                          if key not in reserved_sidecar_keys}
@@ -1016,24 +1103,26 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                 for key, value in bundle["mesh_geometry"].items():
                     if key in sidecar.get("mesh_geometry", {}) and sidecar["mesh_geometry"][key] != value:
                         raise DeckEmitError("E409", file="sidecar", detail="partial avalanche profile geometry override")
-                avalanche.update(bundle["impact_ionization"], quasi_fermi_gradient_discretization="cell_gradient",
-                                 contact_electric_field_fallback=True,
-                                 source_jacobian="local_ad" if math_cfg["aval_derivatives"] else "frozen")
-                deck["mesh_geometry"].update(bundle["mesh_geometry"])
+                _apply_avalanche_profile(deck, profile, math_cfg)
                 entry["sidecar_overrides"].append("avalanche_current_support_profile")
                 _decision(decisions, "avalanche_current_support_profile", profile,
                           "solver.impact_ionization + mesh_geometry", bundle,
                           "Explicit atomic discretization; coefficients and physical models unchanged", "W207", index)
-            if sidecar.get("bvmethods_operator_profile"):
-                try:
-                    bundle = apply_bvmethods_profile(deck, ir, entry, sidecar, source_stage=source,
-                                                     initial_current=current_starts.get(index))
-                except ValueError as error:
+        explicit_bvmethods = use_sidecar and sidecar.get("bvmethods_operator_profile")
+        if explicit_bvmethods or bvmethods_strategy:
+            try:
+                bundle = apply_bvmethods_profile(deck, ir, entry, sidecar or {}, source_stage=source,
+                                                 initial_current=current_starts.get(index))
+            except ValueError as error:
+                if explicit_bvmethods:
                     raise DeckEmitError("E409", file="sidecar", detail=str(error)) from error
+                raise DeckEmitError("E407", detail=str(error)) from error
+            if explicit_bvmethods:
                 entry["sidecar_overrides"].append("bvmethods_operator_profile")
-                _decision(decisions, "bvmethods_operator_profile", sidecar["bvmethods_operator_profile"],
-                          "solver.coupled_operator", bundle,
-                          "Explicit qualified operator/coordinate profile; physical coefficients unchanged", "W207", index)
+            _decision(decisions, "bvmethods_operator_profile", explicit_bvmethods or "bvmethods_tri3_qf",
+                      "solver.coupled_operator", bundle,
+                      "Use the qualified Tri3 population operator for this device and bias control",
+                      "W207" if explicit_bvmethods else None, index)
         if options.pn2d_population:
             population_solver = deck["solver"]
             if ({c["name"] for c in contacts} != {"Anode", "Cathode"}
@@ -1047,6 +1136,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             population_solver.update(state_variables="potential_density", quasi_fermi_reference="none",
                                      primary_variable_coordinates="unit", quasi_fermi_update_limit_V=0.0,
                                      continuity_row_scaling={"enabled": False})
+            if options.compensated_population:
+                population_solver["compensated_population_state"] = True
             if method != "poisson_only":
                 if not math_cfg["rel_err_control"]:
                     raise DeckEmitError("E407", detail="PN2D population stopping requires RelErrControl")
@@ -1076,11 +1167,35 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                 raise DeckEmitError("E407", detail="PN2D population sweep requires coupled continuity equations")
             _decision(decisions, "PN2D population", True, "solver.primary_variable_coordinates", "unit",
                       "Scale the primary potential and concentrations with the existing Unit references", stage=index)
+            mobility = population_solver["mobility"]
+            avalanche = population_solver["impact_ionization"]
+            if (options.compensated_population and avalanche["model"] != "none"
+                    and not mesh["qualification"]["non_obtuse"]):
+                raise DeckEmitError(
+                    "E407", detail="Compensated PN2D avalanche requires a non-obtuse mesh")
+            if (options.compensated_population
+                    and not (use_sidecar and set(sidecar) & {
+                        "solver", "mesh_geometry", "avalanche_current_support_profile",
+                        "high_field_gradient_discretization"})
+                    and population_solver.get("bandgap_narrowing", {}).get("model") == "old_slotboom"
+                    and mobility["model"] == "masetti_field"
+                    and mobility.get("high_field_driving_force") == "quasi_fermi_gradient"
+                    and avalanche["model"] == "van_overstraeten"
+                    and avalanche.get("driving_force") == "quasi_fermi_gradient"
+                    and not math_cfg.get("aval_postprocessing")
+                    and population_solver.get("arithmetic_precision", "double") == "double"):
+                profile = "element_edge_sg_gss_laux"
+                bundle = _apply_avalanche_profile(deck, profile, math_cfg)
+                mobility["high_field_gradient_discretization"] = "transport_cell_vector"
+                _decision(decisions, "PN2D GradQF avalanche", profile,
+                          "solver.impact_ionization + mesh_geometry", bundle,
+                          "Apply the complete qualified bundle on the non-obtuse mesh", stage=index)
         solver = deck["solver"]
         if solver.get("state_variables") == "potential_density":
             solver.setdefault("coupled_operator", "legacy")
             solver.setdefault("carrier_statistics", {"model": "boltzmann"})
-        sentaurus_steps = options.pn2d_population or (use_sidecar and sidecar.get("sentaurus_step_control"))
+        sentaurus_steps = (options.pn2d_population or population_strategy
+                           or (use_sidecar and sidecar.get("sentaurus_step_control")))
         if sentaurus_steps and entry.get("sweep", {}).get("mode") == "voltage":
             # Use the CMD Goal and requested output biases as the only
             # landing targets. Do not insert a second MaxStep-based grid.
@@ -1112,6 +1227,21 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                 sweep["required_bias_points"] = required
             entry["vtu_write"]["per_accepted_step"] = False
             entry["sidecar_overrides"].append("stage_vtk_bias_points")
+        if options.diagnostics and kind != "load":
+            for name in dict.fromkeys(options.diagnostics):
+                if name == "solver-history":
+                    deck["solver"].update(diagnostics=True, diagnostic_history=True)
+                    _decision(decisions, "--diagnostic", name, "solver.diagnostic_history", True,
+                              "Requested solver history", stage=index)
+                    continue
+                diagnostics = sweep.setdefault("diagnostics", {})
+                key = name.replace("-", "_")
+                settings = diagnostics.setdefault(key, {})
+                settings["enabled"] = True
+                if key in ("terminal_balance", "continuity_balance"):
+                    settings.setdefault("contacts", [c["name"] for c in deck["contacts"]])
+                _decision(decisions, "--diagnostic", name, f"sweep.diagnostics.{key}",
+                          settings, "Requested diagnostic report", stage=index)
         if any(c["type"] == "schottky" for c in contacts) and deck["solver"]["method"] not in ("newton", "frozen_state"):
             raise DeckEmitError("E407", detail="thermionic Schottky contacts require the Newton path")
         geometry = deck["mesh_geometry"]

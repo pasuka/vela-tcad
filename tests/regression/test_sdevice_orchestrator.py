@@ -1,5 +1,6 @@
 """WP5 gate, lifecycle, publication and hermetic archive acceptance."""
 from __future__ import annotations
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -177,7 +178,7 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual([row["time"] for row in rows], [0., 1.])
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=REPO / "build", prefix="wp5_test_")
+        self.temp = tempfile.TemporaryDirectory(prefix="vela-orchestrator-")
         self.root = Path(self.temp.name)
         self.cmd = inputs(self.root)
         self.work = self.root / "device_des_vela"
@@ -521,6 +522,22 @@ raise SystemExit(code)
         self.assert_exit(0, self.call(str(self.cmd), "-i"))
         self.assertEqual(len(self.calls()), 1)
         self.assertTrue((self.root / "final_des.vtu").exists())
+
+    def test_check_records_input_byte_identity_and_cli_arguments(self):
+        path = self.cmd.with_suffix(".vela.json")
+        path.write_bytes(b'{ "schema": "vela.sdevice_sidecar.v1" }\r\n')
+        arguments = [str(self.cmd), "--check", "--threads", "1"]
+        self.assert_exit(0, self.call(*arguments))
+        manifest = json.loads((self.work / "run_manifest.json").read_text())
+        self.assertEqual(manifest["arguments"], ["device", *arguments])
+        self.assertEqual(manifest["physical_constants_profile"], "sentaurus_u2022_12")
+        for key, expected in (
+                ("cmd", self.cmd), ("grid", self.root / "mesh.grd"),
+                ("grid_data", self.root / "mesh.dat"), ("parameter", self.root / "models.par"),
+                ("sidecar", path)):
+            source = manifest["input_files"][key]
+            self.assertEqual(source["path"], expected.name)
+            self.assertEqual(source["sha256"], hashlib.sha256(expected.read_bytes()).hexdigest())
 
     def test_bvmethods_cmd_default_constants_and_explicit_override(self):
         text = self.cmd.read_text().replace('{Name="anode" Voltage=0}', '{Name="anode" Voltage=0 Resistor=1e7}')
