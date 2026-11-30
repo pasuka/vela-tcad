@@ -31,6 +31,12 @@ AVALANCHE_PROFILES = {
             "source_mapping_mode": "triangle_gss_gradqf_truncated", "cell_reconstructed_midpoint_density": "gss_logistic"},
         "mesh_geometry": {"node_volume_policy": "barycentric", "require_non_obtuse": False}},
 }
+PN2D_OBTUSE_PROFILE = "element_edge_sg_gss_laux_qualified_obtuse"
+AVALANCHE_PROFILES[PN2D_OBTUSE_PROFILE] = {
+    "impact_ionization": AVALANCHE_PROFILES["element_edge_sg_gss_laux"]["impact_ionization"],
+    "mesh_geometry": {"node_volume_policy": "mixed_voronoi", "require_non_obtuse": False,
+                      "edge_coupling_policy": "assembled_delaunay_fallback"},
+}
 # src/io/VtuWriter.cpp owns the C++ catalogue (the header declares its API).
 TDR_FIELDS = (
     "ElectrostaticPotential", "eQuasiFermiPotential", "hQuasiFermiPotential",
@@ -85,6 +91,7 @@ class EmitOptions:
     pn2d_population: bool = False
     compensated_population: bool = False
     diagnostics: tuple[str, ...] = ()
+    pn2d_obtuse_qualification: str | None = None
 
 
 @dataclass
@@ -1169,11 +1176,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                       "Scale the primary potential and concentrations with the existing Unit references", stage=index)
             mobility = population_solver["mobility"]
             avalanche = population_solver["impact_ionization"]
-            if (options.compensated_population and avalanche["model"] != "none"
-                    and not mesh["qualification"]["non_obtuse"]):
-                raise DeckEmitError(
-                    "E407", detail="Compensated PN2D avalanche requires a non-obtuse mesh")
-            if (options.compensated_population
+            qualified_recipe = (options.compensated_population
                     and not (use_sidecar and set(sidecar) & {
                         "solver", "mesh_geometry", "avalanche_current_support_profile",
                         "high_field_gradient_discretization"})
@@ -1183,13 +1186,21 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                     and avalanche["model"] == "van_overstraeten"
                     and avalanche.get("driving_force") == "quasi_fermi_gradient"
                     and not math_cfg.get("aval_postprocessing")
-                    and population_solver.get("arithmetic_precision", "double") == "double"):
-                profile = "element_edge_sg_gss_laux"
+                    and population_solver.get("arithmetic_precision", "double") == "double")
+            if options.compensated_population and avalanche["model"] != "none" and not mesh["qualification"]["non_obtuse"]:
+                if not (qualified_recipe and options.pn2d_obtuse_qualification):
+                    raise DeckEmitError(
+                        "E407", detail="Compensated PN2D avalanche requires a non-obtuse mesh or a qualified obtuse input")
+            if qualified_recipe:
+                profile = PN2D_OBTUSE_PROFILE if options.pn2d_obtuse_qualification else "element_edge_sg_gss_laux"
                 bundle = _apply_avalanche_profile(deck, profile, math_cfg)
                 mobility["high_field_gradient_discretization"] = "transport_cell_vector"
+                reason = (f"Apply the qualified assembled-edge bundle for {options.pn2d_obtuse_qualification}"
+                          if options.pn2d_obtuse_qualification
+                          else "Apply the complete qualified bundle on the non-obtuse mesh")
                 _decision(decisions, "PN2D GradQF avalanche", profile,
                           "solver.impact_ionization + mesh_geometry", bundle,
-                          "Apply the complete qualified bundle on the non-obtuse mesh", stage=index)
+                          reason, stage=index)
         solver = deck["solver"]
         if solver.get("state_variables") == "potential_density":
             solver.setdefault("coupled_operator", "legacy")
@@ -1245,7 +1256,9 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         if any(c["type"] == "schottky" for c in contacts) and deck["solver"]["method"] not in ("newton", "frozen_state"):
             raise DeckEmitError("E407", detail="thermionic Schottky contacts require the Newton path")
         geometry = deck["mesh_geometry"]
-        if not slot_context and geometry.get("node_volume_policy") == "mixed_voronoi":
+        qualified_obtuse = (options.pn2d_obtuse_qualification
+                            and geometry == AVALANCHE_PROFILES[PN2D_OBTUSE_PROFILE]["mesh_geometry"])
+        if not slot_context and not qualified_obtuse and geometry.get("node_volume_policy") == "mixed_voronoi":
             if mesh["angles"]["obtuse_element_count"] or not mesh["qualification"]["non_obtuse"]:
                 raise DeckEmitError("E408", policy="mixed_voronoi", n=mesh["angles"]["obtuse_element_count"])
             geometry["require_non_obtuse"] = True

@@ -82,6 +82,14 @@ The current reference regression is `pn2d_ci_bv` in the
 [GRD/DAT suite](../../tests/regression/README.md#pn2d-release-regression).
 Its reference archive supplies the pinned original mesh.
 
+The two pinned obtuse controls have a separate frontend qualification. With
+the reference CMD, GRD/DAT, and PAR inputs, `sd-sim` automatically selects
+compensated population coordinates and the full SG/GSS-Laux source bundle
+with `assembled_delaunay_fallback` edge coupling. The corresponding CTests
+verify 400 nonzero bias points per mesh and require E407 for a further mesh
+perturbation. The original non-obtuse template retains its qualification
+and geometry policy.
+
 ## Standalone equilibrium deck pending removal
 
 The standalone reference deck

@@ -2194,8 +2194,7 @@ if(VELA_ENABLE_PN2D_CI)
     foreach(_case IN ITEMS obtuse_delaunay obtuse_non_delaunay)
         add_test(NAME pn2d_ci_${_case}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_pn2d_obtuse_ci.py
-                ${_case} ${_pn2d_ci_args} --launcher $<TARGET_FILE:sd-sim>
-                --runner $<TARGET_FILE:vela_example_runner> ${_pn2d_obtuse_solver})
+                ${_case} ${_pn2d_ci_args} --launcher $<TARGET_FILE:sd-sim> ${_pn2d_obtuse_solver})
         set_tests_properties(pn2d_ci_${_case} PROPERTIES
             FIXTURES_REQUIRED pn2d_ci_reference LABELS "pn2d-ci;sdevice" TIMEOUT 5400 COST 375)
         vela_label_sds_case(pn2d_ci_${_case})

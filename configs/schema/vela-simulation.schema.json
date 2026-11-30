@@ -103,6 +103,9 @@
         "fallback_negative_cotangent": {
           "type": "boolean"
         },
+        "edge_coupling_policy": {
+          "enum": ["local_positive_fallback", "assembled_delaunay_fallback"]
+        },
         "node_volume_policy": {
           "enum": [
             "barycentric",

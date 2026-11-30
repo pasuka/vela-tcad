@@ -97,9 +97,13 @@ series circuits, density gradient and impact ionization use their own paths.
 
 PN2D's explicit compensated population path derives the existing atomic
 avalanche bundle for its qualified OldSlotboom, Masetti and Van Overstraeten
-GradQF combination on a non-obtuse mesh. The emitter rejects compensated PN2D
-avalanche on an obtuse mesh before running the solver. The C++ defaults and
-PN2D IV remain independent of this avalanche choice.
+GradQF combination on a non-obtuse mesh. The default `sd-sim` entry point
+also recognizes the two qualified obtuse GRD/DAT reference inputs with their
+pinned CMD and PAR. They select the separate compensated assembled-edge
+bundle and record the matched input in `pn2d_obtuse_qualification` in the
+run manifest. Compensated PN2D avalanche on other obtuse meshes returns
+E407 before running the solver. The C++ defaults and PN2D IV remain
+independent of this avalanche choice.
 
 The classical Fermi silicon/oxide voltage sweep with a single series contact,
 OldSlotboom, Masetti/Enormal/GradQF mobility and GradQF avalanche uses the
@@ -633,7 +637,7 @@ Vela 替换：器件 plot `.tdr` → `.vtu`；`.sav` → `.h5`；另生成 `<plo
 | E404 | fatal | 4 | `Parameter '{path}' of active model '{model}' cannot be imported ({status})` | `approximated` 无 `--allow-lossy`、`unsupported_*` |
 | E405 | fatal | 4 | `Mesh coordinates are implausible (bounding box {box} um)` | |
 | E406 | fatal | 4 | `Generated deck '{deck}' fails schema validation: {detail}` | |
-| E407 | fatal | 4 | `Stage chain is inconsistent: {detail}` | 状态文件依赖、`t` 越界、起始电压不一致、补偿版 PN2D 雪崩网格含钝角 |
+| E407 | fatal | 4 | `Stage chain is inconsistent: {detail}` | 状态文件依赖、`t` 越界、起始电压不一致、补偿版 PN2D 雪崩使用未经验证的钝角网格 |
 | E408 | fatal | 4 | `Node-volume policy '{policy}' requires a non-obtuse mesh ({n} obtuse elements)` | |
 | E409 | fatal | 4 | `Sidecar '{file}' is invalid: {detail}` | 白名单外键、schema 失败、合并后 deck 失败 |
 | E410 | fatal | 4 | `Parameter file '{name}' cannot be parsed: {detail}` | `.par` 语法无法分类（`ParParseError`） |

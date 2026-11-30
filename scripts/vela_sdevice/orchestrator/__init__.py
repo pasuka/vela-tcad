@@ -20,7 +20,7 @@ import time
 from ..cmd_parser import parse_cmd_file
 from ..cmd_parser.syntax import SourceNumber
 from ..deck_emit import DeckEmitError, EmitOptions, bind_current_start, emit_stage_plan, rebase_stage, write_stage_plan
-from ..materials import MaterialsError, active_models_from_ir, emit_materials, write_materials
+from ..materials import MaterialsError, active_models_from_ir, default_models_par_path, emit_materials, write_materials
 from ..log_levels import WORKBENCH_COMMAND_ENV, log_enabled
 from ..mesh_import import MeshImportError, import_grid, check_electrodes
 from ..mesh_import.doping import DopingPolicy
@@ -30,6 +30,7 @@ from .outputs import OutputPublisher, accepted_records
 from .extended_stage import control_decimal, read_accepted_extended_stage, verify_extended_stage_parent
 from .arithmetic_input import collect_effective_doping, collect_input, collect_slot_input
 from .slot_ialmob import bind_slot_stage_inputs, check_slot_effective_doping, stage_slot_decimal_material
+from .pn2d_obtuse import classify as classify_pn2d_obtuse
 from .support import RunError, RunLock, write_json
 
 
@@ -294,6 +295,19 @@ class DeviceRun:
             constants_profile = getattr(self.options, "physical_constants_profile", None) or "sentaurus_u2022_12"
             electrode_materials = [e["attributes"]["material"] for e in self.ir["electrodes"] if "material" in e["attributes"]]
             default_par = getattr(self.options, "default_par", None)
+            parameter_path = self.cmd.parent / self.ir["files"]["parameter"]["resolved"]
+            obtuse_case = None
+            if not slot_context:
+                is_obtuse_reference, obtuse_case = classify_pn2d_obtuse(
+                    self.ir["source"]["sha256"], grid_path, parameter_path, default_models_par_path(), mesh,
+                    allow_reference=(precision == "double" and constants_profile == "sentaurus_u2022_12"
+                        and default_par is None and mode == "auto" and not registry
+                        and (sidecar is None or (isinstance(sidecar, dict)
+                            and set(sidecar) <= {"schema", "description", "stage_vtk_bias_points"}))))
+                if is_obtuse_reference and not obtuse_case:
+                    raise RunError("E407", "PN2D BV obtuse input does not match a qualified CMD/GRD/DAT/PAR set")
+                if obtuse_case:
+                    self.manifest["pn2d_obtuse_qualification"] = obtuse_case
             if slot_context:
                 if default_par is not None:
                     raise RunError("E407", "--default-par applies to the generic material importer")
@@ -321,7 +335,7 @@ class DeviceRun:
                     self.manifest["bandgap_narrowing_default"] = "bennett_wilson"
                     self.log("PHYSICS", "Bennett–Wilson selected by the SLOT Fermi/PhuMob profile")
                 schottky = [e["attributes"] for e in self.ir["electrodes"] if e["attributes"].get("schottky")]
-                materials = emit_materials(self.cmd.parent / self.ir["files"]["parameter"]["resolved"],
+                materials = emit_materials(parameter_path,
                     default_par=default_par,
                     constants_profile=constants_profile,
                     active_models=active_models_from_ir(self.ir), temperature_K=self.ir["physics"]["temperature_K"] or 300,
@@ -349,8 +363,9 @@ class DeviceRun:
                 options=EmitOptions(exit_on_failure=self.options.exit_on_failure, threads=self.options.threads,
                     plot_final_only=self.options.plot_final_only, vtu_binary=self.options.vtu_binary,
                     keep_intermediate=self.options.keep_intermediate, allow_lossy=self.options.allow_lossy,
-                    defer_current_times=True, pn2d_population=getattr(self.options, "pn2d_population", False),
-                    compensated_population=getattr(self.options, "compensated_population", False),
+                    defer_current_times=True, pn2d_population=bool(obtuse_case) or getattr(self.options, "pn2d_population", False),
+                    compensated_population=bool(obtuse_case) or getattr(self.options, "compensated_population", False),
+                    pn2d_obtuse_qualification=obtuse_case,
                     diagnostics=tuple(getattr(self.options, "diagnostic", ()))),
                 sidecar=sidecar, slot_context=slot_context)
             if material_report.get("slot_idvd_population_coordinates"):

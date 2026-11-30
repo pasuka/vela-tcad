@@ -116,11 +116,11 @@ the historical sidecars for comparison.
 The compensated BV and all sixteen M3 sweep CTests select UMFPACK when CMake
 finds it. Builds without UMFPACK run those same cases and acceptance checks
 with Eigen SparseLU.
-The two obtuse-mesh CTests check that `sd-sim` rejects the compensated BV
-input with E407. They then run the two pinned meshes directly with assembled
-Delaunay edge weights and the complete SG/GSS-Laux source configuration. Both
-compare 400 exact nonzero bias points and enforce a 1% current-error limit
-and the existing fitted-knee and current-closure checks.
+The two obtuse-mesh CTests run both pinned meshes through the default
+`sd-sim` entry point with assembled Delaunay edge weights and the complete
+SG/GSS-Laux source configuration. Both compare 400 exact nonzero bias points
+and enforce a 1% current-error limit and the existing fitted-knee and
+current-closure checks. Each also perturbs its mesh again and checks E407.
 The SDE test generates and reimports the PN2D mesh twice with pinned Gmsh.
 The job uploads JSON reports and logs as `pn2d-release-regression`.
 
