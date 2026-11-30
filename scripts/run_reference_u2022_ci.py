@@ -87,6 +87,8 @@ def run_sdevice(launcher, output, stem, env, report, *, final_only=False):
         command.extend(["--diagnostic", "solver-history"])
     if final_only:
         command.append("--plot-final-only")
+    if report.get("vtu_ascii"):
+        command.append("--vtu-ascii")
     log_path = output / "sd-sim.log"
     started = time.monotonic()
     with log_path.open("wb") as log:
@@ -775,6 +777,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--linear-solver", required=True, choices=("pardiso_mkl", "umfpack", "sparselu"))
     parser.add_argument("--dg-coupling", choices=("outer", "monolithic_box"), default="outer")
+    parser.add_argument("--vtu-ascii", action="store_true", help="write ASCII VTU arrays")
     args = parser.parse_args()
     if args.dg_coupling != "outer" and args.case not in (
             "transportmodels_dg_idvd", "transportmodels_dg_idvg", "singledevice_idvg_linear"):
@@ -797,6 +800,8 @@ def main():
     )
     env.pop("MKL_CBWR", None)
     report = {"case": args.case, "linear_solver": args.linear_solver, "status": "incomplete", "runs": []}
+    if args.vtu_ascii:
+        report["vtu_ascii"] = True
     if args.case in ("transportmodels_dg_idvd", "transportmodels_dg_idvg", "singledevice_idvg_linear"):
         report["dg_coupling"] = args.dg_coupling
     print(f"Reports: {output}", flush=True)

@@ -8,6 +8,7 @@ import numpy as np
 
 from vela_sdevice.output_metadata import accepted_records, vtu_metadata
 from vela_sdevice.plt import read_plt_document
+from vela_sdevice.vtu import read_numeric_array
 
 
 FIELDS = {
@@ -76,27 +77,20 @@ def display_coordinates(points, quarter_turns):
     return y, -x
 
 
-def _array(parent, name=None, dtype=float):
-    expression = "DataArray" if name is None else f"DataArray[@Name='{name}']"
-    item = parent.find(expression) if parent is not None else None
-    if item is None or item.get("format", "ascii") != "ascii":
-        raise ValueError(f"Expected an ASCII VTU array: {name or 'Points'}")
-    return np.fromstring(item.text or "", sep=" ", dtype=dtype)
-
-
 def read_field(path):
     try:
-        piece = ET.parse(path).getroot().find("./UnstructuredGrid/Piece")
+        vtk_file = ET.parse(path).getroot()
     except ET.ParseError as error:
         raise ValueError("Incomplete or invalid VTU file") from error
+    piece = vtk_file.find("./UnstructuredGrid/Piece")
     if piece is None:
         raise ValueError("VTU is missing UnstructuredGrid/Piece")
-    points = _array(piece.find("Points")).reshape(-1, 3)
-    cells = piece.find("Cells")
-    types = _array(cells, "types", int)
+    points = np.asarray(read_numeric_array(piece.find("Points/DataArray"), vtk_file)).reshape(-1, 3)
+    types = np.asarray(read_numeric_array(piece.find("Cells/DataArray[@Name='types']"), vtk_file))
     if not len(types) or not np.all(types == 5):
         raise ValueError("Expected a 2D Tri3 mesh")
-    triangles = _array(cells, "connectivity", int).reshape(-1, 3)
+    connectivity = read_numeric_array(piece.find("Cells/DataArray[@Name='connectivity']"), vtk_file)
+    triangles = np.asarray(connectivity, dtype=int).reshape(-1, 3)
     if len(triangles) != len(types) or triangles.min() < 0 or triangles.max() >= len(points):
         raise ValueError("Invalid VTU triangle connectivity")
 
@@ -104,10 +98,11 @@ def read_field(path):
     quantities = {}
     if data is not None:
         for name in FIELDS:
-            if data.find(f"DataArray[@Name='{name}']") is None:
+            item = data.find(f"DataArray[@Name='{name}']")
+            if item is None:
                 continue
-            values = _array(data, name)
-            if name == "ElectricField":
+            values = np.asarray(read_numeric_array(item, vtk_file))
+            if name == "ElectricField" and item.get("NumberOfComponents", "1") == "3":
                 values = np.linalg.norm(values.reshape(-1, 3), axis=1)
             if len(values) != len(points):
                 raise ValueError(f"VTU point data length mismatch: {name}")

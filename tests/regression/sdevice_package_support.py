@@ -5,8 +5,12 @@ import os
 from pathlib import Path
 import subprocess
 import xml.etree.ElementTree as ET
+import sys
 
 from tests.regression.test_sdevice_orchestrator import inputs
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from vela_sdevice.vtu import read_numeric_array
 
 def synthetic_cmd(root, stem="pn2d_iv"):
     root = Path(root)
@@ -35,16 +39,22 @@ def run(launcher, cmd, *args, env=None):
     return subprocess.run(command(launcher, cmd, *args), cwd=cmd.parent,
         env=env or isolated_environment(), capture_output=True, text=True, encoding="utf-8", timeout=90)
 
-def numeric_outputs(root, prefix):
+def numeric_outputs(root, prefix, encoding="binary"):
     result = {}
     for path in sorted(Path(root).glob(prefix + "*.vtu")):
-        data = ET.parse(path)
+        vtk_file = ET.parse(path).getroot()
         arrays = []
-        for node in data.findall(".//DataArray"):
-            if node.get("format") != "ascii":
-                raise AssertionError("Default single-thread acceptance expects ASCII VTU")
-            tokens = (node.text or "").split()
-            arrays.append((tuple(sorted(node.attrib.items())), tuple(float(t) for t in tokens)))
+        piece_arrays = set(vtk_file.findall("./UnstructuredGrid/Piece//DataArray"))
+        if not piece_arrays:
+            raise AssertionError(f"No mesh or field arrays in {path.name}")
+        for node in vtk_file.findall(".//DataArray"):
+            expected = encoding if node in piece_arrays else "ascii"
+            if node.get("format") != expected:
+                raise AssertionError(f"Expected {expected} VTU array {node.get('Name')} in {path.name}")
+            attributes = tuple(sorted((k, v) for k, v in node.attrib.items() if k != "format"))
+            values = ((node.text or "").split() if node.get("type") == "String"
+                      else read_numeric_array(node, vtk_file))
+            arrays.append((attributes, tuple(values)))
         result[path.name] = arrays
     if not result:
         raise AssertionError("No VTU output published")

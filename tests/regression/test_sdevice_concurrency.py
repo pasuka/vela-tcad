@@ -34,14 +34,28 @@ class ConcurrentDeviceTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def baseline(self, cmd, stem, *args):
-        self.assert_ok(run(LAUNCHER, cmd, *args, env=self.env))
-        result = (cmd.parent / (stem + ".plt")).read_bytes(), numeric_outputs(cmd.parent, stem)
+        self.assert_ok(run(LAUNCHER, cmd, "--vtu-ascii", *args, env=self.env))
+        result = (cmd.parent / (stem + ".plt")).read_bytes(), numeric_outputs(cmd.parent, stem, "ascii")
         # A missing parallel publication must not be masked by serial files.
         (cmd.parent / (stem + ".plt")).unlink()
         for pattern in (stem + "*.vtu", stem + "*.pvd"):
             for path in cmd.parent.glob(pattern):
                 path.unlink()
         return result
+
+    def test_default_binary_matches_explicit_ascii_and_binary(self):
+        results = []
+        for name, encoding, flags in (
+            ("default", "binary", ()),
+            ("ascii", "ascii", ("--vtu-ascii",)),
+            ("binary", "binary", ("--vtu-binary",)),
+        ):
+            cmd = synthetic_cmd(self.root / name)
+            self.assert_ok(run(LAUNCHER, cmd, *flags, env=self.env))
+            curve = (cmd.parent / "pn2d_iv.plt").read_bytes()
+            results.append((curve, numeric_outputs(cmd.parent, "pn2d_iv", encoding)))
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0], results[2])
 
     def parallel(self, commands, cap=1):
         processes = []
@@ -51,7 +65,7 @@ class ConcurrentDeviceTests(unittest.TestCase):
             for cmd, args in commands:
                 log = tempfile.TemporaryFile()
                 logs.append(log)
-                processes.append(subprocess.Popen(command(LAUNCHER, cmd, *args), cwd=cmd.parent,
+                processes.append(subprocess.Popen(command(LAUNCHER, cmd, "--vtu-ascii", *args), cwd=cmd.parent,
                     env=self.env, stdout=log, stderr=subprocess.STDOUT))
             limits = {p.pid: cap[index] if isinstance(cap, tuple) else cap for index, p in enumerate(processes)}
             # Sample only the solver children, not the Python publication threads.
@@ -100,7 +114,7 @@ class ConcurrentDeviceTests(unittest.TestCase):
         samples = self.parallel([(cmd, []) for cmd in cmds])
         for index, cmd in enumerate(cmds):
             self.assertEqual((cmd.parent / f"iv_{index}.plt").read_bytes(), baselines[index][0])
-            self.assertEqual(numeric_outputs(cmd.parent, f"iv_{index}"), baselines[index][1])
+            self.assertEqual(numeric_outputs(cmd.parent, f"iv_{index}", "ascii"), baselines[index][1])
             self.assertFalse((cmd.parent / (cmd.stem + "_vela/.lock")).exists())
         print(f"WP11 same-directory: four cmd, exact PLT/VTU, solver nlwp max={max(samples)}")
 
@@ -111,7 +125,7 @@ class ConcurrentDeviceTests(unittest.TestCase):
         samples = self.parallel([(cmd, []) for cmd in cmds])
         for cmd, baseline in zip(cmds, baselines):
             self.assertEqual((cmd.parent / "pn2d_iv.plt").read_bytes(), baseline[0])
-            self.assertEqual(numeric_outputs(cmd.parent, "pn2d_iv"), baseline[1])
+            self.assertEqual(numeric_outputs(cmd.parent, "pn2d_iv", "ascii"), baseline[1])
         print(f"WP11 four-directory: exact PLT/VTU, solver nlwp max={max(samples)}")
 
     @unittest.skipIf(os.name == "nt", LINUX_REASON)
@@ -131,7 +145,7 @@ class ConcurrentDeviceTests(unittest.TestCase):
             plan = json.loads((cmd.parent / (cmd.stem + "_vela/stage_plan.json")).read_text())
             self.assertEqual(plan["threads"], expected)
             self.assertEqual((cmd.parent / "pn2d_iv.plt").read_bytes(), baseline[0])
-            self.assertEqual(numeric_outputs(cmd.parent, "pn2d_iv"), baseline[1])
+            self.assertEqual(numeric_outputs(cmd.parent, "pn2d_iv", "ascii"), baseline[1])
         print(f"WP11 simultaneous thread combinations: limits={limits}, exact PLT/VTU, nlwp max={max(samples)}")
 
     def test_duplicate_cmd_second_exit_7_preserves_owner(self):

@@ -126,7 +126,10 @@ def main(argv=None):
     keep = device.add_mutually_exclusive_group()
     keep.add_argument("--keep-intermediate", action="store_true", dest="keep_intermediate", default=True)
     keep.add_argument("--no-keep-intermediate", action="store_false", dest="keep_intermediate")
-    device.add_argument("--vtu-binary", action="store_true")
+    vtu = device.add_mutually_exclusive_group()
+    vtu.add_argument("--vtu-binary", action="store_true", help="write inline binary VTU arrays (default)")
+    vtu.add_argument("--vtu-ascii", action="store_false", dest="vtu_binary", help="write ASCII VTU arrays")
+    device.set_defaults(vtu_binary=True)
     device.add_argument("--plot-final-only", action="store_true")
     # parse_known_args allows reserved options with version/count operands to
     # report their actual unsupported capability before ordinary usage errors.

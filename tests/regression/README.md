@@ -90,6 +90,13 @@ Many reference cases have additional focused test modules in this directory.
 Each case README or machine-readable `*_reference.json` inventory identifies
 its authoritative scripts, reports, and acceptance boundary.
 
+The `sd-sim` CLI defaults to binary VTU. CTest explicitly requests ASCII VTU
+for PN2D zero bias, the U-2022.12 Gate contacts, Schottky IV, Bank-Rose and
+BGN partition cases, and BJT M1. Binary reduced the combined size of published
+VTUs by less than 20% in each of those cases. The synthetic PN2D concurrency
+matrix also uses ASCII. Its encoding-equivalence test exercises the binary
+default and both explicit encoding flags.
+
 ## PN2D Release regression
 
 The `CI` workflow includes PN2D in the full Release CTest run on every push and

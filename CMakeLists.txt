@@ -2172,9 +2172,13 @@ if(VELA_ENABLE_PN2D_CI)
         if(TARGET PkgConfig::UMFPACK AND (_case STREQUAL "bv" OR _case MATCHES "-(forward|reverse)$"))
             list(APPEND _pn2d_solver_args --linear-solver umfpack)
         endif()
+        set(_pn2d_vtu_args)
+        if(_case STREQUAL "0v")
+            list(APPEND _pn2d_vtu_args --vtu-ascii)
+        endif()
         add_test(NAME pn2d_ci_${_case}
             COMMAND ${Python3_EXECUTABLE} ${_pn2d_ci_runner} ${_case} ${_pn2d_ci_args}
-                --launcher $<TARGET_FILE:sd-sim> ${_pn2d_solver_args})
+                --launcher $<TARGET_FILE:sd-sim> ${_pn2d_solver_args} ${_pn2d_vtu_args})
         set_tests_properties(pn2d_ci_${_case} PROPERTIES
             FIXTURES_REQUIRED pn2d_ci_reference LABELS "pn2d-ci;sdevice" TIMEOUT 5400)
         vela_label_sds_case(pn2d_ci_${_case})
@@ -2295,6 +2299,8 @@ if(_reference_u2022_cases)
     if(TARGET PkgConfig::UMFPACK)
         set(_reference_u2022_schottky_solver umfpack)
     endif()
+    # Published VTUs for these measured cases saved less than 20% in binary.
+    set(_reference_u2022_ascii_cases gate_contacts schottky_iv schottky_bank_rose schottky_bgn_partition bjt_m1)
     foreach(_case IN LISTS _reference_u2022_cases)
         set(_reference_u2022_solver pardiso_mkl)
         if(_case STREQUAL "gate_contacts" OR _case MATCHES "^schottky_")
@@ -2304,11 +2310,15 @@ if(_reference_u2022_cases)
         if(_case STREQUAL "transportmodels_dg_idvd" OR _case STREQUAL "singledevice_idvg_linear")
             set(_reference_u2022_dg_args --dg-coupling monolithic_box)
         endif()
+        set(_reference_u2022_vtu_args)
+        if(_case IN_LIST _reference_u2022_ascii_cases)
+            list(APPEND _reference_u2022_vtu_args --vtu-ascii)
+        endif()
         add_test(NAME reference_u2022_${_case}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_reference_u2022_ci.py
                 ${_case} --launcher $<TARGET_FILE:sd-sim>
                 --output ${CMAKE_CURRENT_BINARY_DIR}/reference-u2022-reports
-                --linear-solver ${_reference_u2022_solver} ${_reference_u2022_dg_args})
+                --linear-solver ${_reference_u2022_solver} ${_reference_u2022_dg_args} ${_reference_u2022_vtu_args})
         set(_reference_u2022_timeout 2400)
         if(_case MATCHES "^transportmodels_dg_" OR _case STREQUAL "singledevice_idvg_linear")
             set(_reference_u2022_timeout 3600)

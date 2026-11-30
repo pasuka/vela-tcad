@@ -71,7 +71,7 @@ vela device [选项] <name_des.cmd | name_des | name>
 预留检查先于 `-v`、`-P`、`--check`；`-h` 仍正常显示帮助。未知选项仍拒绝，不能静默忽略。
 迁移旧命令：输入检查使用 `--check`；设置线程数使用 `--threads N`。
 Vela 自有选项：`--check`、`--allow-lossy`、`--keep-intermediate/--no-keep-intermediate`、
-`--vtu-binary`、`--plot-final-only`、`--diagnostic`。
+`--vtu-binary`（默认）、`--vtu-ascii`、`--plot-final-only`、`--diagnostic`。
 Use repeatable `--diagnostic terminal-balance`, `--diagnostic continuity-balance`,
 `--diagnostic transport`, or `--diagnostic solver-history` to request reports. Terminal and continuity
 reports default to all declared electrodes when no contact list was provided.
@@ -565,7 +565,8 @@ Vela 替换：器件 plot `.tdr` → `.vtu`；`.sav` → `.h5`；另生成 `<plo
 - PN2D IV 的验收报告逐点记录阳极偏压 0–50 mV（含端点）的端子电流绝对不平衡量和相对比值。
   该区间及 CMD 非输出中间点仅作记录。区间外，CMD 的 Plot、CurrentPlot 指定偏压及扫压端点
   执行 2% 门限；验收核对这些输出偏压都有接受点。独立 PN2D 0V 算例执行零偏电流和守恒验收。
-- `.vtu`：XML UnstructuredGrid，Float64，ASCII 默认；binary 为 inline base64 加 UInt32 header，
+- `.vtu`：XML UnstructuredGrid，浮点数组为 Float64。默认使用 inline Base64 二进制数组
+  和 UInt32 header，`--vtu-ascii` 可写出文本数组。二进制布局
   不是 appended raw。字段名/单位用当前 `src/io/VtuWriter.cpp::tdrFieldCatalogue()` 的 TDR 数据名
   （计划附录 B），向量为同名 3 分量数组；`region_id` CellData；`FieldData` 含 `VelaVersion`、
   `CmdSHA256`、`Stage`、`t`、`GoalReached`/`goal_reached`、`Unit:<array>`、

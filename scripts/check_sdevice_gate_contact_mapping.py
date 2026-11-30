@@ -34,11 +34,13 @@ import argparse
 import json
 import math
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
 from typing import Dict, List, Sequence
+import xml.etree.ElementTree as ET
+
+from vela_sdevice.vtu import read_numeric_array
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -185,17 +187,14 @@ def build_deck(mesh_file: str, phi_ms_V: float, bias_points: Sequence[float], ac
     }
 
 
-_ARRAY_RE = re.compile(r'<DataArray[^>]*Name="ElectrostaticPotential"[^>]*>([\s\S]*?)</DataArray>')
-_BIAS_RE = re.compile(r'<DataArray[^>]*Name="Bias_V"[^>]*>\s*([-+0-9.eE]+)')
-
-
 def read_vtu_potential(path: Path) -> tuple[float, List[float]]:
-    text = path.read_text(encoding="utf-8")
-    bias = _BIAS_RE.search(text)
-    array = _ARRAY_RE.search(text)
-    if not bias or not array:
+    vtk_file = ET.parse(path).getroot()
+    bias = vtk_file.find(".//FieldData/DataArray[@Name='Bias_V']")
+    potential = vtk_file.find(".//PointData/DataArray[@Name='ElectrostaticPotential']")
+    if bias is None or potential is None:
         raise RuntimeError(f"{path}: ElectrostaticPotential/Bias_V not found")
-    return float(bias.group(1)), [float(v) for v in array.group(1).split()]
+    voltage, = read_numeric_array(bias, vtk_file)
+    return voltage, read_numeric_array(potential, vtk_file).tolist()
 
 
 def run_points(runner: Path, workdir: Path, phi_ms_V: float, bias_points: Sequence[float],

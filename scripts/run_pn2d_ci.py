@@ -91,8 +91,11 @@ def sdevice_arguments(deck, compensated, *, variant_diagnostics=False):
     return [*args, deck]
 
 
-def run_sdevice(launcher, output, deck, log, compensated, linear_solver, *, variant_diagnostics=False):
+def run_sdevice(launcher, output, deck, log, compensated, linear_solver, *,
+                variant_diagnostics=False, vtu_ascii=False):
     args = [str(launcher), *sdevice_arguments(deck, compensated, variant_diagnostics=variant_diagnostics)]
+    if vtu_ascii:
+        args.append('--vtu-ascii')
     env = dict(os.environ, VELA_PYTHON=sys.executable, VELA_LINEAR_SOLVER=linear_solver,
                VELA_BIN=str(launcher.parent))
     with log.open('w', encoding='utf-8') as stream:
@@ -212,6 +215,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--launcher', type=Path)
     parser.add_argument('--linear-solver', choices=('sparselu', 'umfpack'), default='sparselu')
+    parser.add_argument('--vtu-ascii', action='store_true', help='write ASCII VTU arrays')
     args = parser.parse_args()
     case = args.case
     if case == 'stage':
@@ -251,7 +255,8 @@ def main():
         select_field_snapshots(output, deck, case, spec, branch)
         try:
             run, status, plan = run_sdevice(args.launcher.resolve(), output, deck, log,
-                                            case != '0v', args.linear_solver, variant_diagnostics=not is_base)
+                                            case != '0v', args.linear_solver, variant_diagnostics=not is_base,
+                                            vtu_ascii=args.vtu_ascii)
             if is_base:
                 result = compare_base(case, source, output / deck, run, status, plan)
             else:

@@ -7,7 +7,6 @@ No physics defaults, per-case sign corrections, or post-result thresholds.
 """
 from __future__ import annotations
 import argparse
-import base64
 import csv
 import hashlib
 import json
@@ -17,7 +16,6 @@ from pathlib import Path
 import re
 import signal
 import shutil
-import struct
 import tempfile
 import subprocess
 import sys
@@ -28,6 +26,7 @@ from compare_reference_curves import compare_series, aligned_values, interpolate
 from vela_sdevice.plt import read_plt_document
 from vela_sdevice.plt.document import CURRENT_SIGN_FACTOR
 from vela_sdevice.orchestrator.outputs import vtu_metadata
+from vela_sdevice.vtu import read_numeric_array
 from analyze_pn2d_avalanche_on_bv_parity import CurvePoint, continuous_breakpoint, adjacent_slopes, slope_knee
 
 REPO = Path(__file__).resolve().parents[1]
@@ -245,23 +244,9 @@ def breakdown_knee_metrics(reference, candidate, settings):
             'slope_outcome':'shared_no_crossing' if all(s is None for s in slope_knots) else 'both_cross' if same_crossing else 'mismatch'}
 
 
-def array_values(element):
-    if element is None:
-        raise ValueError('missing VTU array')
-    fmt = element.get('format', 'ascii')
-    if fmt == 'ascii':
-        values = [finite(v) for v in (element.text or '').split()]
-    elif fmt == 'binary':
-        raw = base64.b64decode(''.join((element.text or '').split()), validate=True)
-        size = struct.unpack('<I', raw[:4])[0]
-        if size != len(raw)-4 or size % 8 or element.get('type') != 'Float64':
-            raise ValueError('malformed inline Float64 VTU')
-        values = [finite(v) for v in struct.unpack('<' + 'd' * (size//8), raw[4:])]
-    else:
-        raise ValueError('unsupported VTU encoding')
+def array_values(element, vtk_file=None):
+    values = [finite(v) for v in read_numeric_array(element, vtk_file)]
     components = int(element.get('NumberOfComponents', '1'))
-    if components < 1 or len(values) % components:
-        raise ValueError('invalid VTU array shape')
     return [values[i:i+components] for i in range(0, len(values), components)]
 
 
@@ -282,7 +267,7 @@ def field_metrics(export, vtu, mesh, limits, expected_bias=0.0, expected_sha=Non
     if expected_sha and meta.get('CmdSHA256') != expected_sha:
         raise ValueError('VTU belongs to another command')
     nodes = csv_rows(export/'nodes.csv'); ids = [int(n['id']) for n in nodes]
-    points = array_values(tree.find('.//Points/DataArray'))
+    points = array_values(tree.find('.//Points/DataArray'), tree.getroot())
     mesh_nodes = mesh['nodes']
     if len(set(ids)) != len(ids) or len(points) != len(nodes) or [n['id'] for n in mesh_nodes] != ids:
         raise ValueError('node identity is not bijective')
@@ -310,7 +295,7 @@ def field_metrics(export, vtu, mesh, limits, expected_bias=0.0, expected_sha=Non
             raise ValueError('native field node mapping differs')
         reference_vectors = [[finite(r[f'component{i}']) for i in range(definition['components'])] for r in records]
         reference = [math.sqrt(sum(x*x for x in p)) if field == 'ElectricField' else p[0] for p in reference_vectors]
-        candidates = array_values(tree.find(f'.//PointData/DataArray[@Name="{field}"]'))
+        candidates = array_values(tree.find(f'.//PointData/DataArray[@Name="{field}"]'), tree.getroot())
         if len(candidates) != len(ids):
             raise ValueError('candidate field is incomplete')
         if field!='ElectricField' and any(len(p)!=1 for p in candidates):raise ValueError('scalar field shape differs')
@@ -675,7 +660,7 @@ def main(argv=None):
             run_case(args.case,args.reference_dir.resolve(),args.output_dir.resolve(),args.launcher.resolve(),args.tdr_importer.resolve(),read_json(CONTRACT),
                      args.candidate_dir.resolve() if args.candidate_dir else None,args.timeout_seconds,
                      compensated_bv=args.compensated_bv)
-    except (ValueError,OSError,KeyError,StopIteration,ET.ParseError,subprocess.TimeoutExpired,struct.error) as error:
+    except (ValueError,OSError,KeyError,StopIteration,ET.ParseError,subprocess.TimeoutExpired) as error:
         result = {'status':'fail','error':str(error)}
     result.update(case=args.case,contract_sha256=sha(CONTRACT),units=read_json(CONTRACT)['units'])
     (args.output_dir/'acceptance_report.json').write_text(json.dumps(result,indent=2,allow_nan=False)+'\n',encoding='utf-8')
