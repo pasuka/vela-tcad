@@ -87,6 +87,8 @@ NewtonResult NewtonSolver::solvePopulation(const DDSolution& initial) const {
     c.loadLineTolerance_V=1e-12;
     c.dampingFactor=cfg_.dampingFactor;
     c.lineSearchMode=cfg_.lineSearch?"merit":"full_step";
+    c.bankRose = cfg_.bankRose;
+    c.recordBankRoseHistory = cfg_.diagnostics;
     c.linearSolver="direct_bordered";
     c.reuseBorderedAnalysis = cfg_.reuseFixedVoltageBorderedAnalysis;
     c.directRefinementSteps=cfg_.linearRefinementIterations;
@@ -136,6 +138,10 @@ NewtonResult NewtonSolver::solvePopulation(const DDSolution& initial) const {
     out.initialResidualNorm=first;out.finalResidualNorm=solved.equationResidualNorm;
     out.convergenceReason=solved.convergenceReason;
     out.failureDiagnostics.failureReason=solved.failureReason;
+    if (!solved.converged && solved.failureReason.starts_with("bank_rose_")) {
+        out.failureDiagnostics.lineSearchFailureReason = solved.failureReason;
+        out.failureDiagnostics.lineSearchHistory = solved.trace.back().bankRoseHistory;
+    }
     const auto gates=makeArclengthConvergenceEvaluator(contact)(solved.state.x,solved.state.lambda);
     out.finalBlockNorms=gates.blockNorms;
     out.finalCarrierRowConvergence=gates.carrierRows;
@@ -144,8 +150,16 @@ NewtonResult NewtonSolver::solvePopulation(const DDSolution& initial) const {
         NewtonIterationInfo info;info.iter=r.iteration;
         info.residualNorm=r.equationResidualNorm;info.rawStepNorm=r.rawStateUpdateNorm;
         info.dampingFactor=r.acceptedAlpha;
-        info.lineSearchAttempts=solved.lineSearchAttempts;
-        info.event="potential_density";out.trace.push_back(info);
+        info.lineSearchAttempts=cfg_.bankRose.enabled ? r.bankRoseAttempts : solved.lineSearchAttempts;
+        info.event = "potential_density";
+        if (cfg_.bankRose.enabled && r.bankRoseAttempts > 0) {
+            info.iter = r.iteration + 1;
+            info.lineSearchAccepted = r.acceptedAlpha > 0.0;
+            info.lineSearchHistory = r.bankRoseHistory;
+            if (info.iter > cfg_.bankRose.notDamped)
+                info.event = "population_bank_rose";
+        }
+        out.trace.push_back(info);
         out.trace.back().populationUpdateError=r.updateError;
         out.trace.back().populationEffectiveAlpha=r.populationEffectiveAlpha;
         out.trace.back().protectedElectrons=r.protectedElectrons;

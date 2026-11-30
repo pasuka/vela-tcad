@@ -82,7 +82,13 @@ and uses `Math { Digits ErrRef(...) }` for its population update criterion.
 The qualified path uses constant mobility and basic SRH, with no circuit,
 load stage, or density gradient. It records the strategy in `decisions.json`.
 The CMD step controls drive Newton-iteration-based continuation. The update
-criterion does not imply native RHS norm or Bank-Rose damping equivalence.
+criterion does not imply native RHS norm equivalence. In this fixed-voltage
+Schottky path, an effective `NotDamped` below the carrier stage's
+`Iterations` selects Vela's Bank-Rose Algorithm Global. `Coupled` values
+override `Math`. An explicit non-unit `LineSearchDamping` on that same
+carrier stage conflicts with this selection and returns E120. The original
+Poisson initialization retains its own policy. Request
+`--diagnostic solver-history` to record accepted damping and trial counts.
 At 300 K, Schottky contacts specified by a work function in homogeneous
 Boltzmann silicon use the temperature-adjusted affinity and the intrinsic
 reference derived from the densities of states. The same reference applies
@@ -623,7 +629,7 @@ Vela 替换：器件 plot `.tdr` → `.vtu`；`.sav` → `.h5`；另生成 `<plo
 | E117 | fatal | 1 | `Electrode Name=Regexp(...) is not supported` | |
 | E118 | fatal | 1 | `Math keyword '{kw}' is unknown or unsupported` | 如 `Cylindrical`、`AvalFlatElementExclusion`、`RhsAndUpdateConvergence` |
 | E119 | fatal | 1 | `Coupled option '{kw}' is unsupported` | 如 `CheckRhsAfterUpdate` |
-| E120 | fatal | 1 | `NotDamped={value} activates unsupported Bank-Rose damping before Iterations={iterations}` | 比较有载流子方程的联立阶段适用的两个设置 |
+| E120 | fatal | 1 | `NotDamped={value} activates unsupported Bank-Rose damping before Iterations={iterations}` | 联立阶段要求当前求解路径尚未支持的 Bank–Rose 设置 |
 | E201 | fatal | 2 | `No command file given (reading from stdin is not supported)` | 保留号；当前缺命令文件走 E202 |
 | E202 | fatal | 2 | `Option '{opt}' is not supported by vela device` | |
 | E301 | fatal | 3 | `File{Parameter} is not declared: vela device requires a parameter file (add Parameter="<name>.par" or export the defaults with 'vela device -P')` | 缺 `Parameter`/`Parameters` |

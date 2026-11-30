@@ -866,6 +866,33 @@ Material="Silicon" {
         circuit = emit(parse_cmd_text(circuit_text, path_name="renamed.cmd")).decks[-1]
         self.assertNotEqual(circuit["solver"].get("primary_variable_coordinates"), "unit")
 
+    def test_schottky_bank_rose_uses_effective_carrier_stage_controls(self):
+        path = (REPO / "reference_tcad" / "schottky_charon_sentaurus2018"
+                / "ci_u2022_12" / "schottky_n_des.cmd")
+        text = path.read_text(encoding="utf-8").replace("NotDamped=100", "NotDamped=50")
+        for local in (None, 0, 100):
+            with self.subTest(local=local):
+                command = text if local is None else text.replace(
+                    "Coupled(Iterations=100) { Poisson Electron Hole }",
+                    f"Coupled(Iterations=100 NotDamped={local}) {{ Poisson Electron Hole }}")
+                ir = parse_cmd_text(command, path_name=path.name)
+                result = emit(ir)
+                self.assertEqual(result.decks[0]["sweep"]["initialization"]["poisson_max_iter"], 100)
+                self.assertNotIn("bank_rose", result.decks[1]["solver"])
+                solver = result.decks[0]["solver"]
+                if local == 100:
+                    self.assertNotIn("bank_rose", solver)
+                else:
+                    self.assertEqual(solver["bank_rose"], {"enabled": True, "not_damped": 50 if local is None else local})
+                    self.assertFalse(solver["line_search"])
+                    self.assertEqual(solver["primary_variable_coordinates"], "unit")
+
+        conflict = text.replace("Coupled(Iterations=100) { Poisson Electron Hole }",
+                                "Coupled(Iterations=100 LineSearchDamping=0.1) { Poisson Electron Hole }")
+        self.assert_error("E120", emit, parse_cmd_text(conflict, path_name=path.name))
+        circuit = text.replace('Name="anode" Voltage=0.0', 'Name="anode" Voltage=0.0 Resist=10')
+        self.assert_error("E120", emit, parse_cmd_text(circuit, path_name=path.name))
+
     def test_fermi_bipolar_voltage_sweep_derives_classical_auger(self):
         path = (REPO / "reference_tcad" / "genius_bjt_sentaurus2022"
                 / "ci_u2022_12" / "bjt_m1_des.cmd")

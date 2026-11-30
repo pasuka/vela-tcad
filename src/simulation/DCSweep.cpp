@@ -8280,6 +8280,8 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
         if (sweep.initialization.poissonMaxIter > 0) {
             NewtonConfig poissonConfig = *initializationNewton;
             poissonConfig.maxIter = sweep.initialization.poissonMaxIter;
+            if (poissonConfig.stateVariables == "potential_density")
+                poissonConfig.bankRose.enabled = false;
             NewtonSolver poissonInitializer(
                 mesh, matdb, doping, initializationBiases, poissonConfig,
                 fixedChargeSpecs, sheetChargeSpecs, contactSpecs);

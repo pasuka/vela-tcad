@@ -304,6 +304,15 @@ def _plot_file(statement: dict, numbered: bool) -> dict:
             "vela_pattern": pattern[: -len(".tdr")] + ".vtu"}
 
 
+def active_bank_rose_threshold(stage: dict, math: dict) -> Optional[int]:
+    """Return the requested threshold when a carrier stage can activate it."""
+    if stage["kind"] not in ("initial", "sweep") or stage["equations"] == ["Poisson"]:
+        return None
+    iterations = stage["iterations"] or math["iterations"] or 100
+    threshold = stage.get("not_damped", math.get("not_damped"))
+    return threshold if threshold is not None and threshold < iterations else None
+
+
 def build_stages(statements: List[dict], current_resolved: str) -> List[dict]:
     stages: List[dict] = []
     prefix = ""

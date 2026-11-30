@@ -2211,8 +2211,14 @@ void validatePopulationNumerics(const NewtonConfig& c)
         "split or quantum state formulations");
     reject(c.coupledOperator=="legacy" && (c.populationSgCurrent!="quasi_fermi" ||
         c.populationDerivativeRecovery!="full"), "BVMethods-only SG or derivative recovery");
-    reject(c.poissonResidualPrecision!="double" || c.bankRose.enabled || c.populationStepFraction!=0.,
-        "QF Poisson arithmetic, Bank-Rose or QF population-step control");
+    reject(c.poissonResidualPrecision!="double" || c.populationStepFraction!=0.,
+        "QF Poisson arithmetic or QF population-step control");
+    reject(c.bankRose.enabled && (c.coupledOperator != "legacy" ||
+        c.carrierStatistics.model != "boltzmann" || c.primaryVariableCoordinates != "unit" ||
+        c.compensatedPopulationState || c.electronQuantumPotential.enabled ||
+        c.impactIonization.model != "none" ||
+        c.populationStoppingRule != "native_approx"),
+        "Bank-Rose outside the classical Unit fixed-voltage path");
     reject(c.globalContinuityClosure.linearSystemStabilization!="off" ||
         c.globalContinuityClosure.feasibilityRestoration!="off", "QF closure replacement/restoration");
     reject(c.quasiFermiUpdateLimit_V!=0. || c.quasiFermiUpdateLimitMinority_V!=0.,"QF voltage update caps");

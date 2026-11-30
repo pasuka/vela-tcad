@@ -21,7 +21,7 @@ from .lexer import LexError, Source, decode_bytes, normalise_text
 from .sections import (PhysicsScope, combine_physics, default_math, parse_current_plot_block,
                        parse_electrode_block, parse_file_block, parse_math_block, parse_physics_block,
                        parse_plot_block, skeleton_files)
-from .solve import build_analysis, build_stages, parse_solve_block
+from .solve import active_bank_rose_threshold, build_analysis, build_stages, parse_solve_block
 from .syntax import ParseContext, SyntaxIssue, group_blocks, is_number
 
 SCHEMA_ID = "vela.sentaurus_execution_ir.v2"
@@ -105,14 +105,16 @@ def parse_cmd_text(text: str, *, path_name: str, arithmetic_input: Optional[dict
             (s.temperature_literal for s in reversed(physics_scopes)
              if s.scope is None and s.temperature_literal is not None), "300")
     stages = build_stages(statements, files["current"]["resolved"])
+    # The emitter has the mesh, material and solver information needed to
+    # qualify Bank-Rose for the Schottky population path.
+    schottky_candidate = (len(electrodes) == 2
+                          and sum(bool(e["attributes"].get("schottky")) for e in electrodes) == 1)
     for stage in stages:
-        if stage["kind"] in ("initial", "sweep") and stage["equations"] != ["Poisson"]:
-            iterations = stage["iterations"] or math["iterations"]
-            not_damped = stage.get("not_damped", math.get("not_damped"))
-            if not_damped is not None and not_damped < iterations:
-                line = statements[stage["statement_index"]]["line"]
-                ctx.error("E120", line, "Solve", source.line_text(line),
-                          value=not_damped, iterations=iterations)
+        threshold = active_bank_rose_threshold(stage, math)
+        if threshold is not None and not schottky_candidate:
+            line = statements[stage["statement_index"]]["line"]
+            ctx.error("E120", line, "Solve", source.line_text(line),
+                      value=threshold, iterations=stage["iterations"] or math["iterations"] or 100)
     rejected_at_gate1 = bool(source.preprocessor_findings)
     analysis = build_analysis(stages, physics, math, rejected_at_gate1=rejected_at_gate1)
     verdict = _verdict(source.preprocessor_findings, ctx.errors)

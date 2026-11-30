@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 
 from .. import schema_validator as sv
+from ..cmd_parser.solve import active_bank_rose_threshold
 from ..cmd_parser.syntax import SourceNumber
 from ..resources import resource_root
 from .bvmethods import apply_bvmethods_profile
@@ -698,10 +699,12 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     for ignored in math_cfg["ignored"]:
         _decision(decisions, ignored["keyword"], ignored["value"], None, None,
                   "Recorded and ignored", ignored["finding_id"])
+    bank_rose_requested = any(active_bank_rose_threshold(stage, math_cfg) is not None
+                              for stage in ir["stages"])
     if (not slot_idvd_population and not options.pn2d_population and not bvmethods_strategy
             and not (sidecar or {}).get("bvmethods_operator_profile")):
         for key in ("line_search_damping", "not_damped"):
-            if key in math_cfg:
+            if key in math_cfg and not (key == "not_damped" and bank_rose_requested):
                 _decision(decisions, key, math_cfg[key], None, None,
                           "Vendor damping is not implemented by the legacy emitter", "W201")
     threads = options.threads if options.threads is not None else math_cfg["number_of_threads"]
@@ -754,6 +757,9 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     global_plot = 0
     for group in groups:
         source = group[-1]
+        bank_rose_threshold = active_bank_rose_threshold(source, math_cfg)
+        if any(active_bank_rose_threshold(stage, math_cfg) is not None for stage in group[:-1]):
+            raise DeckEmitError("E120", detail="Bank-Rose requires an independently emitted carrier stage")
         kind = source["kind"]
         statement_index = source["statement_index"]
         for statement in statements[previous_statement_index + 1:statement_index]:
@@ -1253,6 +1259,20 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                     settings.setdefault("contacts", [c["name"] for c in deck["contacts"]])
                 _decision(decisions, "--diagnostic", name, f"sweep.diagnostics.{key}",
                           settings, "Requested diagnostic report", stage=index)
+        if bank_rose_threshold is not None:
+            line_damping = source.get("line_search_damping", math_cfg.get("line_search_damping", 1))
+            if (population_strategy != "thermionic silicon diode" or line_damping != 1
+                    or options.pn2d_population or (use_sidecar and set(sidecar) & {
+                        "solver", "sweep", "bvmethods_operator_profile"})):
+                raise DeckEmitError("E120", detail="Bank-Rose requires the classical fixed-voltage Schottky "
+                                    "population solver and LineSearchDamping=1 on the carrier stage")
+            bank_rose = {"enabled": True, "not_damped": bank_rose_threshold}
+            deck["solver"].update(bank_rose=bank_rose, line_search=False, line_search_mode="merit",
+                                  damping_factor=1.0, stable_merit_comparison=False)
+            if "solver-history" in options.diagnostics:
+                sweep.setdefault("diagnostics", {})["newton_history"] = {"enabled": True}
+            _decision(decisions, "NotDamped", bank_rose_threshold, "solver.bank_rose", bank_rose,
+                      "Use Vela Algorithm Global after the effective CMD threshold", stage=index)
         if any(c["type"] == "schottky" for c in contacts) and deck["solver"]["method"] not in ("newton", "frozen_state"):
             raise DeckEmitError("E407", detail="thermionic Schottky contacts require the Newton path")
         geometry = deck["mesh_geometry"]

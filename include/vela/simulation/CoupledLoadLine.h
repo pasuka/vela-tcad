@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vela/core/ArithmeticPrecision.h"
+#include "vela/numerics/BankRose.h"
 #include "vela/simulation/PseudoArclength.h"
 #include "vela/simulation/LoadLineResidual.h"
 #include "vela/solver/LinearSolver.h"
@@ -56,6 +57,9 @@ struct CoupledLoadLineConfig {
     bool applyVoltageUpdateLimit = true;
     bool applyDeviceUpdateLimit = true;
     std::string lineSearchMode = "merit";
+    // Used by solvePopulation for the fixed-voltage device solve.
+    BankRoseConfig bankRose;
+    bool recordBankRoseHistory = false;
     // report_only evaluates the merit backtracking policy for diagnostics,
     // but applies alpha=1. Separate device/voltage limits remain explicit.
     Real filterGamma = 1.0e-4;
@@ -247,6 +251,8 @@ struct CoupledLoadLineResult {
         Real rawVoltageUpdate_V = 0.0;
         Real limitedStateUpdateNorm = 0.0;
         Real acceptedAlpha = 0.0;
+        int bankRoseAttempts = 0;
+        std::vector<LineSearchIterationInfo> bankRoseHistory;
         Real reportedAlpha = 0.0;
         Real fullStepMerit = std::numeric_limits<Real>::infinity();
         Real populationEffectiveAlpha = 1.;
@@ -355,6 +361,11 @@ public:
         , callbacks_(std::move(callbacks))
     {
         validateDensityUpdateConvergence(config_.updateConvergence);
+        if (config_.bankRose.enabled &&
+            (!system_.makeTrial || !system_.equationNorm || system_.automaticDerivativeRecovery ||
+             system_.postProtectionDerivativeRecovery || config_.voltageCoefficient != 1.0 ||
+             config_.lineSearchMode != "full_step" || config_.dampingFactor != 1.0))
+            throw std::invalid_argument("Population Bank-Rose requires the fixed-voltage trial policy");
         if (config_.extendedPrecisionFallback &&
             (config_.linearSolver != "direct_bordered" ||
              std::numeric_limits<long double>::digits <= std::numeric_limits<Real>::digits))
@@ -469,6 +480,8 @@ public:
             throw std::invalid_argument(
                 "CoupledLoadLineNewton: outer voltage and resistance are invalid.");
         }
+        if (config_.bankRose.enabled && initial.lambda != outerVoltage_V)
+            throw std::invalid_argument("Population Bank-Rose requires an initial state at the target voltage");
 
         CoupledLoadLineResult result;
         result.state = initial;
@@ -483,6 +496,7 @@ public:
             std::numeric_limits<Real>::quiet_NaN();
         bool repeatIteration = false;
         derivative_recovery::PostProtectionRecovery postProtection(system_.postProtectionDerivativeRecovery);
+        BankRoseDamping bankRose(config_.bankRose);
         std::optional<std::unique_ptr<LinearSolver>> retainedPardiso;
         const char* reuseAnalysis=std::getenv("VELA_BVMETHODS_REUSE_BORDERED_ANALYSIS");
         if (config_.reuseBorderedAnalysis ||
@@ -820,6 +834,46 @@ public:
                 system_.limitUpdate(result.state.x, deltaState, deltaVoltage);
             result.trace.back().limitedStateUpdateNorm = callbacks_.physicalStepNorm ? callbacks_.physicalStepNorm(deltaState) : infinityNorm(deltaState);
             result.trace.back().proposedVoltageUpdate_V = deltaVoltage;
+
+            if (config_.bankRose.enabled) {
+                ArclengthTrial candidate;
+                auto search = bankRose.search(
+                    iter + 1, result.state.x, deltaState, f,
+                    [&](const VectorXd& x) { return system_.residual(x, candidate.state.lambda); },
+                    [&](const VectorXd&, const VectorXd&) {
+                        return std::isfinite(candidate.state.lambda) &&
+                            std::abs(candidate.state.lambda - outerVoltage_V) <= config_.loadLineTolerance_V;
+                    },
+                    system_.equationNorm,
+                    [&](const VectorXd&, const VectorXd&, Real alpha) {
+                        candidate = system_.makeTrial(result.state, deltaState, deltaVoltage, alpha);
+                        return candidate.state.x;
+                    },
+                    config_.recordBankRoseHistory);
+                auto& trace = result.trace.back();
+                trace.bankRoseAttempts = search.attempts;
+                trace.bankRoseHistory = std::move(search.history);
+                result.lineSearchAttempts += search.attempts;
+                if (!search.accepted) {
+                    result.failureReason = search.failureReason;
+                    return result;
+                }
+                if (config_.updateConvergence.mode != "off") {
+                    try {
+                        result.updateError = updateErrorEvaluator_(result.state.x, rawMetricDirection,
+                            candidate.state.x, candidate.state.lambda, rawMetricVoltageDirection);
+                    } catch (const std::exception&) {
+                        result.updateError = {};
+                    }
+                }
+                trace.acceptedAlpha = search.damping;
+                trace.populationEffectiveAlpha = candidate.effectiveAlpha;
+                trace.protectedElectrons = candidate.protectedElectrons;
+                trace.protectedHoles = candidate.protectedHoles;
+                result.state = std::move(candidate.state);
+                postProtection.acceptWrite(trace.protectedElectrons > 0 || trace.protectedHoles > 0);
+                continue;
+            }
 
             bool accepted = false;
             const bool reportOnly = config_.lineSearchMode == "report_only";

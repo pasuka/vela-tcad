@@ -85,6 +85,52 @@ TEST_CASE("Load-line observers see accepted trials before state promotion", "[co
     }
 }
 
+TEST_CASE("Fixed-voltage population Bank-Rose recovers a rejected Newton step", "[coupled_load_line][bank_rose]")
+{
+    ArclengthSystem system;
+    system.residual = [](const VectorXd& x, Real) { return VectorXd::Constant(1, x[0]*x[0] - 2.0); };
+    system.parameterDerivative = [](const VectorXd&, Real) { return VectorXd::Zero(1); };
+    system.solveJacobian = [](const VectorXd& x, Real, const VectorXd& rhs, VectorXd& update) {
+        update = rhs / (2.0*x[0]);
+        return true;
+    };
+    system.equationNorm = [](const VectorXd& residual) { return residual.norm(); };
+    system.makeTrial = [](const ArclengthState& state, const VectorXd& step, Real dv, Real alpha) {
+        ArclengthTrial trial;
+        trial.state = {state.x + alpha*step, state.lambda + alpha*dv};
+        return trial;
+    };
+    const auto current = [](const VectorXd&, Real) { return 0.0; };
+    CoupledLoadLineConfig config;
+    config.lineSearchMode = "full_step";
+    config.bankRose.enabled = true;
+    config.bankRose.notDamped = 0;
+    config.recordBankRoseHistory = true;
+    const ArclengthState initial{VectorXd::Constant(1, 0.1), 0.2};
+    const PopulationCoordinateNewton solver(system, current, config);
+    const auto result = solver.solve(initial, initial.lambda, 1.0);
+    INFO(result.failureReason);
+    REQUIRE(result.converged);
+    CHECK(result.state.x[0] == Catch::Approx(std::sqrt(2.0)));
+    CHECK(result.state.lambda == initial.lambda);
+    const auto& first = result.trace.front();
+    REQUIRE(first.bankRoseHistory.size() > 1);
+    CHECK(first.bankRoseHistory.front().bankRoseActive);
+    CHECK_FALSE(first.bankRoseHistory.front().accepted);
+    CHECK(first.bankRoseHistory.back().accepted);
+    CHECK(first.acceptedAlpha > 0.0);
+    CHECK(first.acceptedAlpha < 1.0);
+    const auto repeated = solver.solve(initial, initial.lambda, 1.0);
+    CHECK(repeated.trace.front().acceptedAlpha == first.acceptedAlpha);
+
+    config.bankRose.maxTrials = 1;
+    const auto failed = PopulationCoordinateNewton(system, current, config).solve(initial, initial.lambda, 1.0);
+    CHECK_FALSE(failed.converged);
+    CHECK(failed.failureReason == "bank_rose_insufficient_decrease");
+    CHECK(failed.state.x[0] == initial.x[0]);
+    CHECK(failed.state.lambda == initial.lambda);
+}
+
 TEST_CASE("Automatic derivative recovery rejects an invalid full direction then restores Newton", "[coupled_load_line][population_core]") {
     ArclengthSystem s;
     s.residual=[](const VectorXd& x,Real){return VectorXd::Constant(1,x[0]*x[0]-2.);};

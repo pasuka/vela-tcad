@@ -204,11 +204,35 @@
             "linear_equilibration": {"properties": {"mode": {"const": "off"}}},
             "poisson_residual_precision": {"const": "double"},
             "population_step_control": {"properties": {"mode": {"const": "legacy"}}},
-            "bank_rose": {"anyOf": [{"const": false}, {"type": "object", "properties": {"enabled": {"const": false}}}]},
+            "bank_rose": {"anyOf": [{"const": false}, {"type": "object", "properties": {
+              "enabled": {"type": "boolean"}, "not_damped": {"type": "integer", "minimum": 0}
+            }}]},
             "global_continuity_closure": {"properties": {"linear_system_stabilization": {"const": "off"}, "feasibility_restoration": {"const": "off"}}},
             "jacobian": {"const": "analytic"}
           }}
         ]},
+        {"anyOf": [{"not": {"required": ["bank_rose"], "properties": {
+          "bank_rose": {"type": "object", "required": ["enabled"], "properties": {"enabled": {"const": true}}}
+        }, "anyOf": [
+          {"required": ["state_variables"], "properties": {"state_variables": {"const": "potential_density"}}},
+          {"not": {"required": ["state_variables"]}, "required": ["coupled_operator"],
+           "properties": {"coupled_operator": {"const": "bvmethods_tri3_qf"}}}
+        ]}}, {"required": ["state_variables", "coupled_operator", "primary_variable_coordinates", "population_stopping_rule"],
+        "properties": {
+          "state_variables": {"const": "potential_density"},
+          "method": {"const": "newton"},
+          "coupled_operator": {"const": "legacy"},
+          "primary_variable_coordinates": {"const": "unit"},
+          "population_stopping_rule": {"const": "native_approx"},
+          "arithmetic_precision": {"const": "double"},
+          "line_search": {"const": false},
+          "line_search_mode": {"const": "merit"},
+          "damping_factor": {"const": 1},
+          "compensated_population_state": {"const": false},
+          "carrier_statistics": {"properties": {"model": {"const": "boltzmann"}}},
+          "impact_ionization": {"properties": {"model": {"const": "none"}}},
+          "electron_quantum_potential": {"properties": {"enabled": {"const": false}}}
+        }}]},
         {"anyOf": [
           {"not": {"required": ["primary_variable_coordinates"], "properties": {"primary_variable_coordinates": {"const": "unit"}}}},
           {"anyOf": [{"required": ["state_variables"], "properties": {"state_variables": {"const": "potential_density"}}}, {"not": {"required": ["state_variables"]}, "required": ["coupled_operator"], "properties": {"coupled_operator": {"const": "bvmethods_tri3_qf"}}}]}

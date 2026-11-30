@@ -2240,8 +2240,11 @@ Notes:
   gates remain in effect. These constraints mean the paper's smooth exact-Newton
   convergence theorem is not automatically a guarantee for a device run.
   Applies to coupled Newton (including DC Newton solves) and its Poisson-only
-  initializer, not the separate coupled-load-line/arclength correctors or
-  Gummel/linear Poisson drivers. With `diagnostics: true`, trial history records
+  initializer. The double-precision classical Boltzmann Unit population path
+  also supports it for fixed-voltage solves. Its separate Poisson block
+  initialization retains its own damping policy. Physical coupled-load-line
+  and arclength correctors and Gummel/linear Poisson drivers keep their
+  existing policies. With `diagnostics: true`, trial history records
   `bank_rose_active`, `bank_rose_K`, alpha, norm, target and rejection reason;
   accepted-iterate progress JSON also includes the Bank--Rose trial history.
   Source: Bank and Rose, *Global Approximate Newton Methods* (1981), Section 3,

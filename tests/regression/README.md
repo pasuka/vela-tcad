@@ -308,7 +308,8 @@ methods.
 ## SDevice numerical reference regressions
 
 Enable `VELA_ENABLE_REFERENCE_U2022_CI` to register `reference_u2022_gate_contacts`,
-`reference_u2022_schottky_iv`, `reference_u2022_schottky_bgn_partition`,
+`reference_u2022_schottky_iv`, `reference_u2022_schottky_bank_rose`,
+`reference_u2022_schottky_bgn_partition`,
 `reference_u2022_bjt_m0`, and `reference_u2022_bjt_m1`.
 Use `ctest --test-dir <build> -N -L '^reference-u2022$'` to check registration
 for the configured source revision. These tests use the built `sd-sim` with

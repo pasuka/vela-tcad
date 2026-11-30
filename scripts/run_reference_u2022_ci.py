@@ -27,6 +27,7 @@ from vela_sdevice.plt import read_plt_document
 REFERENCE_ROOT = Path(__file__).resolve().parents[1] / "reference_tcad"
 CASES = {
     "schottky_iv": "schottky_charon_sentaurus2018",
+    "schottky_bank_rose": "schottky_charon_sentaurus2018",
     "schottky_bgn_partition": "schottky_charon_sentaurus2018",
     "bjt_m0": "genius_bjt_sentaurus2022",
     "bjt_m1": "genius_bjt_sentaurus2022",
@@ -80,8 +81,10 @@ def run_sdevice(launcher, output, stem, env, report, *, final_only=False):
     # Keep the original donor/acceptor import used by the published baselines.
     if report["case"] in {"bjtcurrentbc", "singledevice_idvg_linear"}:
         command.extend(["--doping-mode", "reported"])
-    if report["case"] in {"schottky_iv", "schottky_bgn_partition", "bjt_m1"}:
+    if report["case"] in {"schottky_iv", "schottky_bank_rose", "schottky_bgn_partition", "bjt_m1"}:
         command.extend(["--diagnostic", "terminal-balance"])
+    if report["case"] == "schottky_bank_rose":
+        command.extend(["--diagnostic", "solver-history"])
     if final_only:
         command.append("--plot-final-only")
     log_path = output / "sd-sim.log"
@@ -189,6 +192,24 @@ def schottky_gates(fixture, run, stage, report, *, reference_name="sentaurus_ref
     return all(gate["status"] == "pass" for gate in (curve, branch, components)) and all(
         point["passed"] for point in port_kcl
     )
+
+
+def schottky_bank_rose_gate(fixture, run, stage, report):
+    solver = read_json(run / stage["deck"])["solver"]
+    if solver.get("bank_rose") != {"enabled": True, "not_damped": 0}:
+        raise ValueError("The Schottky sweep must map the explicit NotDamped=0 control")
+    path = run / (Path(stage["csv"]).stem + "_newton_iterations.csv")
+    active = [r for r in read_csv(path) if r["event"] == "population_bank_rose"]
+    damped = [float(r["damping"]) for r in active
+              if r["line_search_accepted"] == "1" and 0 < float(r["damping"]) < 1]
+    bias_keys = {round(float(r["bias_V"]), 12) for r in read_csv(run / stage["csv"])
+                 if r["converged"] == "1"}
+    reference_biases = [float(r["bias_V"]) for r in read_csv(fixture / "sentaurus_reference.csv")]
+    matched = sum(round(bias, 12) in bias_keys for bias in reference_biases)
+    report["bank_rose"] = {"active_updates": len(active), "damped_updates": len(damped),
+                           "minimum_accepted_alpha": min(damped, default=None),
+                           "matched_biases": matched, "required_biases": len(reference_biases)}
+    return bool(damped) and matched == len(reference_biases)
 
 
 def schottky_bgn_partition_gates(launcher, fixture, output, env, report):
@@ -796,7 +817,7 @@ def main():
         elif args.case == "singledevice_idvg_linear":
             passed = singledevice_idvg_gates(launcher, fixture, output, env, report)
         else:
-            schottky = args.case == "schottky_iv"
+            schottky = args.case in {"schottky_iv", "schottky_bank_rose"}
             stem = "schottky_n_des" if schottky else f"{args.case}_des"
             mesh = "schottky_n_msh" if schottky else "bjt_msh"
             grid_dir = REFERENCE_ROOT / "sdevice_check_only" if schottky else fixture
@@ -804,6 +825,18 @@ def main():
             parameter = "bjt_m0.par" if args.case == "bjt_m0" else "models.par"
             stage_inputs(fixture, work, stem, [grid_dir / f"{mesh}.{ext}" for ext in ("grd", "dat")],
                          parameter=parameter)
+            if args.case == "schottky_bank_rose":
+                command = work / (stem + ".cmd")
+                text = command.read_text(encoding="utf-8")
+                sweep_coupled = "Coupled { Poisson Electron Hole }"
+                if text.count(sweep_coupled) != 1:
+                    raise ValueError("Expected one Schottky sweep Coupled statement")
+                # The sweep is 0 to 1 V. Pin the comparison biases so different
+                # accepted-step schedules do not introduce interpolation error.
+                times = "; ".join(r["bias_V"] for r in read_csv(fixture / "sentaurus_reference.csv"))
+                command.write_text(text.replace(sweep_coupled,
+                    "Coupled(NotDamped=0) { Poisson Electron Hole }\n"
+                    f"    CurrentPlot(Time=(0; {times}))"), encoding="utf-8")
             run, plan = run_sdevice(launcher, work, stem, env, report, final_only=True)
             expected = [("anode", 1.0)] if schottky else [("base", 0.7), ("collector", 3.0)]
             actual = [(stage["sweep"]["contact"], stage["sweep"]["stop_V"]) for stage in plan[1:]]
@@ -816,6 +849,8 @@ def main():
                     raise ValueError(f"{stage['deck']}: expected Unit population coordinates")
             if schottky:
                 passed = schottky_gates(fixture, run, plan[-1], report)
+                if args.case == "schottky_bank_rose":
+                    passed = schottky_bank_rose_gate(fixture, run, plan[-1], report) and passed
             else:
                 passed = bjt_gates(fixture, run, plan[-1], report, model=args.case[-2:].upper())
         report["status"] = "passed" if passed else "gate_failed"
