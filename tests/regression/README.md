@@ -134,7 +134,8 @@ cmake --build build-pn2d --target sd-sim vela_example_runner --parallel 2
 ctest --test-dir build-pn2d --output-on-failure --no-tests=error -L '^pn2d-ci$'
 ```
 
-`sdevice_e2e_gates` runs five Schottky and BVmethods deck checks from
+`sdevice_e2e_gates` runs the qualified Schottky execution deck and four
+BVMethods deck checks from
 [pinned TDX GRD/DAT fixtures](../../reference_tcad/sdevice_check_only/manifest.json).
 It also checks rejection of the original TransportModels deck with thermal
 boundaries. The isothermal DD Id-Vd adaptation has a separate numerical test.

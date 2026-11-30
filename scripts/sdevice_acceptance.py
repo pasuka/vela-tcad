@@ -612,21 +612,21 @@ def checked_gate_grid(archive, stem):
 
 def run_gates(output,launcher):
     results=[];env=dict(os.environ,VELA_PYTHON=sys.executable)
-    for archive,commands,stem in (
-        ('schottky_charon_sentaurus2018',['schottky_n_des.cmd'],'schottky_n_msh'),
-        ('bvmethods_sentaurus2018',['aba_poisson_sdevice.cmd','aba_coupled_sdevice.cmd','external_resistor_sdevice.cmd','voltage_to_current_sdevice.cmd'],'n1_msh')):
+    for archive,deck_dir,commands,stem in (
+        ('schottky_charon_sentaurus2018','ci_u2022_12',['schottky_n_des.cmd'],'schottky_n_msh'),
+        ('bvmethods_sentaurus2018','source',['aba_poisson_sdevice.cmd','aba_coupled_sdevice.cmd','external_resistor_sdevice.cmd','voltage_to_current_sdevice.cmd'],'n1_msh')):
         (grid, doping), provenance = checked_gate_grid(archive, stem)
         for name in commands:
             directory=output/name;directory.mkdir()
-            source=REPO/'reference_tcad'/archive/'source'/name
+            source=REPO/'reference_tcad'/archive/deck_dir/name
             text=source.read_text()
-            text, count = re.subn(r'(\bGrid\s*=\s*")[^"]+\.tdr(")',
+            text, count = re.subn(r'(\bGrid\s*=\s*")[^"]+\.(?:tdr|grd)(")',
                                   lambda match: match[1] + grid.name + match[2], text)
             if count != 1:
-                raise ValueError(f'{name}: expected one TDR Grid declaration')
+                raise ValueError(f'{name}: expected one TDR or GRD Grid declaration')
             shutil.copyfile(grid, directory / grid.name)
             shutil.copyfile(doping, directory / doping.name)
-            parameter=REPO/'reference_tcad'/archive/'source/models.par'
+            parameter=source.parent/'models.par'
             if not parameter.is_file():
                 from vela_sdevice.materials import default_models_par_path
                 parameter=default_models_par_path()
