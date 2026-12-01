@@ -83,9 +83,11 @@ def map_material(name: str) -> str:
 
 
 def find_importer(importer: Optional[str] = None) -> Optional[List[str]]:
-    """Resolve the sentaurus_import executable (argument, env, or build directories)."""
+    """Resolve the sentaurus_import executable from the launcher or a build directory."""
     candidates: List[Optional[str]] = [importer, os.environ.get("VELA_SENTAURUS_IMPORT")]
     exe = "sentaurus_import.exe" if sys.platform.startswith("win") else "sentaurus_import"
+    if binary_dir := os.environ.get("VELA_BIN"):
+        candidates.append(str(Path(binary_dir) / exe))
     worktree = Path(__file__).resolve().parents[3]
     for root in (worktree / "build", worktree / "build-release", Path(r"D:\code-repo\vela-tcad\build")):
         candidates.append(str(root / exe))

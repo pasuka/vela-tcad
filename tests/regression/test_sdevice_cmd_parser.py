@@ -152,6 +152,17 @@ class FailClosedTest(unittest.TestCase):
                 ir = self.findings(deck() + f"Math {{ {keyword} }}\n")
                 self.assert_fatal(ir, "E118", 17, keyword)
 
+    def test_slot_thread_count_spelling_and_solver_diagnostic(self) -> None:
+        ir = self.findings(deck() + "Math { Number_Of_Threads=5 PrintLinearSolver }\n")
+        self.assertTrue(ir["verdict"]["accepted"])
+        self.assertEqual(5, ir["math"]["number_of_threads"])
+        self.assertEqual("PrintLinearSolver", ir["math"]["ignored"][-1]["keyword"])
+        self.assertIn("W102", [warning["id"] for warning in ir["warnings"]])
+
+    def test_grouped_unsupported_math_retains_full_spelling(self) -> None:
+        ir = self.findings(deck() + "Math { AvalDensGradQF() }\n")
+        self.assert_fatal(ir, "E118", 17, "AvalDensGradQF()")
+
     def test_rhs_min_is_recorded_as_an_unmapped_stopping_rule(self) -> None:
         ir = self.findings(deck() + "Math { RHSMin=1e-20 }\n")
         self.assertTrue(ir["verdict"]["accepted"])

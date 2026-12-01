@@ -442,6 +442,9 @@ WP12 发现的日志覆盖缺口已修复，并以真实 runner 日志核对 min
 将原脚本的前缀映射到同状态的 Vela HDF5 存档。路径相对于 CMD。
 该绑定使用参考配置中的材料、掺杂、离散及单元几何，并核对原生网格拓扑、
 电极、IALMob/HFS 系数和 PAR 哈希。检查记录位于 `slot_ialmob_binding.json`。
+在显式绑定的 SLOT BVDS 中，同时出现的 `AvalDensGradQF` 和
+`ElementVolumeAvalanche` 由已核对的参考配置提供离散化，并记录在绑定报告中。
+通用入口仍拒绝这两个选项。
 `--check` 可检查生成的各阶段；`ExtendedPrecision` 求解仍受完整精度能力检查。
 `--check-arithmetic-input` 还会调用扩展构建的 C++ 输入审计。报告按来源列出
 TDR 回环数据、实际绑定的网格和掺杂、阶段十进制控制及已接入的材料派生输入。

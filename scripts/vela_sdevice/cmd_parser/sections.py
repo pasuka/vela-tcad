@@ -754,13 +754,14 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict) -> None:
             group: Optional[List[Token]] = None
             value: Optional[Token] = None
             brace_group = False
+            last = key
             if stream.at_punct("("):
-                _, group, _ = stream.take_group()
+                _, group, last = stream.take_group()
             if stream.at_punct("="):
                 stream.next()
-                value = stream.take_value()
+                value = last = stream.take_value()
             elif stream.at_punct("{"):
-                _, group, _ = stream.take_group()
+                _, group, last = stream.take_group()
                 brace_group = True
             text = assignment_text(key, value)
             if base == "iterations":
@@ -839,7 +840,7 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict) -> None:
                 _parse_break_criteria(group or [], ctx, math, key.line)
             elif base == "exitonfailure":
                 math["exit_on_failure"] = not negated
-            elif base == "numberofthreads":
+            elif base in ("numberofthreads", "number_of_threads"):
                 math["number_of_threads"] = parse_int(value, "NumberOfThreads")
             elif base == "rhsmin":
                 if negated or group is not None or not parse_number(value, "RhsMin") > 0:
@@ -847,13 +848,14 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict) -> None:
                 math["ignored"].append({"keyword": name, "value": value.value,
                                         "line": key.line, "finding_id": "W115"})
                 ctx.warn("W115", key.line, section, text)
-            elif base in _MATH_RECORDED or (base == "transient" and not negated
-                                            and value is not None and value.value.lower() == "be"):
+            elif (base in _MATH_RECORDED or
+                  (base == "printlinearsolver" and not negated and group is None and value is None) or
+                  (base == "transient" and not negated and value is not None and value.value.lower() == "be")):
                 math["ignored"].append({"keyword": name, "value": value.value if value else None,
                                         "line": key.line, "finding_id": "W102"})
                 ctx.warn("W102", key.line, section, text, kw=name)
             else:
-                ctx.error("E118", key.line, section, text, kw=name)
+                ctx.error("E118", key.line, section, ctx.source.slice(key.start, last.end), kw=name)
     except SyntaxIssue as issue:
         ctx.syntax_error(issue, section)
 

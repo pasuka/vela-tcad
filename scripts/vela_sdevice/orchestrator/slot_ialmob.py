@@ -173,7 +173,20 @@ def bind_slot_stage_inputs(ir, cmd, profile):
     _require(native - selections - {"EffectiveIntrinsicDensity.NoFermi", avalanche_key} == common
              and (wide or (not fixed_bias and narrowing == "old_slotboom")),
              "SLOT stage binding requires a supported Boltzmann physics and precision profile")
-    report = check_slot_ialmob(ir, cmd, _path(cmd, profile["dfise_grid"]), reference, fixed_bias)
+    qualified = deepcopy(ir)
+    avalanche_math = [
+        entry for entry in qualified["errors"]
+        if entry["id"] == "E118" and entry["section"] == "Math"
+        and entry["text"].lower() in {"avaldensgradqf", "elementvolumeavalanche"}
+    ]
+    # This pair selects the prepared SLOT reference discretization only.
+    # Other unsupported controls still go through the ordinary SLOT checks.
+    bind_avalanche = not fixed_bias and sorted(entry["text"].lower() for entry in avalanche_math) == [
+        "avaldensgradqf", "elementvolumeavalanche"
+    ]
+    if bind_avalanche:
+        qualified["errors"] = [entry for entry in qualified["errors"] if entry not in avalanche_math]
+    report = check_slot_ialmob(qualified, cmd, _path(cmd, profile["dfise_grid"]), reference, fixed_bias)
     _require(report["inputs"]["par"]["sha256"] == profile["parameter_sha256"],
              "SLOT parameter file differs from the explicitly bound PAR")
     reference_text = reference.read_text(encoding="utf-8")
@@ -184,6 +197,13 @@ def bind_slot_stage_inputs(ir, cmd, profile):
              set(solver.get("recombination", [])) == {"srh", "auger"} and
              solver.get("impact_ionization", {}).get("model") == "van_overstraeten",
              "SLOT reference physics differs from the validated BVDS configuration")
+    if bind_avalanche:
+        impact = solver["impact_ionization"]
+        _require(impact.get("driving_force") == "quasi_fermi_gradient" and
+                 impact.get("current_approximation") == "ialmob_element_density_grad_qf" and
+                 impact.get("source_mapping_mode") == "element_vertex_box_measure",
+                 "SLOT avalanche Math controls require the prepared BVDS discretization")
+        report["native_avalanche_math"] = [entry["text"] for entry in avalanche_math]
     srh = next(m["parameters"] for m in ir["physics"]["effective"] if m["key"] == "Recombination.SRH")
     avalanche = next((m["parameters"] for m in ir["physics"]["effective"] if m["key"] == "Recombination.Avalanche"), {})
     _require(srh.get("doping_dependence") and (fixed_bias or
@@ -290,8 +310,7 @@ def bind_slot_stage_inputs(ir, cmd, profile):
                                if not key.startswith("impact_ionization.")}
     report["bandgap_narrowing"] = {**solver["bandgap_narrowing"],
                                    "selection": next(iter(selections), "Sentaurus default")}
-    qualified = deepcopy(ir)
-    qualified["errors"] = [e for e in ir["errors"] if e["id"] != "E106"]
+    qualified["errors"] = [e for e in qualified["errors"] if e["id"] != "E106"]
     qualified["verdict"] = {"accepted": True, "exit_code": 0, "fatal_ids": []}
     model = next(m for m in qualified["physics"]["effective"] if m["key"] == "Mobility.Enormal")
     model.update(status="supported", vela="solver.mobility.model=ialmob")
