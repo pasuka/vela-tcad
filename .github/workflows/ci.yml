@@ -173,6 +173,7 @@ jobs:
           grep -F 'Boost headers and PFR:' configure.log
           grep -F 'oneMKL PARDISO runtime backend enabled' configure.log
           grep -F 'VELA_BOOST_PFR_HEADERS_WORK - Success' configure.log
+          grep -F 'Sentaurus Ogawa TDR import enabled' configure.log
 
       - name: Build
         id: build
