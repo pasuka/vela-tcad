@@ -556,13 +556,10 @@ TEST_CASE("JSON mobility object parses high-field quasi-Fermi driving force",
     }), std::invalid_argument);
 }
 
-TEST_CASE("transport cell-vector quasi-Fermi recovery is orientation independent",
+TEST_CASE("per-triangle quasi-Fermi recovery is orientation independent",
           "[mobility][field][gradient]")
 {
     const DeviceMesh mesh = makePNMesh();
-    const MaterialDatabase matdb;
-    const auto edgeCells = detail::buildEdgeCellMap(mesh);
-    const auto cellMaterials = detail::buildCellMaterials(mesh, matdb, 300.0);
     VectorXd quasiFermi(static_cast<int>(mesh.numNodes()));
     for (Index node = 0; node < mesh.numNodes(); ++node) {
         const Node& point = mesh.getNode(node);
@@ -570,10 +567,10 @@ TEST_CASE("transport cell-vector quasi-Fermi recovery is orientation independent
     }
 
     const std::vector<Real> fields =
-        detail::transportCellVectorEdgeGradientMagnitudes(
-            mesh, edgeCells, cellMaterials, quasiFermi, 1.0);
+        detail::cellHighFieldMagnitudes(detail::computeCellScalarGradientCache(
+            mesh, [&](Index node) { return quasiFermi(node); }), 1.0);
 
-    REQUIRE(fields.size() == mesh.numEdges());
+    REQUIRE(fields.size() == mesh.numCells());
     for (const Real field : fields)
         REQUIRE(field == Catch::Approx(5.0).epsilon(1.0e-12));
 }

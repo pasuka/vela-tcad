@@ -250,19 +250,6 @@ bool transportMobilityDependsOnPotentials(const MobilityModelConfig& config)
            isSurfaceMobilityModel(config);
 }
 
-bool usesHighFieldMobility(const MobilityModelConfig& config)
-{
-    return config.model == "constant_field" ||
-           config.model == "constant_field_lombardi" ||
-           config.model == "caughey_thomas_field" ||
-           config.model == "masetti_field" ||
-           config.model == "caughey_thomas_field_surface" ||
-           config.model == "masetti_field_surface" ||
-           config.model == "masetti_field_lombardi" ||
-           config.model == "ialmob_field" || config.model == "phumob_field" ||
-           config.model == "phumob_field_lombardi";
-}
-
 Real applyFieldMobilityLimit(
     Real lowFieldMobility,
     Real electricField,
@@ -550,6 +537,9 @@ CoupledDDAssembler::CoupledDDAssembler(
     , scaling_(scaling)
     , carrierDiagonalFloor_(carrierDiagonalFloor)
 {
+    if (mobilityConfig_.usesCellLocalHighField())
+        mobilityConfig_.surface.coordinateFieldFactor =
+            scaling_.enabled ? scaling_.fieldFromCoordinateDeltaFactor : 1.0;
     if (carrierStatistics_.sgFormulation == FermiSgFormulation::EffectivePotential &&
         (carrierStatistics_.model != "fermi_dirac" ||
          (scaling_.coupledOperator == "legacy" && impactIonizationEnabled_)))
@@ -652,7 +642,7 @@ CoupledDDAssembler::CoupledDDAssembler(
             "CoupledDDAssembler: element_qf_gradient must be qualified "
             "without coupled impact ionization.");
     }
-    highFieldMobilityEnabled_ = usesHighFieldMobility(mobilityConfig_);
+    highFieldMobilityEnabled_ = detail::usesHighFieldMobility(mobilityConfig_);
     if (usesMasettiElementHighField(mobilityConfig_)) {
         if (usesFermiDirac_ || impactIonizationEnabled_ || electronQuantumPotentialConfig_.enabled ||
             usesBvMethodsOperator())
@@ -661,9 +651,7 @@ CoupledDDAssembler::CoupledDDAssembler(
     }
     qfMobilityEnabled_ =
         mobilityConfig_.highFieldDrivingForce == "quasi_fermi_gradient";
-    vectorQfMobilityEnabled_ = qfMobilityEnabled_ &&
-        mobilityConfig_.highFieldGradientDiscretization ==
-            "transport_cell_vector";
+    vectorQfMobilityEnabled_ = mobilityConfig_.usesCellLocalHighField();
     transportMobilityDerivativeEnabled_ =
         transportMobilityDependsOnPotentials(mobilityConfig_);
     if (mobilityConfig_.dopingConcentrationBasis == "total_impurity") {
@@ -759,32 +747,8 @@ void CoupledDDAssembler::buildEdgeAssemblyKernels()
     };
     std::vector<CellVertexMobilities> cellVertexMobilities(
         cacheMobility && vertexMasetti ? mesh_.numCells() : 0);
-    struct CellGradientBasis {
-        std::array<Point2, 3> vectors{};
-        Real area = 0.0;
-    };
-    std::vector<CellGradientBasis> cellGradientBases(
-        vectorQfMobilityEnabled_ ? mesh_.numCells() : 0);
-    for (Index cellId = 0; cellId < cellGradientBases.size(); ++cellId) {
-        if (!detail::isTransportMaterial(cellMaterials_[cellId]))
-            continue;
-        const Cell& cell = mesh_.getCell(cellId);
-        auto& gradient = cellGradientBases[cellId];
-        bool valid = false;
-        detail::cellScalarGradient(mesh_, cell, [](Index) { return 0.0; }, valid, gradient.area);
-        if (!valid || gradient.area <= 0.0)
-            continue;
-        for (std::size_t k = 0; k < gradient.vectors.size(); ++k) {
-            const Index column = cell.node_ids[k];
-            Real area = 0.0;
-            gradient.vectors[k] = detail::cellScalarGradient(mesh_, cell,
-                [&](Index node) { return node == column ? 1.0 : 0.0; }, valid, area);
-        }
-    }
     for (Index edgeId = 0; edgeId < mesh_.numEdges(); ++edgeId) {
         EdgeAssemblyKernel& kernel = edgeAssemblyKernels_[edgeId];
-        for (auto& sensitivity : kernel.vectorGradientSensitivities)
-            sensitivity.setZero();
         const Edge& edge = mesh_.getEdge(edgeId);
         kernel.n0 = edge.n0;
         kernel.n1 = edge.n1;
@@ -891,22 +855,6 @@ void CoupledDDAssembler::buildEdgeAssemblyKernels()
                     mesh_, doping_, edge, cellId, &mobilityConfig_)));
             }
         }
-        if (vectorQfMobilityEnabled_) {
-            for (Index cellId : edgeCells_[edgeId]) {
-                const auto& gradient = cellGradientBases[cellId];
-                if (gradient.area <= 0.0)
-                    continue;
-                const Cell& cell = mesh_.getCell(cellId);
-                kernel.vectorGradientArea += gradient.area;
-                const auto begin = kernel.avalancheStencilNodes.begin();
-                const auto end = begin + kernel.avalancheStencilNodeCount;
-                for (std::size_t k = 0; k < gradient.vectors.size(); ++k) {
-                    // The stencil already contains the vertices of every adjacent cell.
-                    const auto column = std::find(begin, end, cell.node_ids[k]);
-                    kernel.vectorGradientSensitivities[column - begin] += gradient.area * gradient.vectors[k];
-                }
-            }
-        }
     }
 }
 
@@ -974,7 +922,8 @@ void CoupledDDAssembler::refreshIalMobility(const VectorXd& x) const
 }
 
 Real CoupledDDAssembler::preparedBoxMasettiMobility(
-    Index edgeId, CarrierType carrier, Real drivingField, const VectorXd* psi) const
+    Index edgeId, CarrierType carrier, Real drivingField, const VectorXd* psi,
+    const detail::EdgeMobilityCarrierState& state) const
 {
     const auto& model = static_cast<const DopingDependentMobility&>(*mobility_);
     const auto& surface = mobilityConfig_.surface;
@@ -996,9 +945,11 @@ Real CoupledDDAssembler::preparedBoxMasettiMobility(
         const Real distance = !prepared.surfaceApplies ? unavailable :
             cellId < surface.cellDistances.size() ? surface.cellDistances[cellId] :
             detail::estimateSurfaceDistance(mesh_, edgeId, cellId);
+        const Real cellDrive = detail::cellHighFieldDrive(
+            mobilityConfig_, mesh_, mesh_.getCell(cellId), carrier, drivingField, &state, psi);
         sum += weight * detail::tri3VertexAverage<Real>(prepared.measures, [&](std::size_t vertex) {
             return model.evaluatePreparedMasettiLombardi(prepared.samples[carrierIndex][vertex],
-                carrier, drivingField, normalField, distance);
+                carrier, cellDrive, normalField, distance);
         });
         weightSum += weight;
     }
@@ -1015,22 +966,22 @@ Real CoupledDDAssembler::cachedEdgeMobility(
     Real hole0,
     Real hole1,
     const VectorXd* electrons,
-    const VectorXd* holes,const VectorXd* phin,const VectorXd* phip) const
+    const VectorXd* holes, const VectorXd* phin, const VectorXd* phip,
+    const std::function<Real(Index)>* cellHighField) const
 {
+    const detail::EdgeMobilityCarrierState state{
+        electron0, electron1, hole0, hole1, electrons, holes, phin, phip, cellHighField};
     if (!boxMasettiCells_.empty())
-        return preparedBoxMasettiMobility(edgeId, carrier, drivingField, psi);
+        return preparedBoxMasettiMobility(edgeId, carrier, drivingField, psi, state);
     if (mobilityConfig_.model == "ialmob")
         return ialEdgeMobility(mobilityConfig_,edgeId,carrier);
     if (mobilityConfig_.edgeAveraging=="element_box" || mobilityConfig_.edgeAveraging=="element_box_phumob") {
-        const detail::EdgeMobilityCarrierState state{electron0,electron1,hole0,hole1,electrons,holes,phin,phip};
         return detail::elementBoxEdgeMobility(edgeCells_,mesh_,doping_,*mobility_,cellMaterials_,edgeId,carrier,mobilityConfig_,&state,psi);
     }
-    if (surfaceMobilityEnabled_ || isPhuMobModel(mobilityConfig_)) {
-        const detail::EdgeMobilityCarrierState mobilityState{
-            electron0, electron1, hole0, hole1};
+    if (surfaceMobilityEnabled_ || isPhuMobModel(mobilityConfig_) || vectorQfMobilityEnabled_) {
         return detail::edgeMobility(
             edgeCells_, mesh_, doping_, *mobility_, cellMaterials_, edgeId,
-            carrier, drivingField, &mobilityConfig_, psi, &mobilityState);
+            carrier, drivingField, &mobilityConfig_, psi, &state);
     }
 
     const EdgeAssemblyKernel& kernel = edgeAssemblyKernels_[edgeId];
@@ -2249,8 +2200,7 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
             },valid,gradients.areas[id]);
             gradients.valid[id] = valid;
         }
-        return detail::transportCellVectorEdgeGradientMagnitudesFromCache(
-            mesh_,edgeCells_,cellMaterials_,gradients,fieldFactor);
+        return detail::cellHighFieldMagnitudes(gradients,fieldFactor);
     };
     const auto enFields = vectorQfMobilityEnabled_ ? vectorFields(true, electronCellDrops) : std::vector<Real>{};
     const auto hpFields = vectorQfMobilityEnabled_ ? vectorFields(false, holeCellDrops) : std::vector<Real>{};
@@ -2310,13 +2260,16 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
         const auto sg = [&](CarrierType carrier, const VectorXd& density,
                             const VectorXd& correction, const std::vector<Real>& fields) {
             const bool electron = carrier == CarrierType::Electron;
-            const Real field = vectorQfMobilityEnabled_ ? fields[id] :
-                static_cast<Real>(std::abs(qfMobilityEnabled_ ? qfDrop(electron,i,j) : dpsi)) * factor;
+            const Real field = static_cast<Real>(std::abs(qfMobilityEnabled_ ? qfDrop(electron,i,j) : dpsi)) * factor;
+            const std::function<Real(Index)> cellDrive = [&](Index cell) { return fields[cell]; };
+            const auto* fieldSource = vectorQfMobilityEnabled_ ? &cellDrive : nullptr;
+            const detail::EdgeMobilityCarrierState mobilityState{
+                n(i), n(j), p(i), p(j), &n, &p, nullptr, nullptr, fieldSource};
             const Real mu = compensatedSurfaceMobility
                 ? detail::edgeMobility(edgeCells_, mesh_, doping_, *mobility_, cellMaterials_,
-                    id, carrier, field, &mobilityConfig_, &psi, nullptr, &low)
+                    id, carrier, field, &mobilityConfig_, &psi, &mobilityState, &low)
                 : cachedEdgeMobility(id, carrier, field, &psi,
-                    n(i), n(j), p(i), p(j), &n, &p);
+                    n(i), n(j), p(i), p(j), &n, &p, nullptr, nullptr, fieldSource);
             const Real sign = electron ? 1. : -1.;
             const Real coef = mu * Vt_ * factor * edge.coupling / continuityScale;
             if (integralFermi) {
@@ -3030,24 +2983,28 @@ VectorXd CoupledDDAssembler::residualImpl(
             "element_qf_gradient";
     const std::vector<Real> electronVectorMobilityFields = vectorQfMobility
         ? (substitution != nullptr && substitution->replaceElectronQuasiFermi
-           ? detail::transportCellVectorEdgeGradientMagnitudes(
-                 mesh_, edgeCells_, cellMaterials_, phinPhysical, fieldFactor)
-           : detail::transportCellVectorReferencedGradientMagnitudes(
-              mesh_, edgeCells_, cellMaterials_,
+           ? detail::cellHighFieldMagnitudes(detail::computeCellScalarGradientCache(
+                 mesh_, [&](Index node) { return phinPhysical(node); }), fieldFactor)
+           : detail::cellReferencedHighFieldMagnitudes(
+              mesh_,
               [&](Index node) { return electronQuasiFermiReferenceAt(node); },
               [&](Index node) { return static_cast<vela::ArithmeticReal>(x(phinOffset() + node)) * potentialScale; },
               fieldFactor))
         : std::vector<Real>{};
     const std::vector<Real> holeVectorMobilityFields = vectorQfMobility
         ? (substitution != nullptr && substitution->replaceHoleQuasiFermi
-           ? detail::transportCellVectorEdgeGradientMagnitudes(
-                 mesh_, edgeCells_, cellMaterials_, phipPhysical, fieldFactor)
-           : detail::transportCellVectorReferencedGradientMagnitudes(
-              mesh_, edgeCells_, cellMaterials_,
+           ? detail::cellHighFieldMagnitudes(detail::computeCellScalarGradientCache(
+                 mesh_, [&](Index node) { return phipPhysical(node); }), fieldFactor)
+           : detail::cellReferencedHighFieldMagnitudes(
+              mesh_,
               [&](Index node) { return holeQuasiFermiReferenceAt(node); },
               [&](Index node) { return static_cast<vela::ArithmeticReal>(x(phipOffset() + node)) * potentialScale; },
               fieldFactor))
         : std::vector<Real>{};
+    const std::function<Real(Index)> electronCellDrive =
+        [&](Index cell) { return electronVectorMobilityFields[cell]; };
+    const std::function<Real(Index)> holeCellDrive =
+        [&](Index cell) { return holeVectorMobilityFields[cell]; };
     const std::vector<Real> contactElectricMobilityFields =
         mobilityConfig_.useElectricFieldAtGradQfContacts()
         ? detail::contactCellElectricFieldEdgeMagnitudesForMobility(
@@ -3190,13 +3147,11 @@ VectorXd CoupledDDAssembler::residualImpl(
         const Real electricField = std::abs(dpsi / h) * fieldFactor;
         const Real electronMobilityField = detail::mobilityHighFieldDrivingField(
             mobilityConfig_, e,
-            vectorQfMobility ? electronVectorMobilityFields[e]
-                             : std::abs((phin_j - phin_i) / h) * fieldFactor,
+            std::abs((phin_j - phin_i) / h) * fieldFactor,
             electricField, contactElectricMobilityFields);
         const Real holeMobilityField = detail::mobilityHighFieldDrivingField(
             mobilityConfig_, e,
-            vectorQfMobility ? holeVectorMobilityFields[e]
-                             : std::abs((phip_j - phip_i) / h) * fieldFactor,
+            std::abs((phip_j - phip_i) / h) * fieldFactor,
             electricField, contactElectricMobilityFields);
 
         // The existing kernel uses a strict length guard. Preserve the generic
@@ -3213,7 +3168,8 @@ VectorXd CoupledDDAssembler::residualImpl(
         const Real mun = frozenTransportMobility
             ? substitution->electronEdgeMobility(static_cast<int>(e))
             : cachedEdgeMobility(e, CarrierType::Electron, electronMobilityField,
-                                 &psi, n(i), n(j), p(i), p(j), &n, &p, &phinPhysical, &phipPhysical);
+                                 &psi, n(i), n(j), p(i), p(j), &n, &p, &phinPhysical, &phipPhysical,
+                vectorQfMobility ? &electronCellDrive : nullptr);
         if (mun > 0.0) {
             hasElectronContribution[static_cast<std::size_t>(i)] = true;
             hasElectronContribution[static_cast<std::size_t>(j)] = true;
@@ -3265,7 +3221,8 @@ VectorXd CoupledDDAssembler::residualImpl(
         const Real mup = frozenTransportMobility
             ? substitution->holeEdgeMobility(static_cast<int>(e))
             : cachedEdgeMobility(e, CarrierType::Hole, holeMobilityField,
-                                 &psi, n(i), n(j), p(i), p(j), &n, &p, &phinPhysical, &phipPhysical);
+                                 &psi, n(i), n(j), p(i), p(j), &n, &p, &phinPhysical, &phipPhysical,
+                vectorQfMobility ? &holeCellDrive : nullptr);
         if (mup > 0.0) {
             hasHoleContribution[static_cast<std::size_t>(i)] = true;
             hasHoleContribution[static_cast<std::size_t>(j)] = true;
@@ -3802,24 +3759,28 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
     const bool vectorQfMobility = vectorQfMobilityEnabled_;
     const std::vector<Real> electronVectorMobilityFields = vectorQfMobility
         ? (substitution != nullptr && substitution->replaceElectronQuasiFermi
-           ? detail::transportCellVectorEdgeGradientMagnitudes(
-                 mesh_, edgeCells_, cellMaterials_, phinPhysical, fieldFactor)
-           : detail::transportCellVectorReferencedGradientMagnitudes(
-              mesh_, edgeCells_, cellMaterials_,
+           ? detail::cellHighFieldMagnitudes(detail::computeCellScalarGradientCache(
+                 mesh_, [&](Index node) { return phinPhysical(node); }), fieldFactor)
+           : detail::cellReferencedHighFieldMagnitudes(
+              mesh_,
               [&](Index node) { return electronQuasiFermiReferenceAt(node); },
               [&](Index node) { return static_cast<vela::ArithmeticReal>(x(phinOffset() + node)) * potentialScale; },
               fieldFactor))
         : std::vector<Real>{};
     const std::vector<Real> holeVectorMobilityFields = vectorQfMobility
         ? (substitution != nullptr && substitution->replaceHoleQuasiFermi
-           ? detail::transportCellVectorEdgeGradientMagnitudes(
-                 mesh_, edgeCells_, cellMaterials_, phipPhysical, fieldFactor)
-           : detail::transportCellVectorReferencedGradientMagnitudes(
-              mesh_, edgeCells_, cellMaterials_,
+           ? detail::cellHighFieldMagnitudes(detail::computeCellScalarGradientCache(
+                 mesh_, [&](Index node) { return phipPhysical(node); }), fieldFactor)
+           : detail::cellReferencedHighFieldMagnitudes(
+              mesh_,
               [&](Index node) { return holeQuasiFermiReferenceAt(node); },
               [&](Index node) { return static_cast<vela::ArithmeticReal>(x(phipOffset() + node)) * potentialScale; },
               fieldFactor))
         : std::vector<Real>{};
+    const std::function<Real(Index)> electronCellDrive =
+        [&](Index cell) { return electronVectorMobilityFields[cell]; };
+    const std::function<Real(Index)> holeCellDrive =
+        [&](Index cell) { return holeVectorMobilityFields[cell]; };
     const std::vector<Real> contactElectricMobilityFields =
         mobilityConfig_.useElectricFieldAtGradQfContacts()
         ? detail::contactCellElectricFieldEdgeMagnitudesForMobility(
@@ -3901,17 +3862,16 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
         const Real electricField = std::abs(dpsi / h) * fieldFactor;
         const Real electronMobilityField = detail::mobilityHighFieldDrivingField(
             mobilityConfig_, e,
-            vectorQfMobility ? electronVectorMobilityFields[e]
-                             : std::abs((phin_j - phin_i) / h) * fieldFactor,
+            std::abs((phin_j - phin_i) / h) * fieldFactor,
             electricField, contactElectricMobilityFields);
         const Real holeMobilityField = detail::mobilityHighFieldDrivingField(
             mobilityConfig_, e,
-            vectorQfMobility ? holeVectorMobilityFields[e]
-                             : std::abs((phip_j - phip_i) / h) * fieldFactor,
+            std::abs((phip_j - phip_i) / h) * fieldFactor,
             electricField, contactElectricMobilityFields);
 
         const Real mun = cachedEdgeMobility(e, CarrierType::Electron,
-            electronMobilityField, &psi, n(i), n(j), p(i), p(j), &n, &p, &phinPhysical, &phipPhysical);
+            electronMobilityField, &psi, n(i), n(j), p(i), p(j), &n, &p, &phinPhysical, &phipPhysical,
+                vectorQfMobility ? &electronCellDrive : nullptr);
         if (mun > 0.0) {
             hasElectronContribution[static_cast<std::size_t>(i)] = true;
             hasElectronContribution[static_cast<std::size_t>(j)] = true;
@@ -3955,7 +3915,8 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
         }
 
         const Real mup = cachedEdgeMobility(e, CarrierType::Hole,
-            holeMobilityField, &psi, n(i), n(j), p(i), p(j), &n, &p, &phinPhysical, &phipPhysical);
+            holeMobilityField, &psi, n(i), n(j), p(i), p(j), &n, &p, &phinPhysical, &phipPhysical,
+                vectorQfMobility ? &holeCellDrive : nullptr);
         if (mup > 0.0) {
             hasHoleContribution[static_cast<std::size_t>(i)] = true;
             hasHoleContribution[static_cast<std::size_t>(j)] = true;
@@ -4244,19 +4205,23 @@ CoupledDDAssembler::sgEdgeFluxDiagnostics(
             phipField(i), 0.0);
     }
     const std::vector<Real> electronVectorMobilityFields = vectorQfMobility
-        ? detail::transportCellVectorReferencedGradientMagnitudes(
-              mesh_, edgeCells_, cellMaterials_,
+        ? detail::cellReferencedHighFieldMagnitudes(
+              mesh_,
               [&](Index node) { return electronQuasiFermiReferenceAt(node); },
               [&](Index node) { return static_cast<vela::ArithmeticReal>(x(phinOffset() + node)) * potentialScale; },
               fieldFactor)
         : std::vector<Real>{};
     const std::vector<Real> holeVectorMobilityFields = vectorQfMobility
-        ? detail::transportCellVectorReferencedGradientMagnitudes(
-              mesh_, edgeCells_, cellMaterials_,
+        ? detail::cellReferencedHighFieldMagnitudes(
+              mesh_,
               [&](Index node) { return holeQuasiFermiReferenceAt(node); },
               [&](Index node) { return static_cast<vela::ArithmeticReal>(x(phipOffset() + node)) * potentialScale; },
               fieldFactor)
         : std::vector<Real>{};
+    const std::function<Real(Index)> electronCellDrive =
+        [&](Index cell) { return electronVectorMobilityFields[cell]; };
+    const std::function<Real(Index)> holeCellDrive =
+        [&](Index cell) { return holeVectorMobilityFields[cell]; };
     const std::vector<Real> contactElectricMobilityFields =
         mobilityConfig_.useElectricFieldAtGradQfContacts()
         ? detail::contactCellElectricFieldEdgeMagnitudesForMobility(
@@ -4308,17 +4273,18 @@ CoupledDDAssembler::sgEdgeFluxDiagnostics(
         const Real electricField = std::abs(dpsi / h) * fieldFactor;
         const Real electronMobilityField = detail::mobilityHighFieldDrivingField(
             mobilityConfig_, e,
-            vectorQfMobility ? electronVectorMobilityFields[e]
-                             : std::abs((phin_j - phin_i) / h) * fieldFactor,
+            std::abs((phin_j - phin_i) / h) * fieldFactor,
             electricField, contactElectricMobilityFields);
         const Real holeMobilityField = detail::mobilityHighFieldDrivingField(
             mobilityConfig_, e,
-            vectorQfMobility ? holeVectorMobilityFields[e]
-                             : std::abs((phip_j - phip_i) / h) * fieldFactor,
+            std::abs((phip_j - phip_i) / h) * fieldFactor,
             electricField, contactElectricMobilityFields);
 
         const detail::EdgeMobilityCarrierState mobilityState{
-            n(i), n(j), p(i), p(j), &n, &p, &phinField, &phipField};
+            n(i), n(j), p(i), p(j), &n, &p, &phinField, &phipField,
+            vectorQfMobility ? &electronCellDrive : nullptr};
+        auto holeMobilityState = mobilityState;
+        holeMobilityState.cellHighField = vectorQfMobility ? &holeCellDrive : nullptr;
         const Real mun = detail::edgeMobility(
             edgeCells_, mesh_, doping_, *mobility_, cellMaterials_, e,
             CarrierType::Electron, electronMobilityField, &mobilityConfig_, &psi,
@@ -4326,7 +4292,7 @@ CoupledDDAssembler::sgEdgeFluxDiagnostics(
         const Real mup = detail::edgeMobility(
             edgeCells_, mesh_, doping_, *mobility_, cellMaterials_, e,
             CarrierType::Hole, holeMobilityField, &mobilityConfig_, &psi,
-            &mobilityState);
+            &holeMobilityState);
 
         Real electronEtaI = 0.0;
         Real electronEtaJ = 0.0;
@@ -4644,14 +4610,6 @@ CoupledDDAssembler::electronTransportFactorDiagnostics(
     };
     const VectorXd baselinePhin = physicalElectronQuasiFermi(baseline);
     const VectorXd replacementPhin = physicalElectronQuasiFermi(replacement);
-    const std::vector<Real> baselineVectorDrive = vectorQfMobilityEnabled_
-        ? detail::transportCellVectorEdgeGradientMagnitudes(
-              mesh_, edgeCells_, cellMaterials_, baselinePhin, fieldFactor)
-        : std::vector<Real>{};
-    const std::vector<Real> replacementVectorDrive = vectorQfMobilityEnabled_
-        ? detail::transportCellVectorEdgeGradientMagnitudes(
-              mesh_, edgeCells_, cellMaterials_, replacementPhin, fieldFactor)
-        : std::vector<Real>{};
 
     const auto baselineTerms =
         carrierContinuityEquationTermDiagnostics(baseline, bcs);
@@ -4683,8 +4641,6 @@ CoupledDDAssembler::electronTransportFactorDiagnostics(
             ? replacementN : baselineN;
         const VectorXd& mobilityPhin = mobilityDriveReplacement
             ? replacementPhin : baselinePhin;
-        const std::vector<Real>& vectorDrive = mobilityDriveReplacement
-            ? replacementVectorDrive : baselineVectorDrive;
         VectorXd nodeFlux = VectorXd::Zero(N);
         for (Index edgeId = 0; edgeId < mesh_.numEdges(); ++edgeId) {
             const Edge& edge = mesh_.getEdge(edgeId);
@@ -4695,9 +4651,7 @@ CoupledDDAssembler::electronTransportFactorDiagnostics(
             const int j = static_cast<int>(edge.n1);
             const Real electricField =
                 std::abs((mobilityPsi(j) - mobilityPsi(i)) / length) * fieldFactor;
-            const Real mobilityField = vectorQfMobilityEnabled_
-                ? vectorDrive[edgeId]
-                : qfMobilityEnabled_
+            const Real mobilityField = qfMobilityEnabled_
                   ? std::abs((mobilityPhin(j) - mobilityPhin(i)) / length)
                         * fieldFactor
                   : electricField;
@@ -4784,14 +4738,6 @@ CoupledDDAssembler::electronTransportSecantFactorDiagnostics(
         replacement.segment(phinOffset(), N) * potentialScale;
     const VectorXd baselinePhin = physicalElectronQuasiFermi(baseline);
     const VectorXd replacementPhin = physicalElectronQuasiFermi(replacement);
-    const std::vector<Real> baselineVectorDrive = vectorQfMobilityEnabled_
-        ? detail::transportCellVectorEdgeGradientMagnitudes(
-              mesh_, edgeCells_, cellMaterials_, baselinePhin, fieldFactor)
-        : std::vector<Real>{};
-    const std::vector<Real> replacementVectorDrive = vectorQfMobilityEnabled_
-        ? detail::transportCellVectorEdgeGradientMagnitudes(
-              mesh_, edgeCells_, cellMaterials_, replacementPhin, fieldFactor)
-        : std::vector<Real>{};
 
     struct EdgeFactors {
         Real mobility = 0.0;
@@ -4803,8 +4749,7 @@ CoupledDDAssembler::electronTransportSecantFactorDiagnostics(
                                 const VectorXd& psi,
                                 const VectorXd& phinIncrement,
                                 const VectorXd& n,
-                                const VectorXd& p,
-                                const std::vector<Real>& vectorDrive) {
+                                const VectorXd& p) {
         const Edge& edge = mesh_.getEdge(edgeId);
         if (!(edge.length > 1.0e-30))
             return EdgeFactors{};
@@ -4819,9 +4764,7 @@ CoupledDDAssembler::electronTransportSecantFactorDiagnostics(
             electronQuasiFermiReferenceAt(edge.n1);
         const Real phin1 = referencedValueRelativeTo(
             electronReference1, phinIncrement(j), electronReference0);
-        const Real mobilityField = vectorQfMobilityEnabled_
-            ? vectorDrive[edgeId]
-            : qfMobilityEnabled_
+        const Real mobilityField = qfMobilityEnabled_
               ? std::abs((phin1 - phin0) / edge.length) * fieldFactor
               : electricField;
         VectorXd physicalPhin=phinIncrement;for(int k=0;k<N;++k)physicalPhin(k)+=electronQuasiFermiReferenceAt(k);
@@ -4850,12 +4793,10 @@ CoupledDDAssembler::electronTransportSecantFactorDiagnostics(
     std::vector<EdgeFactors> replacementEdges(mesh_.numEdges());
     for (Index edge = 0; edge < mesh_.numEdges(); ++edge) {
         baselineEdges[edge] = buildEdgeFactors(
-            edge, baselinePsi, baselinePhinIncrement, baselineN, baselineP,
-            baselineVectorDrive);
+            edge, baselinePsi, baselinePhinIncrement, baselineN, baselineP);
         replacementEdges[edge] = buildEdgeFactors(
             edge, replacementPsi, replacementPhinIncrement,
-            replacementN, replacementP,
-            replacementVectorDrive);
+            replacementN, replacementP);
     }
     // Endpoint edge fluxes come from the production SG diagnostic itself.
     // Reusing that path preserves its local quasi-Fermi reference arithmetic
@@ -4989,12 +4930,6 @@ CoupledDDAssembler::transportEdgeJacobianDiagnostics(
                 qfpReference);
             const Real qfpField = std::abs((qfp1 - qfp0) / h) * fieldFactor;
             const Real drive = qfMobility ? qfpField : electricField;
-            const Real mobility = detail::edgeMobilityFromCarrierFields(
-                edgeCells_, mesh_, doping_, *mobility_, cellMaterials_, edgeId,
-                carrier, drive, &mobilityConfig_, &psi, &n, &p);
-            if (mobility <= 0.0)
-                continue;
-
             auto mobilityAt = [&](Real endpoint0, Real endpoint1) {
                 const Real localQfpField =
                     std::abs((endpoint1 - endpoint0) / h) * fieldFactor;
@@ -5012,10 +4947,30 @@ CoupledDDAssembler::transportEdgeJacobianDiagnostics(
                                 psi(node), qfp, Vt_, carrierStatisticsModel_);
                     }
                 }
-                return detail::edgeMobilityFromCarrierFields(
+                const std::function<Real(Index)> cellDrive = [&](Index cellId) {
+                    return detail::localHighFieldMagnitude(mesh_, mesh_.getCell(cellId),
+                        [&](Index node) {
+                            if (node == edge.n0)
+                                return endpoint0;
+                            if (node == edge.n1)
+                                return endpoint1;
+                            const Real reference = electron
+                                ? electronQuasiFermiReferenceAt(node)
+                                : holeQuasiFermiReferenceAt(node);
+                            return referencedValueRelativeTo(reference,
+                                x(qfpOffset + node) * potentialScale, qfpReference);
+                        }, fieldFactor);
+                };
+                const detail::EdgeMobilityCarrierState populations{
+                    localN(i), localN(j), localP(i), localP(j),
+                    &localN, &localP, nullptr, nullptr, &cellDrive};
+                return detail::edgeMobility(
                     edgeCells_, mesh_, doping_, *mobility_, cellMaterials_, edgeId,
-                    carrier, localDrive, &mobilityConfig_, &psi, &localN, &localP);
+                    carrier, localDrive, &mobilityConfig_, &psi, &populations);
             };
+            const Real mobility = mobilityAt(qfp0, qfp1);
+            if (mobility <= 0.0)
+                continue;
             auto fluxAt = [&](Real endpoint0, Real endpoint1, Real localMobility) {
                 const Real coef =
                     localMobility * Vt_ * fieldFactor * couple_[edgeId] / h;
@@ -5937,13 +5892,15 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
     const auto electronCellGradients = qfCellGradients(true);
     const auto holeCellGradients = qfCellGradients(false);
     const std::vector<Real> electronVectorMobilityFields = vectorQfMobility
-        ? detail::transportCellVectorEdgeGradientMagnitudesFromCache(
-              mesh_, edgeCells_, cellMaterials_, electronCellGradients, fieldFactor)
+        ? detail::cellHighFieldMagnitudes(electronCellGradients, fieldFactor)
         : std::vector<Real>{};
     const std::vector<Real> holeVectorMobilityFields = vectorQfMobility
-        ? detail::transportCellVectorEdgeGradientMagnitudesFromCache(
-              mesh_, edgeCells_, cellMaterials_, holeCellGradients, fieldFactor)
+        ? detail::cellHighFieldMagnitudes(holeCellGradients, fieldFactor)
         : std::vector<Real>{};
+    const std::function<Real(Index)> electronCellDrive =
+        [&](Index cell) { return electronVectorMobilityFields[cell]; };
+    const std::function<Real(Index)> holeCellDrive =
+        [&](Index cell) { return holeVectorMobilityFields[cell]; };
     const std::vector<Real> contactElectricMobilityFields =
         mobilityConfig_.useElectricFieldAtGradQfContacts()
         ? detail::contactCellElectricFieldEdgeMagnitudesForMobility(
@@ -5967,6 +5924,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
     const auto& nodeEdges = *nodeEdgesPtr;
     const bool transportMobilityDerivative =
         transportMobilityDerivativeEnabled_;
+    const bool cellContactMobility = vectorQfMobilityEnabled_ &&
+        mobilityConfig_.useElectricFieldAtGradQfContacts();
     const bool elementBoxPhuMob = mobilityConfig_.edgeAveraging == "element_box_phumob";
     const bool stablePhuMobDerivative = (mobilityConfig_.model == "phumob" || usesElementDistanceLombardi(mobilityConfig_)) &&
         (mobilityConfig_.edgeAveraging == "legacy" || mobilityConfig_.edgeAveraging == "auto" || elementBoxPhuMob) && !usesFermiDirac_;
@@ -6274,29 +6233,6 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 kernel.avalancheStencilNodeCount;
     };
 
-    const auto transportVectorMobilityField =
-        [&](Index edgeId, auto&& valueAt) {
-        Point2 weightedGradient = Point2::Zero();
-        Real totalArea = 0.0;
-        for (Index cellId : edgeCells_[edgeId]) {
-            if (cellId >= cellMaterials_.size() ||
-                !detail::isTransportMaterial(cellMaterials_[cellId])) {
-                continue;
-            }
-            bool valid = false;
-            Real area = 0.0;
-            const Point2 gradient = detail::cellScalarGradient(
-                mesh_, mesh_.getCell(cellId), valueAt, valid, area);
-            if (!valid || area <= 0.0)
-                continue;
-            weightedGradient += area * gradient;
-            totalArea += area;
-        }
-        return totalArea > 0.0
-            ? (weightedGradient / totalArea).norm() * fieldFactor
-            : 0.0;
-    };
-
     const bool densityMobility = mobilityDependsOnCarrierDensity(mobilityConfig_);
     const auto evaluateElectronAvalancheFlux =
         [&](Index edgeId, auto&& psiAt, auto&& phinAt,
@@ -6322,17 +6258,17 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             psiB, phinB, nB, ni_[b]);
         const Real electricField =
             std::abs((psiB - psiA) / edge.length) * fieldFactor;
-        const Real mobilityField = vectorQfMobility
-            ? (useBaseVectorMobilityField
-                ? electronVectorMobilityFields[edgeId]
-                : transportVectorMobilityField(edgeId, phinAt))
-            : (qfMobility
-                ? std::abs((qfB - qfA) / edge.length) * fieldFactor
-                : electricField);
+        const Real mobilityField = qfMobility
+            ? std::abs((qfB - qfA) / edge.length) * fieldFactor : electricField;
+        const std::function<Real(Index)> cellDrive = [&](Index id) {
+            return useBaseVectorMobilityField ? electronVectorMobilityFields[id] :
+                detail::localHighFieldMagnitude(mesh_, mesh_.getCell(id), phinAt, fieldFactor);
+        };
         const Real mobility = cachedEdgeMobility(
             edgeId, CarrierType::Electron, mobilityField, psiForMobility,
             nA, nB, (*pForMobility)(a), (*pForMobility)(b),
-            nForMobility, pForMobility);
+            nForMobility, pForMobility, &phinState, &phipState,
+            vectorQfMobility ? &cellDrive : nullptr);
         if (mobility <= 0.0)
             return 0.0;
         const Real coefficient =
@@ -6378,17 +6314,17 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             psiB, phipB, pB, ni_[b]);
         const Real electricField =
             std::abs((psiB - psiA) / edge.length) * fieldFactor;
-        const Real mobilityField = vectorQfMobility
-            ? (useBaseVectorMobilityField
-                ? holeVectorMobilityFields[edgeId]
-                : transportVectorMobilityField(edgeId, phipAt))
-            : (qfMobility
-                ? std::abs((qfB - qfA) / edge.length) * fieldFactor
-                : electricField);
+        const Real mobilityField = qfMobility
+            ? std::abs((qfB - qfA) / edge.length) * fieldFactor : electricField;
+        const std::function<Real(Index)> cellDrive = [&](Index id) {
+            return useBaseVectorMobilityField ? holeVectorMobilityFields[id] :
+                detail::localHighFieldMagnitude(mesh_, mesh_.getCell(id), phipAt, fieldFactor);
+        };
         const Real mobility = cachedEdgeMobility(
             edgeId, CarrierType::Hole, mobilityField, psiForMobility,
             (*nForMobility)(a), (*nForMobility)(b), pA, pB,
-            nForMobility, pForMobility);
+            nForMobility, pForMobility, &phinState, &phipState,
+            vectorQfMobility ? &cellDrive : nullptr);
         if (mobility <= 0.0)
             return 0.0;
         const Real coefficient =
@@ -6585,16 +6521,18 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             vectorQfMobility &&
             perturbation.holeQfNode < mesh_.numNodes() &&
             edgeStencilContainsNode(e, perturbation.holeQfNode);
-        const Real electronQfMobilityField = vectorQfMobility
-            ? (electronVectorMobilityFieldAffected
-                ? transportVectorMobilityField(e, phinAt)
-                : electronVectorMobilityFields[e])
-            : electronQfField;
-        const Real holeQfMobilityField = vectorQfMobility
-            ? (holeVectorMobilityFieldAffected
-                ? transportVectorMobilityField(e, phipAt)
-                : holeVectorMobilityFields[e])
-            : holeQfField;
+        const Real electronQfMobilityField = electronQfField;
+        const std::function<Real(Index)> trialElectronCellDrive = [&](Index id) {
+            return electronVectorMobilityFieldAffected
+                ? detail::localHighFieldMagnitude(mesh_, mesh_.getCell(id), phinAt, fieldFactor)
+                : electronVectorMobilityFields[id];
+        };
+        const Real holeQfMobilityField = holeQfField;
+        const std::function<Real(Index)> trialHoleCellDrive = [&](Index id) {
+            return holeVectorMobilityFieldAffected
+                ? detail::localHighFieldMagnitude(mesh_, mesh_.getCell(id), phipAt, fieldFactor)
+                : holeVectorMobilityFields[id];
+        };
         const Real electronMobilityField = evaluateElectronCarrier
             ? detail::contactCellElectricFieldMagnitudeForMobility(
                 mobilityConfig_, mesh_, edgeCells_, cellMaterials_, e,
@@ -6618,14 +6556,14 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         const Real signedElectricField01 = -(psi_j - psi_i) / h * fieldFactor;
         const Real edgeArea = edgeAssemblyKernels_[e].avalancheSourceArea;
 
-        VectorXd perturbedSurfacePsi;
+        VectorXd perturbedMobilityPsi;
         const VectorXd* psiForAvalancheMobility = &psi;
-        if (surfaceMobilityEnabled_ &&
+        if ((surfaceMobilityEnabled_ || cellContactMobility) &&
             perturbation.psiNode < mesh_.numNodes()) {
-            perturbedSurfacePsi = psi;
-            perturbedSurfacePsi(static_cast<int>(perturbation.psiNode)) =
+            perturbedMobilityPsi = psi;
+            perturbedMobilityPsi(static_cast<int>(perturbation.psiNode)) =
                 psiAt(perturbation.psiNode);
-            psiForAvalancheMobility = &perturbedSurfacePsi;
+            psiForAvalancheMobility = &perturbedMobilityPsi;
         }
         VectorXd perturbedN, perturbedP;
         const VectorXd* nForAvalancheMobility = &n;
@@ -6658,6 +6596,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 return true;
             if (perturbation.psiNode < mesh_.numNodes() &&
                 (surfaceMobilityEnabled_ ||
+                 (cellContactMobility && edgeAssemblyKernels_[queryEdge].touchesTransportContact &&
+                  edgeStencilContainsNode(queryEdge, perturbation.psiNode)) ||
                  edgeHasEndpoint(queryEdge, perturbation.psiNode))) {
                 return true;
             }
@@ -6674,6 +6614,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 return true;
             if (perturbation.psiNode < mesh_.numNodes() &&
                 (surfaceMobilityEnabled_ ||
+                 (cellContactMobility && edgeAssemblyKernels_[queryEdge].touchesTransportContact &&
+                  edgeStencilContainsNode(queryEdge, perturbation.psiNode)) ||
                  edgeHasEndpoint(queryEdge, perturbation.psiNode))) {
                 return true;
             }
@@ -6907,11 +6849,13 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         const Real mun = evaluateElectronCarrier ? cachedEdgeMobility(
             e, CarrierType::Electron, electronMobilityField,
             psiForAvalancheMobility, n_i, n_j, p_i, p_j,
-            nForAvalancheMobility, pForAvalancheMobility) : 0.0;
+            nForAvalancheMobility, pForAvalancheMobility, &phinState, &phipState,
+            vectorQfMobility ? &trialElectronCellDrive : nullptr) : 0.0;
         const Real mup = evaluateHoleCarrier ? cachedEdgeMobility(
             e, CarrierType::Hole, holeMobilityField,
             psiForAvalancheMobility, n_i, n_j, p_i, p_j,
-            nForAvalancheMobility, pForAvalancheMobility) : 0.0;
+            nForAvalancheMobility, pForAvalancheMobility, &phinState, &phipState,
+            vectorQfMobility ? &trialHoleCellDrive : nullptr) : 0.0;
         const bool evaluateDirectElectronFlux =
             mun > 0.0 && directEdgeFluxRequired;
         const bool evaluateDirectHoleFlux =
@@ -7099,22 +7043,23 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         return value;
     };
 
-    VectorXd surfaceTrialPotential = surfaceMobilityEnabled_ ? psi : VectorXd{};
-    const auto withSurfaceTrial = [&](int i, int j, Real psiI, Real psiJ,
+    const bool needsTrialMobilityPotential = surfaceMobilityEnabled_ || cellContactMobility;
+    VectorXd trialMobilityPotential = needsTrialMobilityPotential ? psi : VectorXd{};
+    const auto withTrialMobilityPotential = [&](int i, int j, Real psiI, Real psiJ,
                                       Index extraNode, Real extraPsi,
                                       const auto& evaluate) {
-        if (!surfaceMobilityEnabled_)
+        if (!needsTrialMobilityPotential)
             return evaluate(psi);
-        surfaceTrialPotential(i) = psiI;
-        surfaceTrialPotential(j) = psiJ;
+        trialMobilityPotential(i) = psiI;
+        trialMobilityPotential(j) = psiJ;
         const bool hasExtraNode = extraNode < mesh_.numNodes();
         if (hasExtraNode)
-            surfaceTrialPotential(extraNode) = extraPsi;
-        const Real value = evaluate(surfaceTrialPotential);
-        surfaceTrialPotential(i) = psi(i);
-        surfaceTrialPotential(j) = psi(j);
+            trialMobilityPotential(extraNode) = extraPsi;
+        const Real value = evaluate(trialMobilityPotential);
+        trialMobilityPotential(i) = psi(i);
+        trialMobilityPotential(j) = psi(j);
         if (hasExtraNode)
-            surfaceTrialPotential(extraNode) = psi(extraNode);
+            trialMobilityPotential(extraNode) = psi(extraNode);
         return value;
     };
 
@@ -7150,9 +7095,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             const Real frozenElectronMobilityField = qfMobility
                 ? std::abs((phinState(j) - phinState(i)) / h) * fieldFactor
                 : std::abs((psi(j) - psi(i)) / h) * fieldFactor;
-            const Real rawMobilityField = vectorQfMobility
-                ? electronVectorMobilityFields[e]
-                : freezePhuMobFieldDerivative
+            const Real rawMobilityField = freezePhuMobFieldDerivative
                     ? frozenElectronMobilityField
                 : (qfMobility
                     ? std::abs((phin_j - phin_i) / h) * fieldFactor
@@ -7177,10 +7120,12 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             const Real holeDensityJ = vela::holeDensity(
                 ni_[idxJ], Nv_[idxJ], psi_j - holeReferenceJ, phip_j,
                 Vt_, carrierStatisticsModel_);
-            mun = withSurfaceTrial(i, j, psi_i, psi_j, surfacePsiNode, surfacePsiValue,
+            mun = withTrialMobilityPotential(i, j, psi_i, psi_j, surfacePsiNode, surfacePsiValue,
                 [&](const VectorXd& trial) {
                     return cachedEdgeMobility(e, CarrierType::Electron, electronMobilityField,
-                        &trial, electronDensityI, electronDensityJ, holeDensityI, holeDensityJ);
+                        &trial, electronDensityI, electronDensityJ, holeDensityI, holeDensityJ,
+                        &n, &p, &phinState, &phipState,
+                        vectorQfMobility ? &electronCellDrive : nullptr);
                 });
         }
         if (mun <= 0.0)
@@ -7254,9 +7199,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             const Real frozenHoleMobilityField = qfMobility
                 ? std::abs((phipState(j) - phipState(i)) / h) * fieldFactor
                 : std::abs((psi(j) - psi(i)) / h) * fieldFactor;
-            const Real rawMobilityField = vectorQfMobility
-                ? holeVectorMobilityFields[e]
-                : freezePhuMobFieldDerivative
+            const Real rawMobilityField = freezePhuMobFieldDerivative
                     ? frozenHoleMobilityField
                 : (qfMobility
                     ? std::abs((phip_j - phip_i) / h) * fieldFactor
@@ -7281,10 +7224,12 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             const Real holeDensityJ = vela::holeDensity(
                 ni_[idxJ], Nv_[idxJ], psi_j - holeReferenceJ, phipJLocal,
                 Vt_, carrierStatisticsModel_);
-            mup = withSurfaceTrial(i, j, psi_i, psi_j, surfacePsiNode, surfacePsiValue,
+            mup = withTrialMobilityPotential(i, j, psi_i, psi_j, surfacePsiNode, surfacePsiValue,
                 [&](const VectorXd& trial) {
                     return cachedEdgeMobility(e, CarrierType::Hole, holeMobilityField,
-                        &trial, electronDensityI, electronDensityJ, holeDensityI, holeDensityJ);
+                        &trial, electronDensityI, electronDensityJ, holeDensityI, holeDensityJ,
+                        &n, &p, &phinState, &phipState,
+                        vectorQfMobility ? &holeCellDrive : nullptr);
                 });
         }
         if (mup <= 0.0)
@@ -7353,50 +7298,51 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             (response / static_cast<Real>(lowFields.size()) / mobility);
     };
 
-    // Differentiate the norm AFTER averaging transport-cell gradient vectors,
-    // exactly as in the residual. Every vertex of either adjacent triangle
-    // contributes, even when it is not an endpoint of this SG edge.
+    // Differentiate the composed mobility of each incident triangle.
     const auto addVectorQfMobilityFeedback =
-        [&](Index e, CarrierType carrier,
-            Real mobility, Real flux, int offset, bool population = false) {
+        [&](Index e, CarrierType carrier, Real mobility, Real flux,
+            int offset, bool population = false) {
         if (mobility <= 0.0 || flux == 0.0)
             return;
-        const EdgeAssemblyKernel& kernel = edgeAssemblyKernels_[e];
-        Point2 weightedGradient = Point2::Zero();
-        const auto& gradients = carrier == CarrierType::Electron
-            ? electronCellGradients : holeCellGradients;
-        const auto& sensitivities = kernel.vectorGradientSensitivities;
-        const Real totalArea = kernel.vectorGradientArea;
-        for (Index cellId : edgeCells_[e]) {
-            if (!detail::isTransportMaterial(cellMaterials_[cellId]) ||
-                !gradients.valid[cellId] || gradients.areas[cellId] <= 0.0)
-                continue;
-            weightedGradient += gradients.areas[cellId] * gradients.gradients[cellId];
-        }
-        const Real norm = weightedGradient.norm();
-        if (totalArea <= 0.0 || norm == 0.0)
-            return;
-        const Real field = norm / totalArea * fieldFactor;
+        const auto& kernel = edgeAssemblyKernels_[e];
         const bool electron = carrier == CarrierType::Electron;
-        Real fluxFieldDerivative;
-        if (!surfaceMobilityEnabled_) {
-            // The existing saturation chain rule also gives dF/d|grad QF|
-            // when its denominator is the driving field rather than a drop.
-            fluxFieldDerivative = qfMobilityFluxDerivative(
-                electron ? kernel.electronLowFieldMobilities
-                         : kernel.holeLowFieldMobilities,
-                electron ? mobilityConfig_.electronField : mobilityConfig_.holeField,
-                field, field, mobility, flux);
-        } else {
-            const Real step = 1.0e-6 * field;
-            fluxFieldDerivative = flux / mobility *
-                (cachedEdgeMobility(e, carrier, field + step, &psi, n(kernel.n0), n(kernel.n1), p(kernel.n0), p(kernel.n1), &n, &p) -
-                 cachedEdgeMobility(e, carrier, field - step, &psi, n(kernel.n0), n(kernel.n1), p(kernel.n0), p(kernel.n1), &n, &p)) / (2.0 * step);
+        const auto& gradients = electron ? electronCellGradients : holeCellGradients;
+        const auto& fields = electron ? electronVectorMobilityFields : holeVectorMobilityFields;
+        std::array<Real, maxEdgeAvalancheStencilNodes> nodalResponse{};
+        for (Index cellId : edgeCells_[e]) {
+            if (!detail::isTransportMaterial(cellMaterials_[cellId]) || !gradients.valid[cellId])
+                continue;
+            const auto& cell = mesh_.getCell(cellId);
+            if (mobilityConfig_.useElectricFieldAtGradQfContacts() &&
+                detail::cellTouchesContact(cell, contactNodes))
+                continue;
+            const Real field = fields[cellId];
+            if (!(field > 0.0))
+                continue;
+            const Real step = std::max(1e-5 * field, std::numeric_limits<Real>::min());
+            const auto displacedMobility = [&](Real displacement) {
+                const std::function<Real(Index)> drive = [&](Index id) {
+                    return fields[id] + (id == cellId ? displacement : 0.0);
+                };
+                return cachedEdgeMobility(e, carrier, 0.0, &psi,
+                    n(kernel.n0), n(kernel.n1), p(kernel.n0), p(kernel.n1),
+                    &n, &p, &phinState, &phipState, &drive);
+            };
+            const Real response = (displacedMobility(step) - displacedMobility(-step)) / (2.0 * step);
+            for (std::size_t k = 0; k < kernel.avalancheStencilNodeCount; ++k) {
+                const Index node = kernel.avalancheStencilNodes[k];
+                if (std::find(cell.node_ids.begin(), cell.node_ids.end(), node) == cell.node_ids.end())
+                    continue;
+                bool valid = false;
+                Real area = 0.0;
+                const Point2 basis = detail::cellScalarGradient(mesh_, cell,
+                    [&](Index id) { return id == node ? 1.0 : 0.0; }, valid, area);
+                nodalResponse[k] += (flux / mobility) * response *
+                    gradients.gradients[cellId].dot(basis) * (fieldFactor * fieldFactor / field);
+            }
         }
         for (std::size_t k = 0; k < kernel.avalancheStencilNodeCount; ++k) {
-            const Real fieldDerivative = weightedGradient.dot(sensitivities[k]) /
-                norm / totalArea * fieldFactor;
-            const Real derivative = fluxFieldDerivative * fieldDerivative;
+            const Real derivative = nodalResponse[k];
             const int node = kernel.avalancheStencilNodes[k];
             if (population) {
                 addPopulation(offset + kernel.n0, node, derivative);
@@ -7459,13 +7405,11 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         const Real electricField = std::abs(dpsi / h) * fieldFactor;
         const Real electronMobilityField = detail::mobilityHighFieldDrivingField(
             mobilityConfig_, e,
-            vectorQfMobility ? electronVectorMobilityFields[e]
-                             : std::abs((phin_j_from_i - phin_i) / h) * fieldFactor,
+            std::abs((phin_j_from_i - phin_i) / h) * fieldFactor,
             electricField, contactElectricMobilityFields);
         const Real holeMobilityField = detail::mobilityHighFieldDrivingField(
             mobilityConfig_, e,
-            vectorQfMobility ? holeVectorMobilityFields[e]
-                             : std::abs((phip_j_from_i - phip_i) / h) * fieldFactor,
+            std::abs((phip_j_from_i - phip_i) / h) * fieldFactor,
             electricField, contactElectricMobilityFields);
         const bool contactMobilityFallbackActive = mobilityConfig_.model != "ialmob" && transportMobilityDerivative &&
             mobilityConfig_.useElectricFieldAtGradQfContacts() && qfMobility &&
@@ -7474,8 +7418,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             !elementBoxMasettiField && !isPhuMobModel(mobilityConfig_) && mobilityConfig_.model != "ialmob" && transportMobilityDerivative && qfMobility && !vectorQfMobility &&
             !surfaceMobilityEnabled_ && !contactMobilityFallbackActive;
         const bool vectorQfMobilityFeedback = mobilityConfig_.model != "ialmob" && transportMobilityDerivative &&
-            highFieldMobilityEnabled_ && vectorQfMobility &&
-            !contactMobilityFallbackActive;
+            highFieldMobilityEnabled_ && vectorQfMobility;
         const Real u = dpsi / Vt_;
         const Real Bu = bernoulli(u);
         const Real dBu = bernoulliDerivative(u);
@@ -7550,10 +7493,11 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 ? std::log(ni_[j] / ni_[i]) : 0.0;
             const auto addCarrier = [&](CarrierType carrier, Real field, Real qfDrop,
                                         const VectorXd& density, std::vector<bool>& hasContribution) {
-                const Real mu = elementBoxMasettiField
-                    ? cachedEdgeMobility(e, carrier, field, &psi,
-                        n(i), n(j), p(i), p(j), &n, &p, &phinState, &phipState)
-                    : cachedEdgeMobility(e, carrier, field, &psi);
+                const auto* cellDrive = vectorQfMobility
+                    ? (carrier == CarrierType::Electron ? &electronCellDrive : &holeCellDrive)
+                    : nullptr;
+                const Real mu = cachedEdgeMobility(e, carrier, field, &psi,
+                    n(i), n(j), p(i), p(j), &n, &p, &phinState, &phipState, cellDrive);
                 if (mu <= 0.0)
                     return;
                 hasContribution[i] = hasContribution[j] = true;
@@ -7575,7 +7519,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 scatter(j, potentialDerivative);
                 scatter(offset + i, left);
                 scatter(offset + j, right);
-                if (!transportMobilityDerivative || (!elementBoxMasettiField && field == 0.0))
+                if (!transportMobilityDerivative ||
+                    (!elementBoxMasettiField && !vectorQfMobilityFeedback && field == 0.0))
                     return;
                 const Real flux = sgBoltzmannPopulationContinuityFlux(
                     density(i), density(j), ni_[i], ni_[j], sign * dpsi, Vt_,
@@ -7618,7 +7563,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         }
         const Real mun = elementQfCurrent ? 0.0 : cachedEdgeMobility(
             e, CarrierType::Electron, electronMobilityField, &psi,
-            n(i), n(j), p(i), p(j), &n, &p, &phinState, &phipState);
+            n(i), n(j), p(i), p(j), &n, &p, &phinState, &phipState,
+            vectorQfMobility ? &electronCellDrive : nullptr);
         if (mun > 0.0) {
             if (elementBoxPhuMob && usesFermiDirac_)
                 addBoxCarrierChain(CarrierType::Electron, edgeElectronTransportFlux(
@@ -7810,7 +7756,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
 
         const Real mup = elementQfCurrent ? 0.0 : cachedEdgeMobility(
             e, CarrierType::Hole, holeMobilityField, &psi,
-            n(i), n(j), p(i), p(j), &n, &p, &phinState, &phipState);
+            n(i), n(j), p(i), p(j), &n, &p, &phinState, &phipState,
+            vectorQfMobility ? &holeCellDrive : nullptr);
         if (mup > 0.0) {
             if (elementBoxPhuMob && usesFermiDirac_)
                 addBoxCarrierChain(CarrierType::Hole, edgeHoleTransportFlux(

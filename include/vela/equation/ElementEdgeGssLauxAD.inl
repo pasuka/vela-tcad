@@ -748,8 +748,7 @@ elementEdgeGssLauxAvalancheSourceIntegralsLocal(
             Scalar(fieldFactor / edgeLength);
         const bool qfMobility =
             mobilityConfig.highFieldDrivingForce == "quasi_fermi_gradient";
-        const bool vectorQfMobility = qfMobility &&
-            mobilityConfig.highFieldGradientDiscretization == "transport_cell_vector";
+        const bool vectorQfMobility = mobilityConfig.usesCellLocalHighField();
         const Scalar electronMobility = mobilityConfig.model=="ialmob" ? ialMobility[0] : localAdEndpointAveragedMobility(
             mobilityConfig, mobility, mesh, doping, cellMaterials, cellId,
             node0, node1, localEdge, (localEdge + 1) % 3,

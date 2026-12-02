@@ -122,6 +122,9 @@ ContactCurrent::ContactCurrent(const DeviceMesh& mesh,
     , carrierStatistics_(std::move(carrierStatistics))
     , electronQuantumPotentialConfig_(std::move(electronQuantumPotential))
 {
+    if (mobilityConfig_.usesCellLocalHighField())
+        mobilityConfig_.surface.coordinateFieldFactor =
+            scaling_.enabled ? scaling_.fieldFromCoordinateDeltaFactor : 1.0;
     (void)carrierStatisticsModel(carrierStatistics_);
     if (carrierStatistics_.transport == "effective_band_sg" &&
         (electronQuantumPotentialConfig_.enabled || mobilityConfig_.carrierCurrentDiscretization == "element_qf_gradient"))
@@ -305,12 +308,10 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
     updateIalTransportState(liveMobilityConfig,mesh_,doping_,solution.psi,
         solution.n,solution.p,electronQf,holeQf);
     evaluatedMobilityConfig = liveMobilityConfig;
-    const bool vectorQfMobility =
-        mobilityConfig_.highFieldDrivingForce == "quasi_fermi_gradient" &&
-        mobilityConfig_.highFieldGradientDiscretization == "transport_cell_vector";
+    const bool vectorQfMobility = mobilityConfig_.usesCellLocalHighField();
     const std::vector<Real> electronVectorMobilityFields = vectorQfMobility
-        ? detail::transportCellVectorReferencedGradientMagnitudes(
-              mesh_, edgeCells_, cellMaterials,
+        ? detail::cellReferencedHighFieldMagnitudes(
+              mesh_,
               [&](Index node) { return hasReferencedElectronQf
                   ? solution.electronQuasiFermiReferenceAt(node) : 0.0; },
               [&](Index node) { return hasReferencedElectronQf
@@ -318,14 +319,18 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
               fieldFactor)
         : std::vector<Real>{};
     const std::vector<Real> holeVectorMobilityFields = vectorQfMobility
-        ? detail::transportCellVectorReferencedGradientMagnitudes(
-              mesh_, edgeCells_, cellMaterials,
+        ? detail::cellReferencedHighFieldMagnitudes(
+              mesh_,
               [&](Index node) { return hasReferencedHoleQf
                   ? solution.holeQuasiFermiReferenceAt(node) : 0.0; },
               [&](Index node) { return hasReferencedHoleQf
                   ? solution.phipIncrement(node) : solution.phip(node); },
               fieldFactor)
         : std::vector<Real>{};
+    const std::function<Real(Index)> electronCellDrive =
+        [&](Index cell) { return electronVectorMobilityFields[cell]; };
+    const std::function<Real(Index)> holeCellDrive =
+        [&](Index cell) { return holeVectorMobilityFields[cell]; };
     const std::vector<Real> contactElectricMobilityFields =
         mobilityConfig_.useElectricFieldAtGradQfContacts()
         ? detail::contactCellElectricFieldEdgeMagnitudesForMobility(
@@ -595,19 +600,18 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
             static_cast<Real>(holeQfDropForFluxLong);
         const Real electronMobilityField = detail::mobilityHighFieldDrivingField(
             mobilityConfig_, e,
-            vectorQfMobility ? electronVectorMobilityFields[e]
-                             : std::abs(electronQfDrop / edgeLength) * fieldFactor,
+            std::abs(electronQfDrop / edgeLength) * fieldFactor,
             electricField, contactElectricMobilityFields);
         const Real holeMobilityField = detail::mobilityHighFieldDrivingField(
             mobilityConfig_, e,
-            vectorQfMobility ? holeVectorMobilityFields[e]
-                             : std::abs(holeQfDrop / edgeLength) * fieldFactor,
+            std::abs(holeQfDrop / edgeLength) * fieldFactor,
             electricField, contactElectricMobilityFields);
 
         const detail::EdgeMobilityCarrierState mobilityState{
             n_i, n_j, p_i, p_j, &solution.n, &solution.p,
-            masettiElementField ? &electronQf : &solution.phin,
-            masettiElementField ? &holeQf : &solution.phip};
+            &electronQf, &holeQf, vectorQfMobility ? &electronCellDrive : nullptr};
+        auto holeMobilityState = mobilityState;
+        holeMobilityState.cellHighField = vectorQfMobility ? &holeCellDrive : nullptr;
         const Real mun = detail::edgeMobility(
             edgeCells_, mesh_, doping_, *mobility_, cellMaterials, e, CarrierType::Electron,
             electronMobilityField,
@@ -619,7 +623,7 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
             holeMobilityField,
             &evaluatedMobilityConfig,
             &solution.psi,
-            &mobilityState);
+            &holeMobilityState);
 
         // Use the same SG flux as the coupled continuity residual.
         const Index idxI = edge.n0;

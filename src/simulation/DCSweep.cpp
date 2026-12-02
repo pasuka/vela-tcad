@@ -860,7 +860,7 @@ SweepTransportDiagnostics computeSweepTransportDiagnostics(
 
         const Real electronMobility = detail::edgeMobilityFromCarrierFields(
             edgeCells, mesh, doping, *mobility, cellMaterials, e, CarrierType::Electron,
-            electronMobilityField, &mobilityConfig, &sol.psi, &sol.n, &sol.p);
+            electronMobilityField, &mobilityConfig, &sol.psi, &sol.n, &sol.p, &sol.phin, &sol.phip);
         if (electronMobility > 0.0 && std::isfinite(electronMobility)) {
             electronMobilitySum += electronMobility;
             diagnostics.minElectronMobility_m2_V_s = hasElectronMobility
@@ -883,7 +883,7 @@ SweepTransportDiagnostics computeSweepTransportDiagnostics(
 
         const Real holeMobility = detail::edgeMobilityFromCarrierFields(
             edgeCells, mesh, doping, *mobility, cellMaterials, e, CarrierType::Hole,
-            holeMobilityField, &mobilityConfig, &sol.psi, &sol.n, &sol.p);
+            holeMobilityField, &mobilityConfig, &sol.psi, &sol.n, &sol.p, &sol.phin, &sol.phip);
         if (holeMobility > 0.0 && std::isfinite(holeMobility)) {
             holeMobilitySum += holeMobility;
             diagnostics.minHoleMobility_m2_V_s = hasHoleMobility
@@ -1000,7 +1000,7 @@ std::vector<ContinuityBalanceDiagnosticRow> computeContinuityBalanceDiagnostics(
             contactElectricMobilityFields);
         const Real mu = detail::edgeMobilityFromCarrierFields(
             edgeCells, mesh, doping, *mobility, cellMaterials, edgeId, carrier,
-            drivingField, &mobilityConfig, &sol.psi, &sol.n, &sol.p);
+            drivingField, &mobilityConfig, &sol.psi, &sol.n, &sol.p, &sol.phin, &sol.phip);
         if (mu <= 0.0)
             return Real{0.0};
         const Real coef = mu * Vt * detail::transportEdgeCouple(edge) / h;

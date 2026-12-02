@@ -3793,21 +3793,14 @@ void writeEdgeMobilityProbeCsv(const std::filesystem::path& path,
     vela::detail::updateSurfaceMobilityCellGeometry(
         mobilityConfig, mesh, edgeCells, state.psi,
         mobilityConfig.surface.coordinateFieldFactor, &cellMaterials);
+    const bool cellLocalDrive = mobilityConfig.usesCellLocalHighField();
+    auto lowFieldConfig = mobilityConfig;
+    if (cellLocalDrive)
+        lowFieldConfig.highFieldGradientDiscretization = "edge_projection";
     const std::unique_ptr<vela::MobilityModel> mobility =
         vela::makeMobilityModel(mobilityConfig);
     const vela::PhysicalUnitSystem& units = newton.inputScaling.unitSystem();
     const vela::Real fieldFactor = units.fieldFromCoordinateDeltaFactor();
-    const bool vectorQfMobility =
-        mobilityConfig.highFieldDrivingForce == "quasi_fermi_gradient" &&
-        mobilityConfig.highFieldGradientDiscretization == "transport_cell_vector";
-    const std::vector<vela::Real> electronVectorFields = vectorQfMobility
-        ? vela::detail::transportCellVectorEdgeGradientMagnitudes(
-              mesh, edgeCells, cellMaterials, state.phin, fieldFactor)
-        : std::vector<vela::Real>{};
-    const std::vector<vela::Real> holeVectorFields = vectorQfMobility
-        ? vela::detail::transportCellVectorEdgeGradientMagnitudes(
-              mesh, edgeCells, cellMaterials, state.phip, fieldFactor)
-        : std::vector<vela::Real>{};
     const std::vector<vela::Real> contactElectricFields =
         newton.mobility.useElectricFieldAtGradQfContacts()
         ? vela::detail::contactCellElectricFieldEdgeMagnitudesForMobility(
@@ -3858,24 +3851,25 @@ void writeEdgeMobilityProbeCsv(const std::filesystem::path& path,
             :
             vela::detail::mobilityHighFieldDrivingField(
                 newton.mobility, edgeId,
-                vectorQfMobility ? electronVectorFields[edgeId] : electronQfField,
+                electronQfField,
                 electricField, contactElectricFields);
         const vela::Real holeMobilityField = driveOverride
             ? units.vPerMToInternalElectricField(driveOverride->holeDriveVPerM[edgeId])
             :
             vela::detail::mobilityHighFieldDrivingField(
                 newton.mobility, edgeId,
-                vectorQfMobility ? holeVectorFields[edgeId] : holeQfField,
+                holeQfField,
                 electricField, contactElectricFields);
         const vela::detail::EdgeMobilityCarrierState carrierState{
-            state.n(i0), state.n(i1), state.p(i0), state.p(i1), &state.n, &state.p};
+            state.n(i0), state.n(i1), state.p(i0), state.p(i1), &state.n, &state.p,
+            &state.phin, &state.phip, nullptr, driveOverride != nullptr};
         const vela::Real electronLowField = vela::detail::edgeMobility(
             edgeCells, mesh, doping, *mobility, cellMaterials, edgeId,
-            vela::CarrierType::Electron, 0.0, &mobilityConfig, &state.psi,
+            vela::CarrierType::Electron, 0.0, &lowFieldConfig, &state.psi,
             &carrierState);
         const vela::Real holeLowField = vela::detail::edgeMobility(
             edgeCells, mesh, doping, *mobility, cellMaterials, edgeId,
-            vela::CarrierType::Hole, 0.0, &mobilityConfig, &state.psi,
+            vela::CarrierType::Hole, 0.0, &lowFieldConfig, &state.psi,
             &carrierState);
         const vela::Real electronFinal = vela::detail::edgeMobility(
             edgeCells, mesh, doping, *mobility, cellMaterials, edgeId,
@@ -3931,9 +3925,8 @@ void writeEdgeMobilityProbeCsv(const std::filesystem::path& path,
         };
         const std::string driveProvenance = driveOverride
             ? driveOverrideProvenance
-            : vectorQfMobility
-              ? "transport_cell_vector_grad_qf"
-              : mobilityConfig.highFieldDrivingForce == "quasi_fermi_gradient"
+            : cellLocalDrive ? "element_box_cell_grad_qf"
+            : mobilityConfig.highFieldDrivingForce == "quasi_fermi_gradient"
                 ? "edge_projection_grad_qf"
                 : "edge_electric_field";
 

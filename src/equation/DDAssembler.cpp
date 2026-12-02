@@ -171,6 +171,9 @@ DDAssembler::DDAssembler(const DeviceMesh&               mesh,
          static_cast<int>(mesh.numNodes()))
     , b_(VectorXd::Zero(static_cast<int>(mesh.numNodes())))
 {
+    if (mobilityConfig_.usesCellLocalHighField())
+        mobilityConfig_.surface.coordinateFieldFactor =
+            scaling_.enabled ? scaling_.fieldFromCoordinateDeltaFactor : 1.0;
     if (scaling_.poissonPerCellPermittivity)
         throw std::invalid_argument("per_cell Poisson permittivity is not supported by Gummel/DDAssembler");
     recombinationNodes_=detail::recombinationNodeMask(mesh_,cellMaterials_,recombinationConfig.activeMaterials);
@@ -375,12 +378,6 @@ void DDAssembler::assembleElectronContinuity(const VectorXd& psi,
     }
     const bool qfMobility = mobilityConfig_.highFieldDrivingForce == "quasi_fermi_gradient";
     const Real fieldFactor = scaling_.enabled ? scaling_.fieldFromCoordinateDeltaFactor : 1.0;
-    const bool vectorQfMobility = qfMobility &&
-        mobilityConfig_.highFieldGradientDiscretization == "transport_cell_vector";
-    const std::vector<Real> electronVectorMobilityFields = vectorQfMobility
-        ? detail::transportCellVectorEdgeGradientMagnitudes(
-              mesh_, edgeCells_, cellMaterials, phinForMobility, fieldFactor)
-        : std::vector<Real>{};
     const std::vector<Real> contactElectricMobilityFields =
         mobilityConfig_.useElectricFieldAtGradQfContacts()
         ? detail::contactCellElectricFieldEdgeMagnitudesForMobility(
@@ -406,8 +403,7 @@ void DDAssembler::assembleElectronContinuity(const VectorXd& psi,
         const Real electricField = std::abs((psi1 - psi0) / h) * fieldFactor;
         const Real electronMobilityField = detail::mobilityHighFieldDrivingField(
             mobilityConfig_, e,
-            vectorQfMobility ? electronVectorMobilityFields[e]
-                : std::abs((phinForMobility(static_cast<int>(edge.n1)) -
+            std::abs((phinForMobility(static_cast<int>(edge.n1)) -
                             phinForMobility(static_cast<int>(edge.n0))) / h) * fieldFactor,
             electricField, contactElectricMobilityFields);
         const detail::EdgeMobilityCarrierState mobilityState{
@@ -415,6 +411,7 @@ void DDAssembler::assembleElectronContinuity(const VectorXd& psi,
             nForMobility(static_cast<int>(edge.n1)),
             pForMobility(static_cast<int>(edge.n0)),
             pForMobility(static_cast<int>(edge.n1)),
+            &nForMobility, &pForMobility, &phinForMobility, nullptr,
         };
         const Real mun = detail::edgeMobility(
             edgeCells_, mesh_, doping_, *mobility_, cellMaterials, e, CarrierType::Electron,
@@ -629,12 +626,6 @@ void DDAssembler::assembleHoleContinuity(const VectorXd& psi,
     }
     const bool qfMobility = mobilityConfig_.highFieldDrivingForce == "quasi_fermi_gradient";
     const Real fieldFactor = scaling_.enabled ? scaling_.fieldFromCoordinateDeltaFactor : 1.0;
-    const bool vectorQfMobility = qfMobility &&
-        mobilityConfig_.highFieldGradientDiscretization == "transport_cell_vector";
-    const std::vector<Real> holeVectorMobilityFields = vectorQfMobility
-        ? detail::transportCellVectorEdgeGradientMagnitudes(
-              mesh_, edgeCells_, cellMaterials, phipForMobility, fieldFactor)
-        : std::vector<Real>{};
     const std::vector<Real> contactElectricMobilityFields =
         mobilityConfig_.useElectricFieldAtGradQfContacts()
         ? detail::contactCellElectricFieldEdgeMagnitudesForMobility(
@@ -660,8 +651,7 @@ void DDAssembler::assembleHoleContinuity(const VectorXd& psi,
         const Real electricField = std::abs((psi1 - psi0) / h) * fieldFactor;
         const Real holeMobilityField = detail::mobilityHighFieldDrivingField(
             mobilityConfig_, e,
-            vectorQfMobility ? holeVectorMobilityFields[e]
-                : std::abs((phipForMobility(static_cast<int>(edge.n1)) -
+            std::abs((phipForMobility(static_cast<int>(edge.n1)) -
                             phipForMobility(static_cast<int>(edge.n0))) / h) * fieldFactor,
             electricField, contactElectricMobilityFields);
         const detail::EdgeMobilityCarrierState mobilityState{
@@ -669,6 +659,7 @@ void DDAssembler::assembleHoleContinuity(const VectorXd& psi,
             nForMobility(static_cast<int>(edge.n1)),
             pForMobility(static_cast<int>(edge.n0)),
             pForMobility(static_cast<int>(edge.n1)),
+            &nForMobility, &pForMobility, nullptr, &phipForMobility,
         };
         const Real mup = detail::edgeMobility(
             edgeCells_, mesh_, doping_, *mobility_, cellMaterials, e, CarrierType::Hole,

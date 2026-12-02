@@ -487,6 +487,9 @@ Explicit element-box transport and the restricted PhuMob candidate:
   The explicit `element_box_masetti` mode uses the same box weights for
   `masetti_field_lombardi` with total impurity, preserving the local field and
   surface model at each sampled vertex.
+  Set `high_field_gradient_discretization: element_box_cell` to evaluate
+  GradQF saturation on each triangle before applying the box weights.
+  `jacobian_field_derivatives: false` keeps the GradQF response lagged.
 - `solver.mobility.prepare_box_masetti_lombardi` (boolean, default `false`)
   precomputes the fixed vertex mobility coefficients and averaging weights
   for the `element_box_masetti` solver path. Normal and high fields are
@@ -3598,9 +3601,10 @@ edge-assembled profiles retain their edge field reconstruction and weighting.
 When quasi-Fermi driving is selected, `high_field_gradient_discretization`
 controls how that magnitude is recovered. `edge_projection` (default) uses the
 potential difference projected onto each edge and preserves legacy Vela
-behavior. `transport_cell_vector` reconstructs the two-dimensional P1 gradient
-inside adjacent semiconductor cells, area-averages the gradient vectors, then
-takes the magnitude on each edge.
+behavior. `element_box_cell` reconstructs the two-dimensional P1 gradient
+and evaluates the saturation law separately on each transport triangle.
+The mobility results are combined using the selected edge quadrature.
+Existing `transport_cell_vector` inputs select this same implementation.
 
 `element_box_vertex` requires `masetti_field`, `edge_averaging: element_box`,
 Boltzmann statistics, and SG edge currents in the coupled Newton solver.
@@ -3679,7 +3683,8 @@ currents, and the coupled Jacobian use the same density fields. With
 `jacobian_field_derivatives=true`, local central differences include both
 carrier quasi-Fermi potentials, the endpoint electrostatic potentials, and
 all adjacent-cell field reconstruction dependencies. In particular,
-`transport_cell_vector` freezes only its GradQF drive in the endpoint part;
+`element_box_cell` freezes its GradQF drive in the endpoint part and adds
+the GradQF response of the incident triangles separately;
 it does not freeze the surface field or carrier densities. These are numerical
 derivatives of the implemented flux, not symbolic derivatives of every model.
 The default Lombardi `alpha=0` and bulk Masetti behavior are unchanged.

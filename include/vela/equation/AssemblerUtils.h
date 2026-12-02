@@ -38,6 +38,7 @@
 #include <Eigen/Sparse>
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <vector>
 #include <unordered_map>
 #include <unordered_set>
@@ -1693,7 +1694,65 @@ struct EdgeMobilityCarrierState {
     const VectorXd* holes = nullptr;
     const VectorXd* phin = nullptr;
     const VectorXd* phip = nullptr;
+    // Explicit cell fields preserve split/compensated and perturbed operands
+    // that cannot be represented by a rounded global quasi-Fermi vector.
+    const std::function<Real(Index)>* cellHighField = nullptr;
+    bool overrideCellHighField = false;
 };
+
+template <class ValueAt>
+inline Real localHighFieldMagnitude(const DeviceMesh& mesh, const Cell& cell,
+                                    ValueAt&& valueAt, Real fieldFactor)
+{
+    bool valid = false;
+    Real area = 0.;
+    const Point2 gradient = cellScalarGradient(mesh, cell, std::forward<ValueAt>(valueAt), valid, area);
+    if (!valid)
+        throw std::invalid_argument("Cell-local high-field mobility requires a nondegenerate triangle.");
+    return gradient.norm() * fieldFactor;
+}
+
+inline bool usesHighFieldMobility(const MobilityModelConfig& config)
+{
+    return config.model == "constant_field" ||
+           config.model == "constant_field_lombardi" ||
+           config.model == "caughey_thomas_field" ||
+           config.model == "masetti_field" ||
+           config.model == "caughey_thomas_field_surface" ||
+           config.model == "masetti_field_surface" ||
+           config.model == "masetti_field_lombardi" ||
+           config.model == "ialmob_field" || config.model == "phumob_field" ||
+           config.model == "phumob_field_lombardi";
+}
+
+inline Real cellHighFieldDrive(const MobilityModelConfig& config,
+                               const DeviceMesh& mesh, const Cell& cell,
+                               CarrierType carrier, Real edgeDrive,
+                               const EdgeMobilityCarrierState* state,
+                               const VectorXd* psi = nullptr)
+{
+    if (!config.usesCellLocalHighField() || !usesHighFieldMobility(config) ||
+        (state && state->overrideCellHighField))
+        return edgeDrive;
+    if (psi && config.useElectricFieldAtGradQfContacts() &&
+        std::any_of(mesh.contacts().begin(), mesh.contacts().end(), [&](const auto& contact) {
+            return std::any_of(cell.node_ids.begin(), cell.node_ids.end(), [&](Index node) {
+                return std::find(contact.node_ids.begin(), contact.node_ids.end(), node) != contact.node_ids.end();
+            });
+        }))
+        return localHighFieldMagnitude(mesh, cell, [&](Index node) {
+            return (*psi)(static_cast<Eigen::Index>(node));
+        }, config.surface.coordinateFieldFactor);
+    if (state && state->cellHighField)
+        return (*state->cellHighField)(cell.id);
+    const VectorXd* quasiFermi = state
+        ? (carrier == CarrierType::Electron ? state->phin : state->phip) : nullptr;
+    if (!quasiFermi || quasiFermi->size() != static_cast<Eigen::Index>(mesh.numNodes()))
+        throw std::invalid_argument("Cell-local high-field mobility requires nodal quasi-Fermi potentials.");
+    return localHighFieldMagnitude(mesh, cell, [&](Index node) {
+        return (*quasiFermi)(static_cast<Eigen::Index>(node));
+    }, config.surface.coordinateFieldFactor);
+}
 
 // Derivatives of the plain PhuMob legacy endpoint average. Geometry weights
 // and field/surface limits belong to different constitutive policies.
@@ -2000,6 +2059,9 @@ inline Real edgeMobility(const std::vector<std::vector<Index>>& edgeCells,
                 : estimateSurfaceDistance(mesh, edgeId, c))
             : std::numeric_limits<Real>::quiet_NaN();
         const auto& cell = mesh.getCell(c);
+        const Real cellDrive = mobilityConfig
+            ? cellHighFieldDrive(*mobilityConfig, mesh, cell, carrier, electricField, carrierState, psi)
+            : electricField;
         if (vertexMasetti && cell.type == CellType::Tri3) {
             const Real edgeWeight = boxMasetti ? cellBoxEdgeCoefficient(mesh, c, edgeId) : 1.0;
             if (edgeWeight == 0.0)
@@ -2011,9 +2073,9 @@ inline Real edgeMobility(const std::vector<std::vector<Index>>& edgeCells,
                 const Real impurity = nodeMobilityDopingConcentration(mesh, doping, cell.node_ids[k], c, mobilityConfig);
                 return carrier == CarrierType::Electron
                     ? mobility.electronMobility(material, impurity, 0.0, 0.0,
-                        electricField, surfaceNormalField, surfaceDistance)
+                        cellDrive, surfaceNormalField, surfaceDistance)
                     : mobility.holeMobility(material, impurity, 0.0, 0.0,
-                        electricField, surfaceNormalField, surfaceDistance);
+                        cellDrive, surfaceNormalField, surfaceDistance);
             };
             if (boxMasetti) {
                 sum += edgeWeight * tri3VertexAverage<Real>(measures, evaluateVertex);
@@ -2048,24 +2110,24 @@ inline Real edgeMobility(const std::vector<std::vector<Index>>& edgeCells,
             ? (phuMob
                 ? mobility.electronMobilityWithIonizedImpurities(
                     material, donors, acceptors, electronDensity, holeDensity,
-                    electricField, surfaceNormalField, surfaceDistance)
+                    cellDrive, surfaceNormalField, surfaceDistance)
                 : mobility.electronMobility(
                     material, mobilityDoping, 0.0, 0.0,
-                    electricField, surfaceNormalField, surfaceDistance))
+                    cellDrive, surfaceNormalField, surfaceDistance))
             : (phuMob
                 ? mobility.holeMobilityWithIonizedImpurities(
                     material, donors, acceptors, electronDensity, holeDensity,
-                    electricField, surfaceNormalField, surfaceDistance)
+                    cellDrive, surfaceNormalField, surfaceDistance)
                 : mobility.holeMobility(
                     material, mobilityDoping, 0.0, 0.0,
-                    electricField, surfaceNormalField, surfaceDistance));
+                    cellDrive, surfaceNormalField, surfaceDistance));
         const auto evaluate = [&](Real electrons, Real holes, Index node) {
             const MobilityDopants dopants{doping.donors(node), doping.acceptors(node)};
             return carrier == CarrierType::Electron
                 ? mobility.electronMobility(material, mobilityDoping, electrons, holes,
-                    electricField, surfaceNormalField, surfaceDistance, dopants)
+                    cellDrive, surfaceNormalField, surfaceDistance, dopants)
                 : mobility.holeMobility(material, mobilityDoping, electrons, holes,
-                    electricField, surfaceNormalField, surfaceDistance, dopants);
+                    cellDrive, surfaceNormalField, surfaceDistance, dopants);
         };
         // Use endpoint mobility averaging, as in the cell source kernels.
         // Retain the established edge doping and normal-field reconstruction.
@@ -2093,14 +2155,16 @@ inline Real edgeMobilityFromCarrierFields(const std::vector<std::vector<Index>>&
                          const MobilityModel& mobility, const std::vector<Material>& materials,
                          Index edgeId, CarrierType carrier, Real electricField,
                          const MobilityModelConfig* config, const VectorXd* psi,
-                         const VectorXd* n, const VectorXd* p)
+                         const VectorXd* n, const VectorXd* p, const VectorXd* phin = nullptr,
+                         const VectorXd* phip = nullptr)
 {
     if (!n || !p || n->size() != static_cast<int>(mesh.numNodes()) ||
         p->size() != static_cast<int>(mesh.numNodes()))
         throw std::invalid_argument("edge mobility requires complete carrier fields");
     const auto& edge = mesh.getEdge(edgeId);
     const EdgeMobilityCarrierState state{(*n)(edge.n0), (*n)(edge.n1),
-        (*p)(edge.n0), (*p)(edge.n1), n, p};
+        (*p)(edge.n0), (*p)(edge.n1), n, p, phin, phip,
+        nullptr, phin == nullptr && phip == nullptr};
     return edgeMobility(edgeCells, mesh, doping, mobility, materials, edgeId,
                         carrier, electricField, config, psi, &state);
 }
@@ -3898,53 +3962,19 @@ inline std::vector<Real> recombinationNodeVolumes(const DeviceMesh& mesh,
     return volume;
 }
 
-inline std::vector<Real> transportCellVectorEdgeGradientMagnitudesFromCache(
-    const DeviceMesh& mesh,
-    const std::vector<std::vector<Index>>& edgeCells,
-    const std::vector<Material>& cellMaterials,
-    const CellScalarGradientCache& gradients,
-    Real fieldFactor)
+inline std::vector<Real> cellHighFieldMagnitudes(
+    const CellScalarGradientCache& gradients, Real fieldFactor)
 {
-    std::vector<Real> fields(mesh.numEdges(), 0.0);
-    for (Index edgeId = 0; edgeId < mesh.numEdges(); ++edgeId) {
-        if (edgeId >= edgeCells.size())
-            continue;
-        Point2 weightedGradient = Point2::Zero();
-        Real totalArea = 0.0;
-        for (const Index cellId : edgeCells[edgeId]) {
-            if (cellId >= cellMaterials.size() ||
-                !isTransportMaterial(cellMaterials[cellId]) ||
-                cellId >= gradients.valid.size() || !gradients.valid[cellId] ||
-                gradients.areas[cellId] <= 0.0) {
-                continue;
-            }
-            const Real area = gradients.areas[cellId];
-            weightedGradient += area * gradients.gradients[cellId];
-            totalArea += area;
-        }
-        if (totalArea > 0.0)
-            fields[edgeId] = (weightedGradient / totalArea).norm() * fieldFactor;
-    }
-    return fields;
-}
-
-inline std::vector<Real> transportCellVectorEdgeGradientMagnitudes(
-    const DeviceMesh& mesh,
-    const std::vector<std::vector<Index>>& edgeCells,
-    const std::vector<Material>& cellMaterials,
-    const VectorXd& values, Real fieldFactor)
-{
-    const auto gradients = computeCellScalarGradientCache(
-        mesh, [&](Index node) { return values(static_cast<int>(node)); });
-    return transportCellVectorEdgeGradientMagnitudesFromCache(
-        mesh, edgeCells, cellMaterials, gradients, fieldFactor);
+    std::vector<Real> result(gradients.gradients.size(), 0.0);
+    for (Index cell = 0; cell < result.size(); ++cell)
+        if (gradients.valid[cell])
+            result[cell] = gradients.gradients[cell].norm() * fieldFactor;
+    return result;
 }
 
 template <typename ReferenceAt, typename IncrementAt>
-inline std::vector<Real> transportCellVectorReferencedGradientMagnitudes(
+inline std::vector<Real> cellReferencedHighFieldMagnitudes(
     const DeviceMesh& mesh,
-    const std::vector<std::vector<Index>>& edgeCells,
-    const std::vector<Material>& cellMaterials,
     ReferenceAt&& referenceAt, IncrementAt&& incrementAt, Real fieldFactor)
 {
     CellScalarGradientCache gradients;
@@ -3959,8 +3989,7 @@ inline std::vector<Real> transportCellVectorReferencedGradientMagnitudes(
         gradients.areas[cell] = area;
         gradients.valid[cell] = valid;
     }
-    return transportCellVectorEdgeGradientMagnitudesFromCache(
-        mesh, edgeCells, cellMaterials, gradients, fieldFactor);
+    return cellHighFieldMagnitudes(gradients, fieldFactor);
 }
 
 template <typename ValueAt>
@@ -4857,13 +4886,13 @@ elementEdgeGssLauxAvalancheSourceRecordForCell(
             edgeLength * fieldFactor;
         const Real electronMobilityDrive =
             qfMobility
-            ? (mobilityConfig.highFieldGradientDiscretization == "transport_cell_vector"
+            ? (mobilityConfig.usesCellLocalHighField()
                 ? electronGradient.norm() * fieldFactor
                 : electronEdgeField)
             : electricEdgeField;
         const Real holeMobilityDrive =
             qfMobility
-            ? (mobilityConfig.highFieldGradientDiscretization == "transport_cell_vector"
+            ? (mobilityConfig.usesCellLocalHighField()
                 ? holeGradient.norm() * fieldFactor
                 : holeEdgeField)
             : electricEdgeField;
@@ -5129,16 +5158,6 @@ inline std::vector<SgEdgeCurrentAvalancheSourceRecord> sgEdgeCurrentAvalancheSou
         usesReconstructedSgCurrent || sentaurusEparallelImpact;
     const bool directionalEdgePartition = usesDirectionalEdgeAvalancheSourcePartition(config);
     const bool qfMobility = mobilityConfig.highFieldDrivingForce == "quasi_fermi_gradient";
-    const bool vectorQfMobility = qfMobility &&
-        mobilityConfig.highFieldGradientDiscretization == "transport_cell_vector";
-    const std::vector<Real> electronVectorMobilityFields = vectorQfMobility
-        ? transportCellVectorEdgeGradientMagnitudes(
-              mesh, edgeCells, cellMaterials, phin, fieldFactor)
-        : std::vector<Real>{};
-    const std::vector<Real> holeVectorMobilityFields = vectorQfMobility
-        ? transportCellVectorEdgeGradientMagnitudes(
-              mesh, edgeCells, cellMaterials, phip, fieldFactor)
-        : std::vector<Real>{};
     const bool fermiDirac = usesFermiDirac(carrierStatistics);
     if (fermiDirac && (Nc.size() != mesh.numNodes() || Nv.size() != mesh.numNodes())) {
         throw std::invalid_argument(
@@ -5288,15 +5307,11 @@ inline std::vector<SgEdgeCurrentAvalancheSourceRecord> sgEdgeCurrentAvalancheSou
             const Real electricField = std::abs((psi_j - psi_i) / h) * fieldFactor;
             const Real electronQfField = std::abs((electronQf_j - electronQf_i) / h) * fieldFactor;
             const Real holeQfField = std::abs((holeQf_j - holeQf_i) / h) * fieldFactor;
-            const Real electronMobilityField = vectorQfMobility
-                ? electronVectorMobilityFields[e]
-                : (qfMobility ? electronQfField : electricField);
-            const Real holeMobilityField = vectorQfMobility
-                ? holeVectorMobilityFields[e]
-                : (qfMobility ? holeQfField : electricField);
+            const Real electronMobilityField = (qfMobility ? electronQfField : electricField);
+            const Real holeMobilityField = (qfMobility ? holeQfField : electricField);
             const Real mun = edgeMobilityFromCarrierFields(
                 edgeCells, mesh, doping, mobility, cellMaterials, e, CarrierType::Electron,
-                electronMobilityField, &mobilityConfig, &psi, &n, &p);
+                electronMobilityField, &mobilityConfig, &psi, &n, &p, &phin, &phip);
             if (mun > 0.0) {
                 const Real signedFlux = electronEdgeSgFlux(edge, mun).continuityFlux;
                 rawSignedElectronFlux[static_cast<std::size_t>(e)] = signedFlux;
@@ -5305,7 +5320,7 @@ inline std::vector<SgEdgeCurrentAvalancheSourceRecord> sgEdgeCurrentAvalancheSou
             }
             const Real mup = edgeMobilityFromCarrierFields(
                 edgeCells, mesh, doping, mobility, cellMaterials, e, CarrierType::Hole,
-                holeMobilityField, &mobilityConfig, &psi, &n, &p);
+                holeMobilityField, &mobilityConfig, &psi, &n, &p, &phin, &phip);
             if (mup > 0.0) {
                 const Real signedFlux = holeEdgeSgFlux(edge, mup).continuityFlux;
                 rawSignedHoleFlux[static_cast<std::size_t>(e)] = signedFlux;
@@ -5407,12 +5422,8 @@ inline std::vector<SgEdgeCurrentAvalancheSourceRecord> sgEdgeCurrentAvalancheSou
                 config, holeQfField, electricField, edgeCells, mesh, e,
                 contactNodes, holeQfGradientCache, fieldFactor)
             : electricField;
-        const Real electronMobilityField = vectorQfMobility
-            ? electronVectorMobilityFields[e]
-            : (qfMobility ? electronQfField : electricField);
-        const Real holeMobilityField = vectorQfMobility
-            ? holeVectorMobilityFields[e]
-            : (qfMobility ? holeQfField : electricField);
+        const Real electronMobilityField = (qfMobility ? electronQfField : electricField);
+        const Real holeMobilityField = (qfMobility ? holeQfField : electricField);
 
         const Real nAvg = 0.5 * (n(i) + n(j));
         const Real pAvg = 0.5 * (p(i) + p(j));
@@ -5471,14 +5482,14 @@ inline std::vector<SgEdgeCurrentAvalancheSourceRecord> sgEdgeCurrentAvalancheSou
 
         const Real mun = edgeMobilityFromCarrierFields(
             edgeCells, mesh, doping, mobility, cellMaterials, e, CarrierType::Electron,
-            electronMobilityField, &mobilityConfig, &psi, &n, &p);
+            electronMobilityField, &mobilityConfig, &psi, &n, &p, &phin, &phip);
         record.electronMobility = mun;
         record.electronLowFieldMobility = edgeMobilityFromCarrierFields(
             edgeCells, mesh, doping, mobility, cellMaterials, e,
             CarrierType::Electron, 0.0, &mobilityConfig, &psi, &n, &p);
         const Real mup = edgeMobilityFromCarrierFields(
             edgeCells, mesh, doping, mobility, cellMaterials, e, CarrierType::Hole,
-            holeMobilityField, &mobilityConfig, &psi, &n, &p);
+            holeMobilityField, &mobilityConfig, &psi, &n, &p, &phin, &phip);
         record.holeMobility = mup;
         record.holeLowFieldMobility = edgeMobilityFromCarrierFields(
             edgeCells, mesh, doping, mobility, cellMaterials, e,

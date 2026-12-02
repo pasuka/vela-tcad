@@ -780,6 +780,67 @@ TEST_CASE("Element Masetti averages vertex mobility over the cell box",
     FAIL("Expected the Si/oxide interface edge");
 }
 
+TEST_CASE("Cell-local box Masetti limits each triangle before averaging",
+          "[element_box_transport][surface][fermi]")
+{
+    const auto mesh = surfaceMesh();
+    MaterialDatabase database;
+    const auto materials = detail::buildCellMaterials(mesh, database, 300.0);
+    const auto edgeCells = detail::buildEdgeCellMap(mesh);
+    DopingModel doping(mesh.numNodes());
+    for (Index node = 0; node < mesh.numNodes(); ++node)
+        doping.setNodeDoping(node, 1e23, 0.0);
+    auto config = mobilityModelConfigFromJson(nlohmann::json{
+        {"model", "masetti_field_lombardi"}, {"edge_averaging", "element_box_masetti"},
+        {"doping_concentration_basis", "total_impurity"},
+        {"high_field_driving_force", "quasi_fermi_gradient"},
+        {"high_field_gradient_discretization", "element_box_cell"},
+        {"jacobian_field_derivatives", false}});
+    const auto mobility = makeMobilityModel(config);
+    VectorXd qf(5);
+    qf << 0., 0.3, 0., 0., -0.1;
+    const detail::EdgeMobilityCarrierState state{0., 0., 0., 0., nullptr, nullptr, &qf, &qf};
+    bool checked = false;
+    for (Index edgeId = 0; edgeId < mesh.numEdges(); ++edgeId) {
+        const auto& edge = mesh.getEdge(edgeId);
+        if (edge.n0 != 0 || edge.n1 != 2)
+            continue;
+        const Real w0 = detail::cellBoxEdgeCoefficient(mesh, 0, edgeId);
+        const Real w1 = detail::cellBoxEdgeCoefficient(mesh, 1, edgeId);
+        REQUIRE(w0 > 0.);
+        REQUIRE(w1 > 0.);
+        const Real factor = config.surface.coordinateFieldFactor;
+        const Real e0 = std::hypot(3e7, 1.875e7) * factor;
+        const Real e1 = std::hypot(1e7, 0.625e7) * factor;
+        const Real noSurface = std::numeric_limits<Real>::quiet_NaN();
+        const Real mu0 = mobility->electronMobility(
+            materials[0], 1e23, 0., 0., e0, noSurface, noSurface);
+        const Real mu1 = mobility->electronMobility(
+            materials[1], 1e23, 0., 0., e1, noSurface, noSurface);
+        const Real expected = (w0 * mu0 + w1 * mu1) / (w0 + w1);
+        REQUIRE(detail::edgeMobility(edgeCells, mesh, doping, *mobility, materials, edgeId,
+            CarrierType::Electron, 7e7, &config, nullptr, &state) ==
+            Catch::Approx(expected).epsilon(1e-12));
+        checked = true;
+    }
+    REQUIRE(checked);
+
+    const CarrierStatisticsConfig statistics{"fermi_dirac"};
+    CoupledDDAssembler reference(mesh, database, doping, constants::Vt_300, config,
+        recombinationModelConfig({"srh"}), {}, {}, {}, {}, scaling(), {}, statistics);
+    config.prepareBoxMasettiLombardi = true;
+    CoupledDDAssembler prepared(mesh, database, doping, constants::Vt_300, config,
+        recombinationModelConfig({"srh"}), {}, {}, {}, {}, scaling(), {}, statistics);
+    VectorXd x = VectorXd::Zero(15);
+    x.segment(5, 5) = qf;
+    x.tail(5) = -qf;
+    const VectorXd expected = reference.residual(x, {});
+    REQUIRE((prepared.residual(x, {}) - expected).norm() <= 1e-12 * expected.norm());
+    const SparseMatrixd expectedJacobian = reference.assembleJacobian(x, {});
+    const SparseMatrixd actualJacobian = prepared.assembleJacobian(x, {});
+    REQUIRE((actualJacobian - expectedJacobian).norm() <= 1e-8 * expectedJacobian.norm());
+}
+
 TEST_CASE("Default Masetti averages nodal mobility with legacy edge geometry",
           "[element_box_transport]")
 {

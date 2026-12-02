@@ -221,7 +221,8 @@ void validateHighFieldDrivingForce(const std::string& value)
 void validateHighFieldGradientDiscretization(const std::string& value)
 {
     if (value != "edge_projection" && value != "transport_cell_vector" &&
-        value != "element_vertex_partial_layer" && value != "element_box_vertex") {
+        value != "element_vertex_partial_layer" && value != "element_box_vertex" &&
+        value != "element_box_cell") {
         throw std::invalid_argument("Unknown mobility.high_field_gradient_discretization: " + value);
     }
 }
@@ -894,6 +895,10 @@ MobilityModelConfig mobilityModelConfigFromJson(
         throw std::invalid_argument("ialmob block requires model=ialmob");
     }
     const bool masettiElement = config.model == "masetti_field" && config.edgeAveraging == "element_box";
+    if (config.highFieldGradientDiscretization == "element_box_cell" &&
+        config.highFieldDrivingForce != "quasi_fermi_gradient")
+        throw std::invalid_argument(
+            "element_box_cell requires GradQF high-field driving.");
     if ((config.highFieldGradientDiscretization == "element_box_vertex") != masettiElement ||
         (masettiElement && (config.highFieldDrivingForce != "quasi_fermi_gradient" ||
                            !config.jacobianFieldDerivatives ||

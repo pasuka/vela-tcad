@@ -210,9 +210,15 @@ struct MobilityModelConfig {
     std::string highFieldDrivingForce = "electric_field";
     /// Spatial discretization for a quasi-Fermi-gradient high-field drive.
     /// ``edge_projection`` preserves the historical edge-aligned difference;
-    /// ``transport_cell_vector`` recovers the full vector gradient from
-    /// adjacent transport cells before evaluating the edge mobility.
+    /// ``element_box_cell`` limits mobility on each transport triangle
+    /// before applying the model's edge quadrature. The old input spelling
+    /// selects the same implementation for existing simulation decks.
     std::string highFieldGradientDiscretization = "edge_projection";
+    bool usesCellLocalHighField() const {
+        return highFieldDrivingForce == "quasi_fermi_gradient" &&
+            (highFieldGradientDiscretization == "element_box_cell" ||
+             highFieldGradientDiscretization == "transport_cell_vector");
+    }
     /// Experimental Sentaurus-compatible HFS support: retain the configured
     /// quasi-Fermi-gradient drive in the device interior, but use the P1
     /// electrostatic-field magnitude in transport cells touching a contact.

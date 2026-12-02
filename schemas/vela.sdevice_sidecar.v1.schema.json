@@ -13,7 +13,7 @@
   "properties": {
     "schema": {"const": "vela.sdevice_sidecar.v1"},
     "high_field_gradient_discretization": {
-      "enum": ["edge_projection", "transport_cell_vector", "element_box_vertex"],
+      "enum": ["edge_projection", "transport_cell_vector", "element_box_vertex", "element_box_cell"],
       "description": "Numerical recovery of an active high-field mobility GradQuasiFermi drive. Sets only solver.mobility.high_field_gradient_discretization; models and coefficients remain owned by cmd/par."
     },
     "avalanche_current_support_profile": {

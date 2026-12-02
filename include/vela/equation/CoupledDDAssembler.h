@@ -16,6 +16,7 @@
 #include "vela/physics/RecombinationModel.h"
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -23,6 +24,8 @@
 #include <vector>
 
 namespace vela {
+
+namespace detail { struct EdgeMobilityCarrierState; }
 
 namespace experimental {
 struct TunnelingSourceAssembly;
@@ -173,9 +176,8 @@ struct CoupledDDEdgeFluxDiagnostic {
     Real phip0_V = 0.0;
     Real phip1_V = 0.0;
     Real electricField_V_m = 0.0;
-    // Exact mobility driving-field magnitude used by the production edge
-    // mobility path. For transport_cell_vector this is the reconstructed
-    // vector quasi-Fermi gradient, not the endpoint secant.
+    // Scalar drive for edge-based mobility. For cell-local GradQF this is an
+    // edge diagnostic only, since incident cells have independent drives.
     Real electronMobilityDriveInternal = 0.0;
     Real electronMobilityField_V_m = 0.0;
     Real electronMobility_m2_V_s = 0.0;
@@ -721,8 +723,6 @@ private:
         std::array<Index, maxEdgeAvalancheStencilNodes> avalancheStencilNodes{};
         std::uint8_t avalancheStencilNodeCount = 0;
         bool touchesTransportContact = false;
-        Real vectorGradientArea = 0.0;
-        std::array<Point2, maxEdgeAvalancheStencilNodes> vectorGradientSensitivities{};
         std::vector<Real> electronLowFieldMobilities;
         std::vector<Real> holeLowFieldMobilities;
         std::vector<std::pair<Index, Real>> boxMasettiCells;
@@ -752,7 +752,8 @@ private:
     void buildEdgeAssemblyKernels();
     void prepareBoxMasettiCells();
     Real preparedBoxMasettiMobility(Index edgeId, CarrierType carrier,
-                                    Real drivingField, const VectorXd* psi) const;
+                                    Real drivingField, const VectorXd* psi,
+                                    const detail::EdgeMobilityCarrierState& state) const;
     Real poissonConductance(Index edgeId) const;
     void buildNodalCurrentReconstructionKernels();
     Real cachedEdgeMobility(
@@ -766,7 +767,8 @@ private:
         Real hole1 = 0.0,
         const VectorXd* electrons = nullptr,
         const VectorXd* holes = nullptr,
-        const VectorXd* phin = nullptr,const VectorXd* phip = nullptr) const;
+        const VectorXd* phin = nullptr, const VectorXd* phip = nullptr,
+        const std::function<Real(Index)>* cellHighField = nullptr) const;
     bool usesSentaurusExponentialQuantumCoupling() const;
     Real electronTransportPotential(Index node, Real psiRelative_V) const;
     Real electronDensityAt(Index node,
