@@ -16,6 +16,7 @@ import tempfile
 import compare_pn2d_variants as variants
 import pn2d_variants as campaign
 import sdevice_acceptance as acceptance
+from sdevice_regression_outputs import require_final_tdr
 import sentaurus_sde_cases as sde
 
 ARCHIVE = campaign.FIXTURE / 'ci/pn2d-ci-reference-v1.tar.gz'
@@ -92,10 +93,12 @@ def sdevice_arguments(deck, compensated, *, variant_diagnostics=False):
 
 
 def run_sdevice(launcher, output, deck, log, compensated, linear_solver, *,
-                variant_diagnostics=False, vtu_ascii=False):
+                variant_diagnostics=False, vtu_ascii=False, tdr_format=None):
     args = [str(launcher), *sdevice_arguments(deck, compensated, variant_diagnostics=variant_diagnostics)]
     if vtu_ascii:
         args.append('--vtu-ascii')
+    if tdr_format:
+        args.extend(('--tdr-format', tdr_format))
     env = dict(os.environ, VELA_PYTHON=sys.executable, VELA_LINEAR_SOLVER=linear_solver,
                VELA_BIN=str(launcher.parent))
     with log.open('w', encoding='utf-8') as stream:
@@ -216,6 +219,7 @@ def main():
     parser.add_argument('--launcher', type=Path)
     parser.add_argument('--linear-solver', choices=('sparselu', 'umfpack'), default='sparselu')
     parser.add_argument('--vtu-ascii', action='store_true', help='write ASCII VTU arrays')
+    parser.add_argument('--tdr-format', choices=('hdf5',))
     args = parser.parse_args()
     case = args.case
     if case == 'stage':
@@ -256,11 +260,13 @@ def main():
         try:
             run, status, plan = run_sdevice(args.launcher.resolve(), output, deck, log,
                                             case != '0v', args.linear_solver, variant_diagnostics=not is_base,
-                                            vtu_ascii=args.vtu_ascii)
+                                            vtu_ascii=args.vtu_ascii, tdr_format=args.tdr_format)
             if is_base:
                 result = compare_base(case, source, output / deck, run, status, plan)
             else:
                 result = compare_variant(source, run, status, plan, spec, branch)
+            if args.tdr_format:
+                result['tdr_output'] = require_final_tdr(status, args.output.resolve() / f'{case}.tdr')
         finally:
             work = output / (Path(deck).stem + '_vela')
             for name in ('fail_report.json', 'run_manifest.json'):

@@ -20,6 +20,7 @@ from check_sdevice_gate_contact_mapping import flatband_from_samples, read_vtu_p
 from close_singledevice_validation import closeout, load_comparison
 from compare_genius_bjt_sentaurus_vela import compare_model
 from run_schottky_reference_workflow import audit_kcl, audit_stage_b, compare_curves, read_csv
+from sdevice_regression_outputs import require_final_tdr
 from transportmodels_idvd_fixture import stage_transportmodels_inputs
 from vela_sdevice.plt import read_plt_document
 
@@ -89,6 +90,8 @@ def run_sdevice(launcher, output, stem, env, report, *, final_only=False):
         command.append("--plot-final-only")
     if report.get("vtu_ascii"):
         command.append("--vtu-ascii")
+    if tdr_format := report.get("tdr_format"):
+        command.extend(("--tdr-format", tdr_format))
     log_path = output / "sd-sim.log"
     started = time.monotonic()
     with log_path.open("wb") as log:
@@ -97,9 +100,9 @@ def run_sdevice(launcher, output, stem, env, report, *, final_only=False):
     run = output / (stem + "_vela")
     status_path = run / "run_manifest.json"
     status = read_json(status_path) if status_path.is_file() else {}
-    report["runs"].append({"deck": stem, "exit_code": result.returncode,
-                           "seconds": time.monotonic() - started,
-                           "stages": status.get("stages", [])})
+    entry = {"deck": stem, "exit_code": result.returncode,
+             "seconds": time.monotonic() - started, "stages": status.get("stages", [])}
+    report["runs"].append(entry)
     if result.returncode != 0:
         tail = "\n".join(log_path.read_text(errors="replace").splitlines()[-12:])
         raise RuntimeError(f"{stem}: sd-sim failed. See {log_path}\n{tail}")
@@ -109,6 +112,8 @@ def run_sdevice(launcher, output, stem, env, report, *, final_only=False):
                        and stage["accepted_points"] > 0 for stage in status["stages"])
             or not all((run / stage["output_state"]).is_file() for stage in plan)):
         raise RuntimeError(f"{stem}: incomplete sd-sim stage sequence")
+    if tdr_format:
+        entry["tdr_output"] = require_final_tdr(status)
     return run, plan
 
 
@@ -778,6 +783,7 @@ def main():
     parser.add_argument("--linear-solver", required=True, choices=("pardiso_mkl", "umfpack", "sparselu"))
     parser.add_argument("--dg-coupling", choices=("outer", "monolithic_box"), default="outer")
     parser.add_argument("--vtu-ascii", action="store_true", help="write ASCII VTU arrays")
+    parser.add_argument("--tdr-format", choices=("hdf5",))
     args = parser.parse_args()
     if args.dg_coupling != "outer" and args.case not in (
             "transportmodels_dg_idvd", "transportmodels_dg_idvg", "singledevice_idvg_linear"):
@@ -802,6 +808,8 @@ def main():
     report = {"case": args.case, "linear_solver": args.linear_solver, "status": "incomplete", "runs": []}
     if args.vtu_ascii:
         report["vtu_ascii"] = True
+    if args.tdr_format:
+        report["tdr_format"] = args.tdr_format
     if args.case in ("transportmodels_dg_idvd", "transportmodels_dg_idvg", "singledevice_idvg_linear"):
         report["dg_coupling"] = args.dg_coupling
     print(f"Reports: {output}", flush=True)

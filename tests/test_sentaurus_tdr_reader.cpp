@@ -2,6 +2,7 @@
 #include <catch2/catch_approx.hpp>
 
 #include "vela/io/SentaurusTdrReader.h"
+#include "vela/io/SentaurusTdrWriter.h"
 
 #include <hdf5.h>
 #include <nlohmann/json.hpp>
@@ -995,6 +996,56 @@ TEST_CASE("SentaurusTdrReader exports legacy aggregate dopant fields", "[sentaur
     REQUIRE(std::stod(rows[3][0]) == Catch::Approx(3.0));
     REQUIRE(std::stod(rows[3][1]) == Catch::Approx(4.0e17));
     REQUIRE(std::stod(rows[3][2]) == Catch::Approx(1.0e16));
+}
+
+TEST_CASE("HDF5 TDR writer preserves regional nodal fields and boundary topology", "[sentaurus][tdr]")
+{
+    SentaurusTdrInventory original{
+        .coordinate_unit = "um",
+        .vertices = {{0, 0}, {1, 0}, {1, 1}, {0, 1}},
+        .regions = {
+            {.index = 0, .name = "R.Si", .material = "Silicon", .material_type = 1,
+             .type = SentaurusTdrRegionType::Material, .triangles = {{0, 1, 2}}},
+            {.index = 1, .name = "R.Ox", .material = "Oxide", .material_type = 0,
+             .type = SentaurusTdrRegionType::Material, .triangles = {{0, 2, 3}}},
+            {.index = 2, .name = "anode", .type = SentaurusTdrRegionType::Contact,
+             .edges = {{0, 1}}, .adjacent_regions = {0}},
+            {.index = 3, .name = "R.Si+R.Ox", .type = SentaurusTdrRegionType::Interface,
+             .edges = {{0, 2}}, .adjacent_regions = {0, 1}},
+        },
+        .fields = {
+            {.index = 0, .name = "ElectrostaticPotential", .region_index = 0, .location_type = 0,
+             .unit = "V", .value_count = 3, .values = {-0.5, 2.125, 3.25}},
+            {.index = 1, .name = "DopingConcentration", .region_index = 0, .location_type = 0,
+             .unit = "cm^-3", .value_count = 3, .values = {1e17, 1e16, -2e16}},
+            {.index = 2, .name = "ElectricField", .region_index = 1, .location_type = 0,
+             .unit = "V/cm", .value_count = 3, .component_count = 2, .values = {1, -2, 3, -4, 5, -6}},
+        },
+    };
+    const auto path = uniqueTempPath("vela_hdf5_plot", ".tdr");
+    writeSentaurusHdf5Tdr(path.string(), original);
+    const auto file = H5Fopen(path.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+    REQUIRE(file >= 0);
+    CHECK(H5Lexists(file, "/collection/pi/data", H5P_DEFAULT) > 0);
+    H5Fclose(file);
+    const auto actual = SentaurusTdrReader{}.readInventory(path.string());
+    std::filesystem::remove(path);
+    REQUIRE(actual.coordinate_unit == "um");
+    REQUIRE(actual.vertices.size() == 4);
+    REQUIRE(actual.regions.size() == 4);
+    CHECK(actual.regions[0].material == "Silicon");
+    CHECK(actual.regions[0].material_type == 0);
+    CHECK(actual.regions[1].triangles == original.regions[1].triangles);
+    CHECK(actual.regions[2].edges == original.regions[2].edges);
+    CHECK(actual.regions[3].adjacent_regions == std::vector<int>{0, 1});
+    REQUIRE(actual.fields.size() == 3);
+    CHECK(actual.fields[0].unit == "V");
+    CHECK(actual.fields[1].unit == "cm^-3");
+    CHECK(actual.fields[2].unit == "V*cm^-1");
+    CHECK(actual.fields[2].component_count == 2);
+    for (std::size_t i = 0; i < actual.fields.size(); ++i) {
+        CHECK(actual.fields[i].values == original.fields[i].values);
+    }
 }
 
 TEST_CASE("SentaurusTdrReader sums active dopant species when no aggregate field is present", "[sentaurus][tdr]")

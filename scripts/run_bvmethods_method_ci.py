@@ -15,6 +15,7 @@ import tempfile
 
 from analyze_sentaurus_bvmethods import first_upward_crossing
 from run_bvmethods_ci import FAMILY, check_inputs, reference_grid
+from sdevice_regression_outputs import require_final_tdr
 from sdevice_acceptance import csv_rows, finite, read_json, sha
 from vela_sdevice.orchestrator.support import write_json
 
@@ -186,6 +187,7 @@ def main():
     parser.add_argument("method", choices=METHODS)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--launcher", type=Path, required=True)
+    parser.add_argument("--tdr-format", choices=("hdf5",))
     args = parser.parse_args()
     out = args.output.resolve()
     launcher = args.launcher.resolve()
@@ -198,11 +200,15 @@ def main():
             env = dict(os.environ, VELA_PYTHON=sys.executable, VELA_BIN=str(launcher.parent),
                        VELA_LINEAR_SOLVER="pardiso_mkl", VELA_LINEAR_THREADS="1", MKL_NUM_THREADS="1",
                        MKL_THREADING_LAYER="SEQUENTIAL", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
+            command = [str(launcher), "--physical-constants-profile", "sentaurus_u2022_12",
+                       "--threads", "1", "--allow-lossy", "--exit-on-failure", "run.cmd"]
+            if args.tdr_format:
+                command.extend(("--tdr-format", args.tdr_format))
             with (out / "launch.log").open("w", encoding="utf-8") as log:
-                subprocess.run([str(launcher), "--physical-constants-profile", "sentaurus_u2022_12",
-                                "--threads", "1", "--allow-lossy", "--exit-on-failure", "run.cmd"],
-                               cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+                subprocess.run(command, cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
             report = qualify(args.method, contract, native, run)
+            if args.tdr_format:
+                report["tdr_output"] = require_final_tdr(read_json(run / "run_manifest.json"), out / "final.tdr")
         except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
             write_json(out / "qualification.json", {"passed": False, "error": str(error)})
             raise

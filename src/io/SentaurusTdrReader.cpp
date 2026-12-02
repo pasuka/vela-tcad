@@ -271,6 +271,12 @@ std::vector<SentaurusTdrRegion> readRegions(hid_t geometry)
         region.material = readStringAttribute(group.id, "material", "");
         region.material_type = readIntAttribute(group.id, "material type", -1);
         region.type = regionTypeFromInt(readIntAttribute(group.id, "type", 99));
+        for (const char* name : {"bulk 0", "bulk 1"}) {
+            const int adjacent = readIntAttribute(group.id, name, -1);
+            if (adjacent >= 0) {
+                region.adjacent_regions.push_back(adjacent);
+            }
+        }
         parseElements(region, readIntVector(group.id, "elements_0"));
         regions.push_back(std::move(region));
     }

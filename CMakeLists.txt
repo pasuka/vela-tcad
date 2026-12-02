@@ -610,6 +610,7 @@ endif()
 if(VELA_HDF5_TARGET AND VELA_ENABLE_HDF5)
     add_library(vela_sentaurus STATIC
         src/io/SentaurusTdrReader.cpp
+        src/io/SentaurusTdrWriter.cpp
     )
     target_include_directories(vela_sentaurus PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -852,6 +853,7 @@ target_link_libraries(vanoverstraeten_parameter_sweep PRIVATE vela_core)
 if(VELA_HDF5_TARGET AND VELA_ENABLE_HDF5)
     add_executable(sentaurus_import src/tools/sentaurus_import.cpp)
     target_link_libraries(sentaurus_import PRIVATE vela_sentaurus)
+    add_dependencies(sd-sim sentaurus_import)
 endif()
 
 # WP11: install only the frontend's runtime closure, never reference fixtures.
@@ -2151,6 +2153,10 @@ set_property(TEST sdevice_orchestrator APPEND PROPERTY ENVIRONMENT
     "VELA_EXAMPLE_RUNNER=$<TARGET_FILE:vela_example_runner>"
     "VELA_LAUNCHER=$<TARGET_FILE:vela>"
     "VELA_BIN=${CMAKE_CURRENT_BINARY_DIR}/bin")
+if(TARGET sentaurus_import)
+    set_property(TEST sdevice_orchestrator APPEND PROPERTY ENVIRONMENT
+        "VELA_SENTAURUS_IMPORT=$<TARGET_FILE:sentaurus_import>")
+endif()
 
 add_test(NAME sdevice_acceptance_tools
     COMMAND ${Python3_EXECUTABLE} -m unittest tests.regression.test_sdevice_acceptance)
@@ -2175,6 +2181,7 @@ set_tests_properties(sdevice_e2e_gates PROPERTIES
 vela_set_windows_msys2_test_path(sdevice_e2e_gates)
 
 include(cmake/SdsCaseLabels.cmake)
+set(_sdevice_ctest_tdr_args --tdr-format=hdf5)
 option(VELA_ENABLE_PN2D_CI "Register the full PN2D GRD/DAT numerical and modeling suite" OFF)
 if(VELA_ENABLE_PN2D_CI)
     if(NOT VELA_PHYSICAL_CONSTANTS_PROFILE STREQUAL "sentaurus_u2022_12")
@@ -2203,7 +2210,7 @@ if(VELA_ENABLE_PN2D_CI)
         endif()
         add_test(NAME pn2d_ci_${_case}
             COMMAND ${Python3_EXECUTABLE} ${_pn2d_ci_runner} ${_case} ${_pn2d_ci_args}
-                --launcher $<TARGET_FILE:sd-sim> ${_pn2d_solver_args} ${_pn2d_vtu_args})
+                --launcher $<TARGET_FILE:sd-sim> ${_pn2d_solver_args} ${_pn2d_vtu_args} ${_sdevice_ctest_tdr_args})
         set_tests_properties(pn2d_ci_${_case} PROPERTIES
             FIXTURES_REQUIRED pn2d_ci_reference LABELS "pn2d-ci;sdevice" TIMEOUT 5400)
         vela_label_sds_case(pn2d_ci_${_case})
@@ -2223,7 +2230,8 @@ if(VELA_ENABLE_PN2D_CI)
     foreach(_case IN ITEMS obtuse_delaunay obtuse_non_delaunay)
         add_test(NAME pn2d_ci_${_case}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_pn2d_obtuse_ci.py
-                ${_case} ${_pn2d_ci_args} --launcher $<TARGET_FILE:sd-sim> ${_pn2d_obtuse_solver})
+                ${_case} ${_pn2d_ci_args} --launcher $<TARGET_FILE:sd-sim>
+                ${_pn2d_obtuse_solver} ${_sdevice_ctest_tdr_args})
         set_tests_properties(pn2d_ci_${_case} PROPERTIES
             FIXTURES_REQUIRED pn2d_ci_reference LABELS "pn2d-ci;sdevice" TIMEOUT 5400 COST 375)
         vela_label_sds_case(pn2d_ci_${_case})
@@ -2256,7 +2264,7 @@ if(VELA_ENABLE_BVMETHODS_CI)
     set_tests_properties(bvmethods_ci_stage PROPERTIES FIXTURES_SETUP bvmethods_ci_inputs
         LABELS bvmethods-ci COST 265)
     add_test(NAME bvmethods_ci_full_bv COMMAND ${Python3_EXECUTABLE} ${_bvmethods_ci_runner}
-        run --output ${_bvmethods_ci_output} --launcher $<TARGET_FILE:sd-sim>)
+        run --output ${_bvmethods_ci_output} --launcher $<TARGET_FILE:sd-sim> ${_sdevice_ctest_tdr_args})
     set_tests_properties(bvmethods_ci_full_bv PROPERTIES
         FIXTURES_REQUIRED bvmethods_ci_inputs LABELS "bvmethods-ci;sdevice" TIMEOUT 5400 COST 260)
     vela_label_sds_case(bvmethods_ci_full_bv)
@@ -2266,7 +2274,7 @@ if(VELA_ENABLE_BVMETHODS_CI)
         set(_test bvmethods_ci_${_method})
         add_test(NAME ${_test} COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_bvmethods_method_ci.py ${_method}
-            --output ${_bvmethods_ci_output}/${_method} --launcher $<TARGET_FILE:sd-sim>)
+            --output ${_bvmethods_ci_output}/${_method} --launcher $<TARGET_FILE:sd-sim> ${_sdevice_ctest_tdr_args})
         set_tests_properties(${_test} PROPERTIES
             FIXTURES_REQUIRED bvmethods_ci_inputs LABELS "bvmethods-ci;sdevice" TIMEOUT 5400)
         vela_label_sds_case(${_test})
@@ -2343,7 +2351,8 @@ if(_reference_u2022_cases)
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_reference_u2022_ci.py
                 ${_case} --launcher $<TARGET_FILE:sd-sim>
                 --output ${CMAKE_CURRENT_BINARY_DIR}/reference-u2022-reports
-                --linear-solver ${_reference_u2022_solver} ${_reference_u2022_dg_args} ${_reference_u2022_vtu_args})
+                --linear-solver ${_reference_u2022_solver} ${_reference_u2022_dg_args}
+                ${_reference_u2022_vtu_args} ${_sdevice_ctest_tdr_args})
         set(_reference_u2022_timeout 2400)
         if(_case MATCHES "^transportmodels_dg_" OR _case STREQUAL "singledevice_idvg_linear")
             set(_reference_u2022_timeout 3600)
@@ -2364,10 +2373,6 @@ if(_reference_u2022_cases)
             set_property(TEST reference_u2022_${_case} PROPERTY COST ${_estimated_seconds})
         endif()
     endforeach()
-endif()
-
-if(TARGET sentaurus_import AND (VELA_ENABLE_PN2D_CI OR VELA_ENABLE_BVMETHODS_CI OR _reference_u2022_cases))
-    add_dependencies(sd-sim sentaurus_import)
 endif()
 
 option(VELA_ENABLE_SLOT_LDMOS_CI "Register the SLOT LDMOS BVDS, IdVg and IdVd sd-sim regressions" OFF)
@@ -2412,7 +2417,7 @@ if(_slot_cases)
         add_test(NAME ${_slot_test}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_slot_ldmos_ci.py
                 ${_slot_case} --cmd "${${_slot_input_var}}" --launcher "${_slot_launcher}"
-                --output "${CMAKE_CURRENT_BINARY_DIR}/slot-ldmos-reports" ${_slot_args})
+                --output "${CMAKE_CURRENT_BINARY_DIR}/slot-ldmos-reports" ${_slot_args} ${_sdevice_ctest_tdr_args})
         set_tests_properties(${_slot_test} PROPERTIES LABELS "slot-ldmos;sdevice" TIMEOUT 14400)
         vela_set_windows_msys2_test_path(${_slot_test})
     endforeach()

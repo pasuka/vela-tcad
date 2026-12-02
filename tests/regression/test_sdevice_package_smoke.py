@@ -24,6 +24,7 @@ from build_vela_sdevice_pyz import build_archive
 from tests.regression.sdevice_package_support import synthetic_cmd, isolated_environment, run
 from run_sdevice_package_e2e import verify_package, runtime_environment, controller_command
 from generate_third_party_notices import generate, BASE_LICENSES
+from sdevice_regression_outputs import require_final_tdr
 from vela_sdevice.plt import read_plt_document
 
 class OfflinePackageTests(unittest.TestCase):
@@ -334,9 +335,12 @@ class ExtractedPackageSmoke(unittest.TestCase):
                        encoding="utf-8")
         env = dict(self.env, VELA_LINEAR_SOLVER="pardiso_mkl", LD_DEBUG="libs",
                    LD_DEBUG_OUTPUT=str(work / "ld-debug"))
-        done = subprocess.run([str(self.package / "run-sd-sim"), str(cmd), "--allow-lossy", "--exit-on-failure"],
+        done = subprocess.run([str(self.package / "run-sd-sim"), str(cmd), "--allow-lossy",
+                               "--exit-on-failure", "--tdr-format=hdf5"],
                               cwd=work, env=env, capture_output=True, text=True, encoding="utf-8", timeout=90)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        manifest = work / (cmd.stem + "_vela") / "run_manifest.json"
+        require_final_tdr(json.loads(manifest.read_text(encoding="utf-8")))
         _, rows = read_plt_document(next(work.glob("*.plt")).read_text(encoding="utf-8"))
         self.assertAlmostEqual(rows[-1]["anode"]["outer_voltage_V"], 0.02)
         loaded = [Path(line.split("calling init:", 1)[1].strip()).resolve()

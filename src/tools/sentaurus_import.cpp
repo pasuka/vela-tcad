@@ -1,4 +1,5 @@
 #include "vela/io/SentaurusTdrReader.h"
+#include "vela/io/SentaurusTdrWriter.h"
 
 #include <nlohmann/json.hpp>
 
@@ -7,6 +8,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 using namespace vela;
 
@@ -65,6 +67,7 @@ nlohmann::json inventoryJson(const SentaurusTdrInventory& inventory,
             {"triangles", nlohmann::json::array()},
             {"edges", nlohmann::json::array()},
             {"points", region.points},
+            {"adjacent_regions", region.adjacent_regions},
         };
         for (const auto& triangle : region.triangles) {
             regionJson["triangles"].push_back({triangle[0], triangle[1], triangle[2]});
@@ -173,7 +176,49 @@ void usage()
            "[--field-values-json FILE] "
            "[--qualification-contract FILE --qualification-report FILE] "
            "[--coordinate-unit um|cm] "
-           "[--compensated-doping-policy reported|dominant_signed_region]\n";
+           "[--compensated-doping-policy reported|dominant_signed_region]\n"
+           "       sentaurus_import --write-hdf5-tdr SNAPSHOT.json OUTPUT.tdr\n";
+}
+
+void writeTdr(const char* inputPath, const char* outputPath)
+{
+    std::ifstream input(inputPath);
+    if (!input) {
+        throw std::runtime_error("cannot open TDR snapshot JSON");
+    }
+    nlohmann::json data;
+    input >> data;
+    SentaurusTdrInventory snapshot;
+    snapshot.coordinate_unit = "um";
+    for (const auto& coordinate : data.at("vertices")) {
+        const auto xy = coordinate.get<std::array<double, 2>>();
+        snapshot.vertices.push_back({xy[0], xy[1]});
+    }
+    for (const auto& item : data.at("regions")) {
+        SentaurusTdrRegion region;
+        region.index = item.at("index");
+        region.name = item.at("name");
+        region.type = item.at("type").get<SentaurusTdrRegionType>();
+        region.material = item.value("material", "");
+        region.triangles = item.at("triangles").get<decltype(region.triangles)>();
+        region.edges = item.at("edges").get<decltype(region.edges)>();
+        region.points = item.at("points").get<decltype(region.points)>();
+        region.adjacent_regions = item.at("adjacent_regions").get<decltype(region.adjacent_regions)>();
+        snapshot.regions.push_back(std::move(region));
+    }
+    for (const auto& item : data.at("fields")) {
+        SentaurusTdrField field;
+        field.index = static_cast<int>(snapshot.fields.size());
+        field.name = item.at("name");
+        field.region_index = item.at("region");
+        field.location_type = 0;
+        field.unit = item.at("unit");
+        field.component_count = item.at("components");
+        field.value_count = item.at("count");
+        field.values = item.at("values").get<std::vector<double>>();
+        snapshot.fields.push_back(std::move(field));
+    }
+    writeSentaurusHdf5Tdr(outputPath, snapshot);
 }
 
 } // namespace
@@ -181,6 +226,14 @@ void usage()
 int main(int argc, char** argv)
 {
     try {
+        if (argc > 1 && std::string_view(argv[1]) == "--write-hdf5-tdr") {
+            if (argc != 4) {
+                usage();
+                return 2;
+            }
+            writeTdr(argv[2], argv[3]);
+            return 0;
+        }
         std::string tdrPath;
         std::string inventoryPath;
         std::string fieldValuesPath;

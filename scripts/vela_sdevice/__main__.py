@@ -131,6 +131,8 @@ def main(argv=None):
     vtu.add_argument("--vtu-ascii", action="store_false", dest="vtu_binary", help="write ASCII VTU arrays")
     device.set_defaults(vtu_binary=True)
     device.add_argument("--plot-final-only", action="store_true")
+    device.add_argument("--tdr-format", choices=("hdf5",),
+                        help="also write the final accepted snapshot as a Sentaurus HDF5 TDR v16")
     # parse_known_args allows reserved options with version/count operands to
     # report their actual unsupported capability before ordinary usage errors.
     options, unknown = parser.parse_known_args(argv)

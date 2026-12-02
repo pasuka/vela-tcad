@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 
+from sdevice_regression_outputs import require_final_tdr
 from vela_sdevice.cmd_parser import parse_cmd_file
 
 
@@ -178,6 +179,7 @@ def main():
     parser.add_argument("--launcher", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--default-par", type=Path)
+    parser.add_argument("--tdr-format", choices=("hdf5",))
     args = parser.parse_args()
     cmd = args.cmd.resolve(strict=True)
     launcher = args.launcher.resolve(strict=True)
@@ -190,6 +192,8 @@ def main():
     shutil.copytree(cmd.parent, work, dirs_exist_ok=True, ignore=shutil.ignore_patterns(cmd.stem + "_vela"))
     env = dict(os.environ, VELA_PYTHON=sys.executable, VELA_BIN=str(launcher.parent))
     command = [str(launcher), "--exit-on-failure", "--keep-intermediate", "--threads", "1"]
+    if args.tdr_format:
+        command.extend(("--tdr-format", args.tdr_format))
     if args.default_par:
         defaults = args.default_par.resolve(strict=True)
         if defaults.is_relative_to(cmd.parent):
@@ -204,6 +208,9 @@ def main():
               file=sys.stderr)
         return 1
     qualify(args.case, work / cmd.name)
+    if args.tdr_format:
+        export = require_final_tdr(read_json(work / (cmd.stem + "_vela") / "run_manifest.json"))
+        print(f"SLOT LDMOS {args.case} final TDR: {export['path']}")
     return 0
 
 

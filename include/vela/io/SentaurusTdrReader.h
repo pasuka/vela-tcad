@@ -28,6 +28,7 @@ struct SentaurusTdrRegion {
     std::vector<std::array<std::size_t, 3>> triangles;
     std::vector<std::array<std::size_t, 2>> edges;
     std::vector<std::size_t> points;
+    std::vector<int> adjacent_regions;
 };
 
 struct SentaurusTdrField {

@@ -377,15 +377,18 @@ def _doping_from_datasets(datasets: dict, node_ids: Sequence[int], zero: float |
 # --- TDR path ------------------------------------------------------------------------------
 
 def _load_tdr(tdr_path: Path, importer: Optional[str], work_dir: Path,
-              *, doping_policy=None, decimal_doping=False) -> dict:
+              *, doping_policy=None, decimal_doping=False, capture_geometry=False) -> dict:
     command = find_importer(importer)
     if command is None:
         raise MeshImportError("E402", "no sentaurus_import executable available for .tdr grids "
                               "(set VELA_SENTAURUS_IMPORT or build sentaurus_import)")
     export_dir = work_dir / "tdr_export"
     export_dir.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run([*command, "--tdr", str(tdr_path), "--export-dir", str(export_dir),
-                           "--compensated-doping-policy", "reported"], capture_output=True, text=True)
+    args = [*command, "--tdr", str(tdr_path), "--export-dir", str(export_dir),
+            "--compensated-doping-policy", "reported"]
+    if capture_geometry:
+        args.extend(("--inventory-json", str(export_dir / "plot_inventory.json")))
+    proc = subprocess.run(args, capture_output=True, text=True)
     if proc.returncode != 0:
         raise MeshImportError("E402", f"sentaurus_import failed ({proc.returncode}): {proc.stderr.strip()[:400]}")
     model = _load_export_dir(export_dir)
@@ -627,7 +630,7 @@ def _write_outputs(model: dict, grid_path: Path, out_dir: Path) -> dict:
 
 def import_grid(grid_path: os.PathLike, out_dir: os.PathLike, *, importer: Optional[str] = None,
                 decimal_doping: bool = False, decimal_coordinates: bool = False,
-                doping_policy: Optional[DopingPolicy] = None) -> dict:
+                doping_policy: Optional[DopingPolicy] = None, capture_geometry: bool = False) -> dict:
     """Convert a Sentaurus grid into mesh.json / doping.csv / mesh_qualification.json in ``out_dir``."""
     grid_path = Path(grid_path)
     out_dir = Path(out_dir)
@@ -638,7 +641,8 @@ def import_grid(grid_path: os.PathLike, out_dir: os.PathLike, *, importer: Optio
         model = _load_dfise(grid_path, decimal_doping=decimal_doping,
                             decimal_coordinates=decimal_coordinates, doping_policy=doping_policy)
     elif suffix == ".tdr":
-        model = _load_tdr(grid_path, importer, out_dir, doping_policy=doping_policy, decimal_doping=decimal_doping)
+        model = _load_tdr(grid_path, importer, out_dir, doping_policy=doping_policy,
+                          decimal_doping=decimal_doping, capture_geometry=capture_geometry)
     else:
         raise MeshImportError("E114", f"Grid file '{grid_path.name}' has an unsupported extension (expected .tdr or .grd)")
     if not model["triangles"]:

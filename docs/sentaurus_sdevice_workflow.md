@@ -345,6 +345,18 @@ profile, and byte-level SHA-256 for the CMD and the input files read during
 preparation under `input_files`. The existing top-level `sha256` remains the
 normalized CMD hash used by stage output metadata.
 
+`sd-sim --tdr-format=hdf5 device.cmd` writes one additional Sentaurus HDF5
+TDR v16 next to the final VTU, using the same basename. It exports the
+final accepted field snapshot after the run, including materials, contacts
+and available input interfaces. Nodal scalars and in-plane vectors use
+Float64 display precision and carry TDR unit metadata. The existing PLT,
+VTU, PVD and restart archives retain their roles. No Sentaurus installation
+is required to write the file. This option requires a build with
+`sentaurus_import` and HDF5 enabled; a `--check` run writes no TDR.
+The manifest records the TDR path, stage, accepted point and electrode
+voltages under `tdr_output`. A failed writer reports E602 and leaves the
+other published results available.
+
 PN2D voltage-sweep CI uses the `stage_vtk_bias_points` sidecar field to limit
 stage VTU output. Each key is a zero-based executable stage index encoded
 as a string, and each value lists existing voltage targets for that stage

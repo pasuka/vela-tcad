@@ -27,6 +27,8 @@ from ..mesh_import.doping import DopingPolicy
 from ..resources import resource_root
 from .. import schema_validator as sv
 from .outputs import OutputPublisher, accepted_records
+from .tdr import write_final_tdr
+from ..output_metadata import vtu_metadata
 from .extended_stage import control_decimal, read_accepted_extended_stage, verify_extended_stage_parent
 from .arithmetic_input import collect_effective_doping, collect_input, collect_slot_input
 from .slot_ialmob import bind_slot_stage_inputs, check_slot_effective_doping, stage_slot_decimal_material
@@ -262,6 +264,9 @@ class DeviceRun:
                 raise
             importer = executable("sentaurus_import", location)
             grid_path = self.cmd.parent / self.ir["files"]["grid"]["resolved"]
+            export_tdr = bool(getattr(self.options, "tdr_format", None)) and not self.options.check
+            if export_tdr and importer is None:
+                raise RunError("E202", "--tdr-format=hdf5 requires the native sentaurus_import executable")
             if doping_file := self.ir["files"].get("doping"):
                 declared = self.cmd.parent / doping_file["resolved"]
                 sources = {grid_path.resolve(), grid_path.with_suffix(".dat").resolve()} if grid_path.suffix.lower() == ".grd" else {grid_path.resolve()}
@@ -282,7 +287,8 @@ class DeviceRun:
             decimal_mesh = strict_extended80 and slot_context is None
             mesh = import_grid(grid_path, self.work,
                                importer=importer[0] if importer else None,
-                               decimal_doping=decimal_mesh, decimal_coordinates=decimal_mesh, doping_policy=policy)
+                               decimal_doping=decimal_mesh, decimal_coordinates=decimal_mesh,
+                               doping_policy=policy, capture_geometry=export_tdr)
             inputs = self.manifest["input_files"]
             source = mesh["source"]
             inputs["grid"] = {"path": source["grid_file"], "sha256": source["sha256"]}
@@ -457,6 +463,22 @@ class DeviceRun:
                         self._write_plan()
                         if strict_extended80:
                             self._require_extended80(runner)
+                if export_tdr:
+                    snapshot = self.publisher.last_vtu
+                    target = self.cmd.parent / Path(self.result.stage_plan["outputs"]["final_vtu"]).with_suffix(".tdr")
+                    if target.resolve() == grid_path.resolve():
+                        raise RunError("E602", f"TDR output '{target.name}' would overwrite the input grid")
+                    if snapshot is None or not snapshot.name.startswith(f"stage{index:02d}_"):
+                        raise RunError("E602", "Cannot export TDR: the final stage has no accepted field snapshot")
+                    metadata = vtu_metadata(snapshot) or {}
+                    if metadata.get("PointIndex") != len(records) - 1:
+                        raise RunError("E602", "Cannot export TDR: field snapshot is older than the final accepted point")
+                    write_final_tdr(snapshot, self.work, mesh, importer, target, lambda: self.interrupted)
+                    self.publisher.outputs.add(str(target))
+                    self.manifest["tdr_output"] = {"format": "hdf5", "version": 16, "path": str(target),
+                                                   "stage": index, "accepted_point_index": len(records) - 1,
+                                                   "electrode_voltages_V": voltages}
+                    self.log("INFO", f"Final HDF5 TDR: {target}")
         except (DeckEmitError, MaterialsError, MeshImportError) as error:
             exit_code = self._failure(RunError(error.message_id, getattr(error, "message", str(error))))
         except RunError as error:

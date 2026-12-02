@@ -14,6 +14,7 @@ import tempfile
 
 from compare_reference_curves import interpolate_at
 from sdevice_acceptance import GATE_FIXTURES, REPO, csv_rows, finite, read_json, sha
+from sdevice_regression_outputs import require_final_tdr
 from reference_artifacts import decks_equivalent
 from vela_sdevice.orchestrator.support import write_json
 from vela_sdevice.plt import read_plt_document
@@ -182,7 +183,7 @@ NUMERICAL_CONTROLS = {
 }
 
 
-def run_case(output, launcher, numerical_control=None):
+def run_case(output, launcher, numerical_control=None, *, tdr_format=None):
     library = os.environ.get('VELA_MKL_RT_LIBRARY') or os.environ.get('VELA_MKL_RT_DLL')
     if not library or not Path(library).is_absolute() or not Path(library).is_file():
         raise ValueError('Set VELA_MKL_RT_LIBRARY to the absolute path of the installed oneMKL runtime')
@@ -205,10 +206,15 @@ def run_case(output, launcher, numerical_control=None):
                    VELA_LINEAR_SOLVER='pardiso_mkl', VELA_LINEAR_THREADS='1', MKL_NUM_THREADS='1',
                    MKL_THREADING_LAYER='SEQUENTIAL', OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1')
         try:
+            command = [str(launcher), *sdevice_arguments(), DECK]
+            if tdr_format:
+                command.extend(('--tdr-format', tdr_format))
             with (output / 'full-bv.log').open('w', encoding='utf-8') as log:
-                subprocess.run([str(launcher), *sdevice_arguments(), DECK],
-                               cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+                subprocess.run(command, cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
             report = qualify(run, work / 'n5_des.plt')
+            if tdr_format:
+                report['tdr_output'] = require_final_tdr(read_json(run / 'run_manifest.json'),
+                                                        output / 'full-bv.tdr')
         except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
             write_json(output / 'full-bv.json', {'passed': False, 'error': str(error)})
             raise
@@ -234,6 +240,7 @@ def main():
     parser.add_argument('--numerical-control', choices=NUMERICAL_CONTROLS)
     parser.add_argument('--tdx', help='TDX executable name or path')
     parser.add_argument('--tdr', type=Path)
+    parser.add_argument('--tdr-format', choices=('hdf5',))
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     if args.action == 'stage':
@@ -243,7 +250,8 @@ def main():
     else:
         if args.launcher is None:
             parser.error('--launcher is required for run')
-        run_case(args.output.resolve(), args.launcher.resolve(), args.numerical_control)
+        run_case(args.output.resolve(), args.launcher.resolve(), args.numerical_control,
+                 tdr_format=args.tdr_format)
 
 
 if __name__ == '__main__':

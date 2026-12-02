@@ -864,6 +864,34 @@ raise SystemExit(code)
         self.assert_exit(0, done)
         self.assertTrue((self.root / "final_des.vtu").is_file())
 
+    def test_real_launcher_exports_only_the_final_accepted_tdr(self):
+        runner = os.environ.get("VELA_EXAMPLE_RUNNER")
+        launcher = os.environ.get("VELA_LAUNCHER")
+        importer = os.environ.get("VELA_SENTAURUS_IMPORT")
+        if not all(path and Path(path).is_file() for path in (runner, launcher, importer)):
+            self.skipTest("Native launcher, runner and TDR helper required")
+        root = self.root / ("tdr " + chr(0x4e2d))
+        root.mkdir()
+        cmd = inputs(root, fixture=True)
+        env = dict(self.env, VELA_EXAMPLE_RUNNER=runner, VELA_SENTAURUS_IMPORT=importer,
+                   PYTHONPATH="", VELA_PYTHON=sys.executable)
+        env.pop("VELA_SDEVICE_PYZ", None)
+        args = [launcher, "device", str(cmd), "--allow-lossy", "--tdr-format=hdf5",
+                "--no-keep-intermediate", *self.runner_constants_args(runner)]
+        for options in (["--check"], []):
+            done = subprocess.run(args + options, cwd=root, env=env, capture_output=True, text=True,
+                                  encoding="utf-8", timeout=30)
+            self.assert_exit(0, done)
+            if options:
+                self.assertFalse(list(root.glob("*.tdr")))
+        tdr, = root.glob("*.tdr")
+        self.assertEqual(tdr.read_bytes()[:8], bytes.fromhex("894844460d0a1a0a"))
+        manifest = json.loads((root / "device_des_vela/run_manifest.json").read_text())
+        self.assertEqual(manifest["tdr_output"]["path"], str(tdr))
+        self.assertEqual(manifest["tdr_output"]["stage"], manifest["stages"][-1]["index"])
+        self.assertTrue(tdr.with_suffix(".vtu").is_file())
+        self.assertFalse(list(root.glob(".tdr-*")))
+
     def test_real_runner_current_save_load_chain(self):
         runner = os.environ.get("VELA_EXAMPLE_RUNNER")
         if not runner or not Path(runner).is_file():

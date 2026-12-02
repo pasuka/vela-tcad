@@ -97,6 +97,13 @@ VTUs by less than 20% in each of those cases. The synthetic PN2D concurrency
 matrix also uses ASCII. Its encoding-equivalence test exercises the binary
 default and both explicit encoding flags.
 
+CTest enables `--tdr-format=hdf5` for the PN2D, BVMethods, U-2022.12
+device reference and SLOT LDMOS simulation cases. Each successful
+simulation validates the HDF5 signature and the final accepted stage, point
+and electrode biases in the run manifest. PN2D and BVMethods runners that
+use temporary case directories retain the TDR in their report directory.
+The package's RHEL 8 PARDISO smoke also checks final TDR export.
+
 ## PN2D Release regression
 
 The `CI` workflow includes PN2D in the full Release CTest run on every push and

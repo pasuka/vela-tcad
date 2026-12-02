@@ -337,6 +337,11 @@ SentaurusTdrInventory readOgawaTdr(const std::string& filename)
         if (data.contains("material type")) {
             region.material_type = archive.integer(data, "material type");
         }
+        for (const char* name : {"bulk 0", "bulk 1"}) {
+            if (data.contains(name)) {
+                region.adjacent_regions.push_back(archive.integer(data, name));
+            }
+        }
         regionNodeCounts.push_back(readElements(archive, data, inventory.vertices.size(), region));
         require(type == 0 ? !region.triangles.empty() :
                 region.triangles.empty() && (!region.edges.empty() || !region.points.empty()),

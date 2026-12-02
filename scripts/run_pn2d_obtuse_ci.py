@@ -16,16 +16,19 @@ import tempfile
 from create_obtuse_dfise_probe import replace_vertex
 from run_pn2d_ci import ARCHIVE, campaign, select_field_snapshots, stage_inputs
 import sdevice_acceptance as acceptance
+from sdevice_regression_outputs import require_final_tdr
 
 
 def checksum(path):
     return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
-def frontend(launcher, work, deck, env, *, expected_exit, check=False):
+def frontend(launcher, work, deck, env, *, expected_exit, check=False, tdr_format=None):
     command = [str(launcher), "--threads", "1", "--exit-on-failure", "--plot-final-only", "--keep-intermediate"]
     if check:
         command.append("--check")
+    if tdr_format:
+        command.extend(("--tdr-format", tdr_format))
     command.append(deck)
     log = work / "frontend.log"
     with log.open("wb") as stream:
@@ -79,7 +82,7 @@ def run(args):
         raise ValueError("The modified mesh must fail the PN2D input qualification gate")
 
     select_field_snapshots(inputs, deck, "bv", None, None)
-    run = frontend(args.launcher, inputs, deck, env, expected_exit=0)
+    run = frontend(args.launcher, inputs, deck, env, expected_exit=0, tdr_format=args.tdr_format)
     qualification = acceptance.read_json(run / "mesh_qualification.json")
     if qualification["angles"]["obtuse_element_count"] != shape["obtuse_triangles"]:
         raise ValueError("The mesh no longer has the pinned obtuse triangle count")
@@ -109,12 +112,15 @@ def run(args):
     current = acceptance.curve_metrics(native, candidate, limits, contract)
     knee = acceptance.breakdown_knee_metrics(native, candidate, limits["breakdown_check"])
     passed = worst <= .01 and current["status"] == knee["status"] == "pass"
-    campaign.write_json(work / "result.json", {
+    result = {
         "passed": passed, "qualified_mesh": args.case, "unqualified_guard": "E407",
         "matched_nonzero_bias_count": len(native),
         "max_relative_current_error": worst, "max_allowed_relative_current_error": .01,
         "curve": current, "knee": knee,
-    })
+    }
+    if args.tdr_format:
+        result["tdr_output"] = require_final_tdr(manifest)
+    campaign.write_json(work / "result.json", result)
     print(f"PN2D {args.case}: maximum relative current error {worst:.4%}. Report: {work / 'result.json'}")
     return 0 if passed else 1
 
@@ -126,4 +132,5 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--launcher", type=lambda path: Path(path).resolve(strict=True), required=True)
     parser.add_argument("--linear-solver", choices=("sparselu", "umfpack"), default="sparselu")
+    parser.add_argument("--tdr-format", choices=("hdf5",))
     raise SystemExit(run(parser.parse_args()))
