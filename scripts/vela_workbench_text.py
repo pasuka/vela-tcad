@@ -12,7 +12,7 @@ Use Device type to filter the sample list. Select a case and choose File → Ope
 
 Use + and − on the plot toolbars to zoom around the center. In rectangle zoom mode, drag with the left button to zoom in or with the right button to zoom out. Home restores the original view. In Curve, choose inner or outer voltage, axis scales, line style and markers. Log scales omit non-positive values.
 
-In the Mesh and Final Field toolbars, use ↶, ↷ or 0° to rotate or reset both views. Use Regions to show or hide individual regions in both views. Show Boundaries overlays the device outline and the interfaces between regions. In Final Field, select a field and turn on Show Mesh to overlay the triangle edges.
+In the Mesh and Final Field toolbars, use ↶, ↷ or 0° to rotate or reset both views. Use Regions to show or hide individual regions in both views. Select Boundaries to overlay the device outline and the interfaces between regions. In Final Field, select a field and turn on Mesh to overlay the triangle edges.
 
 Find run files and settings
 Use the Log tab for the main run log and the Sentaurus Script tab for read-only syntax highlighting of the original input. File → Open Run Folder opens the full set of artifacts. Change the language or open the configuration file from Settings.
@@ -28,7 +28,7 @@ GUIDE_ZH = """SDS 使用文档
 
 绘图工具栏的 +、− 围绕图形中心缩放。启用框选缩放后，左键拖框放大，右键拖框缩小。房子图标恢复初始视图。在曲线工具栏可切换内压和外压、X/Y 轴比例、线型和标记。对数坐标会省略非正数。
 
-「网格」和「末态云图」页的绘图工具栏中，↶、↷ 和 0° 可同步旋转或复位两页视图。使用「区域」下拉菜单可在两页同步显示或隐藏各区域。勾选「显示边界」可叠加器件外轮廓和区域交界线。在末态云图页可选择物理量，也可勾选「显示网格」叠加三角单元边线。
+「网格」和「末态云图」页的绘图工具栏中，↶、↷ 和 0° 可同步旋转或复位两页视图。使用「区域」下拉菜单可在两页同步显示或隐藏各区域。勾选「边界」可叠加器件外轮廓和区域交界线。在末态云图页可选择物理量，也可勾选「网格」叠加三角单元边线。
 
 查找文件和设置
 在「日志」页可查看主日志，在「Sentaurus 脚本」页可只读查看和复制带高亮的原始输入。从「文件 → 打开运行目录」可查看完整输出。从「设置」菜单可切换语言或打开配置文件。
@@ -111,6 +111,7 @@ ZH = {
     "Hide All": "隐藏全部",
     "Region {}": "区域 {}",
     "Show Boundaries": "显示边界",
+    "Boundaries": "边界",
     "Original Sentaurus input · read only": "原始 Sentaurus 输入 · 只读",
     "Original script unavailable. Prepare a new case catalog.":
         "当前算例库缺少原始脚本，请重新准备算例库。",
@@ -134,7 +135,6 @@ ZH = {
     "{} inner voltage (V)": "{}内电压 (V)",
     "{} outer voltage (V)": "{}外电压 (V)",
     "Anode total current (A/µm)": "阳极总电流 (A/µm)",
-    "{} outer voltage {:.6g} V": "{} 外电压 {:.6g} V",
     "Swept terminal current (A/µm)": "扫描端子电流 (A/µm)",
     "Stage {} · {}": "第 {} 阶段 · {}",
     "Last accepted point": "最后接受点",

@@ -298,26 +298,26 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         return controls
 
     def size_toolbar_row(navigation, controls):
-        row_height = max(widget.winfo_reqheight() for widget in controls.pack_slaves())
+        row_height = max(widget.winfo_reqheight() for widget in controls.grid_slaves())
         navigation.configure(height=int(navigation.cget("height")) + row_height + 4)
 
-    def plot_picker(controls, label, width, command):
+    def plot_picker(controls, column, label, width, command):
         heading = tk.Label(controls, text=tr(label), background=controls.cget("background"), foreground=ink)
-        heading.pack(side="left", padx=(0, 4))
+        heading.grid(row=0, column=column, padx=(0, 3))
         picker = ttk.Combobox(controls, state="readonly", width=width)
-        picker.pack(side="left", padx=(0, 8))
+        picker.grid(row=0, column=column + 1, sticky="ew", padx=(0, 6))
+        controls.columnconfigure(column + 1, weight=width)
         picker.bind("<<ComboboxSelected>>", command)
+        add_tooltip(picker, picker.get)
         return heading, picker
 
     def add_curve_tools(navigation):
         controls = plot_toolbar_row(navigation)
-        for label, _, width in curve_options:
-            curve_pickers[label] = plot_picker(controls, label, width, select_curve_axes)
+        for index, (label, _, width) in enumerate(curve_options):
+            curve_pickers[label] = plot_picker(controls, index * 2, label, width, select_curve_axes)
+        for index, (label, _, width) in enumerate(curve_style_options, len(curve_options)):
+            curve_style_pickers[label] = plot_picker(controls, index * 2, label, width, select_curve_style)
         size_toolbar_row(navigation, controls)
-        appearance = plot_toolbar_row(navigation)
-        for label, _, width in curve_style_options:
-            curve_style_pickers[label] = plot_picker(appearance, label, width, select_curve_style)
-        size_toolbar_row(navigation, appearance)
 
     def add_geometry_tools(navigation, tab):
         nonlocal field_heading, field_picker, mesh_toggle
@@ -331,19 +331,19 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         regions = ttk.Menubutton(controls, text=tr("Regions"))
         menu = tk.Menu(regions, tearoff=False)
         regions.configure(menu=menu)
-        regions.pack(side="left", padx=(0, 8))
-        boundaries = ttk.Checkbutton(controls, text=tr("Show Boundaries"), variable=show_boundaries,
+        regions.grid(row=0, column=0, padx=(0, 6))
+        boundaries = ttk.Checkbutton(controls, text=tr("Boundaries"), variable=show_boundaries,
                                       style="PlotToolbar.TCheckbutton", command=update_geometry)
-        boundaries.pack(side="left")
+        boundaries.grid(row=0, column=1, padx=(0, 6))
+        add_tooltip(boundaries, lambda: tr("Show Boundaries"))
         geometry_controls[tab] = regions, menu, boundaries
-        size_toolbar_row(navigation, controls)
         if tab == cloud_tab:
-            controls = plot_toolbar_row(navigation)
-            field_heading, field_picker = plot_picker(controls, "Field", 26, draw_field)
-            mesh_toggle = ttk.Checkbutton(controls, text=tr("Show Mesh"), variable=show_field_mesh,
+            field_heading, field_picker = plot_picker(controls, 2, "Field", 26, draw_field)
+            mesh_toggle = ttk.Checkbutton(controls, text=tr("Mesh"), variable=show_field_mesh,
                                           style="PlotToolbar.TCheckbutton", command=update_geometry)
-            mesh_toggle.pack(side="left")
-            size_toolbar_row(navigation, controls)
+            mesh_toggle.grid(row=0, column=4)
+            add_tooltip(mesh_toggle, lambda: tr("Show Mesh"))
+        size_toolbar_row(navigation, controls)
 
     placeholders = {}
     for tab, message in (
@@ -413,7 +413,6 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
     close_notice = False
     remembered_log = None
     field = None
-    field_terminal = None
     field_keys = []
     field_revision = None
     field_error = None
@@ -619,11 +618,7 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         unit = field.metadata.get(f"Unit:{name}", "")
         cloud_figure.colorbar(image, ax=axes, label=unit, fraction=.055, pad=.03, panchor=False)
         stopped = field.metadata.get("GoalReached", field.metadata.get("goal_reached")) == 0
-        bias = field.metadata.get(f"{field_terminal}_OuterVoltage_V")
-        title = tr("Last accepted point" if stopped else "Final state")
-        if bias is not None:
-            title += "\n" + tr("{} outer voltage {:.6g} V", tr(field_terminal.capitalize()), bias)
-        axes.set_title(title, fontsize="medium")
+        axes.set_title(tr("Last accepted point" if stopped else "Final state"), fontsize="medium")
         finish_plot(cloud_tab)
 
     def refresh(_event=None):
@@ -680,7 +675,7 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         if tab == curve_tab:
             draw_curve(curve_path, work, stages, curve_files)
         else:
-            draw_mesh_or_field(tab, field_path, field_stamp, mesh_path, mesh_stamp, stages)
+            draw_mesh_or_field(tab, field_path, field_stamp, mesh_path, mesh_stamp)
 
     def file_stamp(path):
         try:
@@ -815,15 +810,15 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         axes.set(xlim=updated[0], ylim=updated[1])
         finish_plot(tab)
 
-    def draw_mesh_or_field(tab, field_path, field_stamp, mesh_path, mesh_stamp, stages):
-        nonlocal field, field_keys, field_terminal, field_revision, field_error
+    def draw_mesh_or_field(tab, field_path, field_stamp, mesh_path, mesh_stamp):
+        nonlocal field, field_keys, field_revision, field_error
         nonlocal mesh_topology, region_labels
         revision = (field_path, field_stamp, mesh_path, mesh_stamp) if field_stamp is not None else None
         if revision != field_revision:
             selected = {key: value.get() for key, value in region_visibility.items()
                         if revision and field_revision and revision[0] == field_revision[0]}
             field_revision = revision
-            field = field_terminal = field_error = None
+            field = field_error = None
             geometry_artists.clear()
             region_visibility.clear()
             if revision:
@@ -839,15 +834,6 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
                 if field.region_ids is not None:
                     for region_id in sorted(set(field.region_ids.tolist())):
                         region_visibility[region_id] = tk.BooleanVar(root, value=selected.get(region_id, True))
-                stage_index = int(field.metadata.get("Stage", -1))
-                if 0 <= stage_index < len(stages):
-                    field_terminal = (stages[stage_index].get("sweep") or {}).get("contact")
-                if field_terminal is None:
-                    field_terminal = next(
-                        (name.removesuffix("_OuterVoltage_V") for name in field.metadata
-                         if name.endswith("_OuterVoltage_V") and name != "Cathode_OuterVoltage_V"),
-                        None,
-                    )
         if tab == mesh_tab:
             if field:
                 _, _, mesh = show_plot(mesh_tab)
@@ -981,11 +967,11 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
             for label, (heading, _) in pickers.items():
                 heading.configure(text=tr(label))
         if field_picker is not None:
-            mesh_toggle.configure(text=tr("Show Mesh"))
+            mesh_toggle.configure(text=tr("Mesh"))
             field_heading.configure(text=tr("Field"))
         for regions, _, boundaries in geometry_controls.values():
             regions.configure(text=tr("Regions"))
-            boundaries.configure(text=tr("Show Boundaries"))
+            boundaries.configure(text=tr("Boundaries"))
         script_heading.configure(text=tr("Original Sentaurus input · read only"))
         headline.configure(text=progress_text())
         refresh()
