@@ -118,6 +118,34 @@ use recursive SCP and may overwrite files at the selected destination. Source
 snapshots and job outputs remain until explicitly cleaned up. `-DryRun` prints
 resolved commands and can expose local/private paths; do not publish its output.
 
+## Grouped Sentaurus Workbench validation
+
+Use [the grouped runner](../scripts/run_sentaurus_workbench_validation.py) on
+the Vela VM to replay the archived 41-case device campaign in eight Workbench
+2024 projects. Provide a prepared case archive directory containing
+`cases/<group>/<case>/attempts/`, a working Bash-tool Workbench project template,
+and a relocatable RHEL 8 sd-sim package with HDF5 TDR support. Run the following
+in the Sentaurus environment with Python 3.12 or later, using absolute paths.
+The source snapshot provides the Vela readers used for comparison.
+
+```bash
+runner=/path/to/vela/scripts/run_sentaurus_workbench_validation.py
+run_root=/path/to/new/campaign
+python3 "$runner" prepare "$run_root" /path/to/case-archive \
+  /path/to/template /path/to/vela-rhel8.tar.gz /path/to/vela-source \
+  "$(command -v gsub)" /path/to/pilot-job
+python3 "$runner" submit "$run_root" --wait-for-pilot
+python3 "$runner" summary "$run_root"
+```
+
+`--wait-for-pilot` requires a passing `exit-code` in the supplied pilot job
+directory. Use `submit --groups GROUP` to select a project and
+`submit --remaining` to replay unfinished nodes after a submission has stopped.
+The runner compares PLT curves and final VTU fields against the recorded
+baseline, reads back the final HDF5 TDR, and writes `summary.json`. Open a
+directory under `projects/` in Workbench. Each node records its result path
+in `n<N>_sd_sim_results.txt`, including the logs and per-case comparison.
+
 ## Future chats and verification
 
 Use the configured SSH alias and private profile; do not print their contents in
