@@ -10,11 +10,13 @@ import posixpath
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zipfile
 
 from generate_third_party_notices import generate
+from package_vela_rhel import add_rhel_runtime, conda_notices, audit_rhel_glibc
 
 LINUX_SYSTEM_LIBRARIES = re.compile(r"^(ld-linux.*|lib(c|m|pthread|dl|rt|resolv|util)\.so.*)$")
 
@@ -33,7 +35,7 @@ def tar_permissions(item):
         item.mode = 0o755
     elif item.isfile():
         name = PurePosixPath(item.name)
-        executable = (item.name in ("vela/vela", "vela/bin/vela", "vela/sd-sim", "vela/bin/sd-sim", "vela/bin/vela_example_runner", "vela/bin/vela_example_runner_extended80", "vela/bin/sentaurus_import")
+        executable = (item.name in ("vela/vela", "vela/bin/vela", "vela/sd-sim", "vela/bin/sd-sim", "vela/bin/vela_example_runner", "vela/bin/vela_example_runner_extended80", "vela/bin/sentaurus_import", "vela/run-sd-sim")
                       or item.name.startswith("vela/bin/python/bin/") or ".so" in name.name)
         item.mode = 0o755 if executable else 0o644
     return item
@@ -91,8 +93,12 @@ def distribution_platform():
     if os.name == "nt":
         return "win64"
     info = platform.freedesktop_os_release()
+    if info.get("ID") == "rhel" and info.get("VERSION_ID", "").split(".")[0] == "8":
+        if platform.machine() != "x86_64":
+            raise ValueError("RHEL 8 package requires x86_64")
+        return "rhel8-x86_64"
     if info.get("ID") != "ubuntu" or info.get("VERSION_ID") != "26.04":
-        raise ValueError("Ubuntu package must be built on Ubuntu 26.04")
+        raise ValueError("Linux packaging requires Ubuntu 26.04 or RHEL 8")
     if platform.machine() != "x86_64":
         raise ValueError("Ubuntu package requires x86_64")
     return "ubuntu26.04-x86_64"
@@ -118,14 +124,14 @@ def linux_dynamic_elf_files(stage):
             yield path, table
 
 
-def collect_linux_runtime_dependencies(stage):
+def collect_linux_runtime_dependencies(stage, library_dirs=()):
     """Complete Python's non-glibc closure, beyond CMake's C++ install set."""
     stage = stage.resolve()
     env = dict(os.environ)
     for key in ("LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT"):
         env.pop(key, None)
     # Assembly-time lookup only; shipped objects receive their own RUNPATH.
-    env["LD_LIBRARY_PATH"] = str(stage / "bin/python/lib") + ":" + str(stage / "lib")
+    env["LD_LIBRARY_PATH"] = ":".join(map(str, (stage / "bin/python/lib", stage / "lib", *library_dirs)))
     copied = []
     for path, _ in linux_dynamic_elf_files(stage):
         table = subprocess.check_output(["ldd", str(path)], text=True, env=env)
@@ -227,11 +233,25 @@ def audit(stage):
     return names
 
 def package(args):
-    build, python_archive, output = args.build_dir.resolve(), args.python_archive.resolve(), args.output_dir.resolve()
-    actual = sha256(python_archive)
-    if actual != args.python_sha256.lower():
-        raise ValueError(f"Python archive SHA-256 mismatch: {actual}")
+    build, output = args.build_dir.resolve(), args.output_dir.resolve()
+    python_archive = args.python_archive.resolve() if args.python_archive else None
+    python_info = {}
+    if python_archive:
+        actual = sha256(python_archive)
+        if not args.python_sha256 or actual != args.python_sha256.lower():
+            raise ValueError(f"Python archive SHA-256 mismatch: {actual}")
+        python_info = {"python_archive": python_archive.name, "python_sha256": actual}
     system = distribution_platform()
+    if getattr(args, "target", None) and args.target != system:
+        raise ValueError(f"Requested target {args.target} requires a matching build host, found {system}")
+    rhel = system == "rhel8-x86_64"
+    conda = getattr(args, "conda_prefix", None)
+    if rhel:
+        if conda is None or any((python_archive, args.python_sha256, args.python_license_dir)):
+            raise ValueError("RHEL 8 packaging requires --conda-prefix in place of Python archive options")
+        conda = conda.resolve()
+    elif conda is not None or not all((python_archive, args.python_sha256, args.python_license_dir)):
+        raise ValueError("Windows and Ubuntu packaging require the Python archive, checksum and license directory")
     output.mkdir(parents=True, exist_ok=True)
     # POSIX Python distributions contain case-sensitive paths and symlinks.
     # Use native /tmp even when the output directory is a Windows-mounted tree.
@@ -243,40 +263,53 @@ def package(args):
         for name in ("vela", "sd-sim", "vela_example_runner", "sentaurus_import"):
             if not (stage / "bin" / (name + suffix)).is_file():
                 raise ValueError(f"Missing required executable {name}; build with detected HDF5/TDR support")
-        unpack_python(python_archive, stage / "bin/python", system)
-        # install_only / embeddable archives omit some static-library notices.
-        # Supply the matching upstream license bundle offline as well.
-        if not (args.python_license_dir / "LICENSE.openssl-3.txt").is_file():
-            raise ValueError("Python license directory must include LICENSE.openssl-3.txt")
-        shutil.copytree(args.python_license_dir, stage / "bin/python/licenses")
-        extra_linux_libraries = (collect_linux_runtime_dependencies(stage)
+        if rhel:
+            python_info = add_rhel_runtime(stage, build, conda)
+            python_info["python_executable_sha256"] = sha256(conda / "bin/python3.12")
+        else:
+            unpack_python(python_archive, stage / "bin/python", system)
+            # Minimal embeddable archives omit some static-library notices.
+            if not (args.python_license_dir / "LICENSE.openssl-3.txt").is_file():
+                raise ValueError("Python license directory must include LICENSE.openssl-3.txt")
+            shutil.copytree(args.python_license_dir, stage / "bin/python/licenses")
+        extra_linux_libraries = (collect_linux_runtime_dependencies(stage, (conda / "lib",) if rhel else ())
                                  if system != "win64" else [])
+        notices = conda_notices(stage, conda, args.license_root, extra_linux_libraries) if rhel else None
         elf_runpaths = (normalize_linux_runpaths(stage, args.patchelf)
                         if system != "win64" else None)
         licenses = generate(stage, build, args.license_root,
-                            extra_linux_libraries=extra_linux_libraries)
+                            extra_linux_libraries=extra_linux_libraries, runtime_notices=notices)
         with zipfile.ZipFile(stage / "bin/vela_sdevice.pyz") as zipped:
             version = json.loads(zipped.read("vela_sdevice/_assets/version.json"))
         if not re.fullmatch(r"[0-9a-fA-F]{40}", version.get("commit", "")):
             raise ValueError("Frontend source commit is unavailable; configure VELA_SOURCE_REVISION from verified Git HEAD")
         (stage / "VERSION").write_text(json.dumps(version, indent=2) + "\n", encoding="utf-8")
-        manifest = {**version, "platform": system, "python_archive": python_archive.name,
-                    "python_sha256": actual, "licenses": licenses, "files": audit(stage)}
+        manifest = {**version, **python_info, "platform": system,
+                    "licenses": licenses, "files": audit(stage)}
         if elf_runpaths is not None:
             manifest["elf_runpaths"] = elf_runpaths
+        if rhel:
+            manifest["max_required_glibc"] = audit_rhel_glibc(stage, elf_runpaths)
         (stage / "PACKAGE_MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         basename = f"vela-{version['version']}-{system}"
         archive = output / (basename + (".zip" if system == "win64" else ".tar.gz"))
-        temporary = archive.with_name(archive.name + ".tmp")
-        if system == "win64":
-            with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as zipped:
-                for path in sorted(stage.rglob("*")):
-                    if path.is_file():
-                        zipped.write(path, "vela/" + path.relative_to(stage).as_posix())
-        else:
-            with tarfile.open(temporary, "w:gz", dereference=False) as tar:
-                tar.add(stage, arcname="vela", filter=tar_permissions)
-        os.replace(temporary, archive)
+        with tempfile.TemporaryDirectory(prefix="vela_archive_", dir=output) as pending:
+            temporary = Path(pending) / archive.name
+            if system == "win64":
+                with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as zipped:
+                    for path in sorted(stage.rglob("*")):
+                        if path.is_file():
+                            zipped.write(path, "vela/" + path.relative_to(stage).as_posix())
+            else:
+                with tarfile.open(temporary, "w:gz", dereference=False) as tar:
+                    tar.add(stage, arcname="vela", filter=tar_permissions)
+            if rhel:
+                repo = Path(__file__).resolve().parents[1]
+                env = dict(os.environ, VELA_PACKAGE_ARCHIVE=str(temporary))
+                subprocess.run([sys.executable, "-m", "unittest",
+                                "tests.regression.test_sdevice_package_smoke.ExtractedPackageSmoke"],
+                               cwd=repo, env=env, check=True)
+            os.replace(temporary, archive)
         digest = sha256(archive)
         archive.with_name(archive.name + ".sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
         # Keep an inspectable manifest alongside the compressed package.
@@ -286,9 +319,11 @@ def package(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, required=True)
-    parser.add_argument("--python-archive", type=Path, required=True)
-    parser.add_argument("--python-sha256", required=True, help="Trusted SHA-256 of the offline CPython archive")
-    parser.add_argument("--python-license-dir", type=Path, required=True,
+    parser.add_argument("--target", choices=("win64", "ubuntu26.04-x86_64", "rhel8-x86_64"))
+    parser.add_argument("--conda-prefix", type=Path, help="RHEL 8 build environment with Python 3.12 and oneMKL")
+    parser.add_argument("--python-archive", type=Path)
+    parser.add_argument("--python-sha256", help="Trusted SHA-256 of the offline CPython archive")
+    parser.add_argument("--python-license-dir", type=Path,
                         help="Offline upstream CPython/bundled-library license texts")
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--cmake", default="cmake")

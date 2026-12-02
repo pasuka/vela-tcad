@@ -154,15 +154,17 @@ class OfflinePackageTests(unittest.TestCase):
         self.assertEqual(env['PATH'], str(Path(os.environ.get('SystemRoot', 'C:/Windows')) / 'System32')
                          if os.name == 'nt' else '/nonexistent')
 
-    def test_linux_target_requires_ubuntu_26_04_x86_64(self):
+    def test_linux_target_requires_a_supported_x86_64_host(self):
         with patch("package_vela.os.name", "posix"), patch("package_vela.platform.machine", return_value="x86_64"):
-            for distro, version, accepted in (("ubuntu", "26.04", True), ("ubuntu", "24.04", False),
-                                             ("debian", "26.04", False)):
+            for distro, version, target in (("ubuntu", "26.04", "ubuntu26.04-x86_64"),
+                                            ("rhel", "8.10", "rhel8-x86_64"),
+                                            ("ubuntu", "24.04", None), ("rhel", "9.0", None),
+                                            ("debian", "26.04", None)):
                 with self.subTest(distro=distro, version=version), patch(
                     "package_vela.platform.freedesktop_os_release", return_value={"ID": distro, "VERSION_ID": version}
                 ):
-                    if accepted:
-                        self.assertEqual(distribution_platform(), "ubuntu26.04-x86_64")
+                    if target:
+                        self.assertEqual(distribution_platform(), target)
                         with patch("package_vela.platform.machine", return_value="aarch64"):
                             with self.assertRaisesRegex(ValueError, "x86_64"):
                                 distribution_platform()
@@ -242,6 +244,7 @@ class ExtractedPackageSmoke(unittest.TestCase):
         if not cls.archive.is_file():
             raise AssertionError(f"Requested package does not exist: {cls.archive}")
         cls.temp = tempfile.TemporaryDirectory(prefix="wp11_", dir=REPO / "build-release" if os.name == "nt" else None)
+        cls.addClassCleanup(cls.temp.cleanup)
         cls.root = Path(cls.temp.name) / "space \u4e2d\u6587"
         cls.root.mkdir()
         if cls.archive.suffix == ".zip":
@@ -252,13 +255,16 @@ class ExtractedPackageSmoke(unittest.TestCase):
                 archive.extractall(cls.root, filter="data")
         cls.package = cls.root / "vela"
         cls.launcher = cls.package / "bin" / ("vela.exe" if os.name == "nt" else "vela")
+        cls.info = json.loads((cls.package / "PACKAGE_MANIFEST.json").read_text(encoding="utf-8"))
         cls.env = isolated_environment()
-        cls.addClassCleanup(cls.temp.cleanup)
+        for key in ("LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT", "LD_DEBUG", "LD_DEBUG_OUTPUT"):
+            cls.env.pop(key, None)
 
     def test_archive_allowlist_hashes_and_notices(self):
         info = json.loads((self.package / "PACKAGE_MANIFEST.json").read_text(encoding="utf-8"))
-        self.assertEqual(info["platform"], "win64" if os.name == "nt" else "ubuntu26.04-x86_64")
-        self.assertIn("python_sha256", info)
+        allowed = ("win64",) if os.name == "nt" else ("ubuntu26.04-x86_64", "rhel8-x86_64")
+        self.assertIn(info["platform"], allowed)
+        self.assertIn("python_executable_sha256" if info["platform"] == "rhel8-x86_64" else "python_sha256", info)
         recorded = {entry["path"]: entry for entry in info["files"]}
         present = {p.relative_to(self.package).as_posix() for p in self.package.rglob("*") if p.is_file()}
         self.assertEqual(present, set(recorded) | {"PACKAGE_MANIFEST.json"})
@@ -273,7 +279,11 @@ class ExtractedPackageSmoke(unittest.TestCase):
         notices = (self.package / "THIRD_PARTY_NOTICES").read_text(encoding="utf-8")
         self.assertIn("Python Software Foundation", notices)
         self.assertIn("HDF", notices)
-        self.assertIn("LICENSE.openssl-3.txt", notices)
+        if info["platform"] == "rhel8-x86_64":
+            self.assertIn("openssl", info["licenses"])
+            self.assertIn("mkl", info["licenses"])
+        else:
+            self.assertIn("LICENSE.openssl-3.txt", notices)
         if os.name == "nt":
             self.assertEqual((self.package / "bin/python/python312._pth").read_text().splitlines(),
                              ["python312.zip", ".", ".."])
@@ -307,8 +317,34 @@ class ExtractedPackageSmoke(unittest.TestCase):
             for library in resolved:
                 if not allowed_system.fullmatch(Path(library).name):
                     self.assertTrue(Path(library).resolve().is_relative_to(self.package), (name, library))
-        self.assertIn("libstdc++6", info["licenses"])
-        self.assertIn("libcrypt1", info["licenses"])
+        if info["platform"] == "rhel8-x86_64":
+            self.assertLessEqual(tuple(map(int, info["max_required_glibc"].split("."))), (2, 28))
+        else:
+            self.assertIn("libstdc++6", info["licenses"])
+            self.assertIn("libcrypt1", info["licenses"])
+
+    def test_rhel_pardiso_sweep_uses_bundled_mkl(self):
+        if self.info["platform"] != "rhel8-x86_64":
+            self.skipTest("oneMKL smoke is required for RHEL 8 packages")
+        work = self.root / "short PARDISO sweep"
+        cmd = synthetic_cmd(work)
+        text = cmd.read_text(encoding="utf-8")
+        cmd.write_text(text.replace("Voltage=10.0", "Voltage=0.02").replace("Intervals=200", "Intervals=4")
+                       .replace("InitialStep=1e-3", "InitialStep=0.25").replace("MaxStep=0.025", "MaxStep=0.5"),
+                       encoding="utf-8")
+        env = dict(self.env, VELA_LINEAR_SOLVER="pardiso_mkl", LD_DEBUG="libs",
+                   LD_DEBUG_OUTPUT=str(work / "ld-debug"))
+        done = subprocess.run([str(self.package / "run-sd-sim"), str(cmd), "--allow-lossy", "--exit-on-failure"],
+                              cwd=work, env=env, capture_output=True, text=True, encoding="utf-8", timeout=90)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        _, rows = read_plt_document(next(work.glob("*.plt")).read_text(encoding="utf-8"))
+        self.assertAlmostEqual(rows[-1]["anode"]["outer_voltage_V"], 0.02)
+        loaded = [Path(line.split("calling init:", 1)[1].strip()).resolve()
+                  for log in work.glob("ld-debug.*")
+                  for line in log.read_text(encoding="utf-8").splitlines()
+                  if "calling init:" in line and "libmkl_" in line]
+        self.assertTrue({"libmkl_rt.so.3", "libmkl_core.so.3", "libmkl_sequential.so.3"} <= {p.name for p in loaded})
+        self.assertTrue(all(p.is_relative_to(self.package / "lib") for p in loaded), loaded)
 
     def test_no_system_python_unicode_iv_and_parameter_export(self):
         self.assertIsNone(shutil.which("python", path=self.env["PATH"]))

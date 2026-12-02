@@ -5,8 +5,8 @@ see [the delivery guide](sdevice_delivery.md). This page describes building a pa
 rebuilding does not automatically inherit the qualification of a previously tested archive.
 
 The runtime distribution is built from the `SDeviceRuntime` CMake install
-component. `scripts/package_vela.py` consumes offline Python archives and license
-texts; it makes no network requests. Python API bindings are not needed.
+component. `scripts/package_vela.py` uses local runtime inputs and license
+texts. Packaging runs offline and works with the Python API bindings disabled.
 
 ## Build and package
 
@@ -46,6 +46,36 @@ the unmodified `LICENSE*` texts from the corresponding upstream source release,
 including `LICENSE.openssl-3.txt`; this supplies notices omitted by the minimal
 runtime archives. It is used for both distributions.
 
+### RHEL 8 x86_64
+
+Build in a RHEL 8 x86_64 environment with Conda CPython 3.12, the oneMKL
+runtime and the Vela C++ dependencies. The Vela VM build workflow in
+[Office VM workflow](office_vm_workflow.md) provides this configuration.
+Build the launchers, both solver runners and the TDR importer before packaging.
+From the activated build environment, run the following command with the
+actual CMake build directory and the path to `patchelf`:
+
+```bash
+python scripts/package_vela.py --target rhel8-x86_64 \
+  --build-dir build-mamba-gcc16-eigen5-release \
+  --conda-prefix "$CONDA_PREFIX" --patchelf /path/to/patchelf \
+  --output-dir build-mamba-gcc16-eigen5-release/packages
+```
+
+Use the same Conda prefix that provided the C++ compiler. Keep the Conda
+package cache available for license collection or supply the corresponding
+license directories via `--license-root`. RHEL copies the Python interpreter
+and standard-library modules used by the CLI and records its executable fingerprint. The package
+includes the oneMKL runtime and CPU-dispatch libraries. Invoke the extracted
+`vela/run-sd-sim` from any case directory to select the bundled oneMKL runtime.
+glibc and the system ELF loader come from the target RHEL system.
+
+The command publishes the archive after the extracted-package smoke passes.
+It checks the complete ELF dependency closure and a glibc symbol ceiling of
+2.28, tests the launchers and runs a short PARDISO sweep. The sweep verifies
+that the solver loads the packaged oneMKL libraries. Run this command when
+preparing a release.
+
 When a Windows-created worktree's Git paths cannot be read inside Linux, pass
 `-DVELA_SOURCE_REVISION=<verified-full-40-character-commit>` to CMake. Obtain the
 commit from Git in the source host; this records it in both the launcher and the
@@ -61,11 +91,13 @@ vela/
     sd-sim[.exe]
     vela[.exe]
     vela_example_runner[.exe]
+    vela_example_runner_extended80[.exe]  # when built
     sentaurus_import[.exe]
     vela_sdevice.pyz
     python/
     *.dll                       # Windows runtime dependency closure
-  lib/*.so*                     # Ubuntu runtime dependency closure
+  lib/*.so*                     # Linux runtime dependency closure
+  run-sd-sim                     # RHEL 8 launcher with bundled oneMKL
   share/vela/
     materials/models.par
     schemas/ templates/ docs/ licenses/
@@ -117,9 +149,9 @@ archive hash, and every shipped file's hash/size. It excludes build outputs,
 reference archives and original Synopsys artifacts; the frontend's internal
 zipapp is audited too.
 
-License generation copies installed MSYS2 license texts or Debian package
-copyright records for the actual dependency closure, plus compiled header
-dependencies and the supplied Python notices. Missing Windows license mappings
+License generation collects installed MSYS2, Debian, Conda or RPM license
+texts for the actual dependency closure, plus compiled header dependencies
+and Python notices. Missing Windows license mappings
 or missing texts stop packaging. Local METIS/MUMPS builds may need
 `--license-root`: the WP11 inputs include METIS's Apache notice/license and MUMPS
 5.9.1's CeCILL-C, PORD, AMD and LAPACK copyright/license headers from the

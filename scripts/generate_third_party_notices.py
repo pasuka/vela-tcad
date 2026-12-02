@@ -20,7 +20,7 @@ BASE_LICENSES = ("boost", "eigen", "json", "spdlog", "highfive", "hdf5", "zlib",
 DEBIAN_BASE = ("libboost-dev", "libeigen3-dev", "nlohmann-json3-dev", "libspdlog-dev",
                "libhdf5-dev", "zlib1g", "libaec0")
 
-def generate(stage, build, license_roots=(), *, extra_linux_libraries=()):
+def generate(stage, build, license_roots=(), *, extra_linux_libraries=(), runtime_notices=None):
     stage, build = Path(stage), Path(build)
     target = stage / "share/vela/licenses"
     target.mkdir(parents=True, exist_ok=True)
@@ -39,7 +39,10 @@ def generate(stage, build, license_roots=(), *, extra_linux_libraries=()):
                 shutil.copy2(source, dest / source.name)
             entries.append(name)
 
-    if (stage / "bin/vela.exe").exists():
+    if runtime_notices is not None:
+        for name, source in runtime_notices:
+            collect(name, source)
+    elif (stage / "bin/vela.exe").exists():
         roots = [Path(p) for p in license_roots]
         cache = (build / "CMakeCache.txt").read_text(encoding="utf-8")
         match = re.search(r"^CMAKE_CXX_COMPILER:(?:FILEPATH|STRING)=(.+)$", cache, re.M)
