@@ -271,7 +271,13 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
     plot_zoom_buttons = {}
 
     show_field_mesh = tk.BooleanVar(root, value=False)
+    show_boundaries = tk.BooleanVar(root, value=False)
     field_heading = field_picker = mesh_toggle = None
+    geometry_controls = {}
+    geometry_artists = {}
+    region_visibility = {}
+    region_labels = {}
+    mesh_topology = None
 
     def add_plot_buttons(navigation, actions):
         readout = next(widget for widget in navigation.pack_slaves() if widget.pack_info()["side"] == "right")
@@ -320,15 +326,24 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
             ("↷", "Rotate Right 90°", lambda: rotate_mesh(-1)),
             ("0°", "Reset Rotation", rotate_mesh),
         ))
-        if tab == mesh_tab:
-            return
         controls = plot_toolbar_row(navigation)
-        field_heading, field_picker = plot_picker(controls, "Field", 26, draw_field)
         style.configure("PlotToolbar.TCheckbutton", background=controls.cget("background"))
-        mesh_toggle = ttk.Checkbutton(controls, text=tr("Show Mesh"), variable=show_field_mesh,
-                                      style="PlotToolbar.TCheckbutton", command=toggle_field_mesh)
-        mesh_toggle.pack(side="left")
+        regions = ttk.Menubutton(controls, text=tr("Regions"))
+        menu = tk.Menu(regions, tearoff=False)
+        regions.configure(menu=menu)
+        regions.pack(side="left", padx=(0, 8))
+        boundaries = ttk.Checkbutton(controls, text=tr("Show Boundaries"), variable=show_boundaries,
+                                      style="PlotToolbar.TCheckbutton", command=update_geometry)
+        boundaries.pack(side="left")
+        geometry_controls[tab] = regions, menu, boundaries
         size_toolbar_row(navigation, controls)
+        if tab == cloud_tab:
+            controls = plot_toolbar_row(navigation)
+            field_heading, field_picker = plot_picker(controls, "Field", 26, draw_field)
+            mesh_toggle = ttk.Checkbutton(controls, text=tr("Show Mesh"), variable=show_field_mesh,
+                                          style="PlotToolbar.TCheckbutton", command=update_geometry)
+            mesh_toggle.pack(side="left")
+            size_toolbar_row(navigation, controls)
 
     placeholders = {}
     for tab, message in (
@@ -400,7 +415,6 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
     field = None
     field_terminal = None
     field_keys = []
-    field_mesh_lines = []
     field_revision = None
     field_error = None
     view_key = None
@@ -504,6 +518,7 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         draw_plot(canvas)
 
     def plot_message(tab, message=None):
+        geometry_artists.pop(tab, None)
         label, default = placeholders[tab]
         label.configure(text=message or tr(default))
         if tab in plots:
@@ -527,9 +542,68 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         axes.set(xlabel=x_label, ylabel=y_label, aspect="equal")
         return display_coordinates(field.points, turns)
 
+    def set_all_regions(visible):
+        for setting in region_visibility.values():
+            setting.set(visible)
+        update_geometry()
+
+    def populate_region_menu(tab):
+        regions, menu, _ = geometry_controls[tab]
+        menu.delete(0, "end")
+        regions.state(["!disabled" if region_visibility else "disabled"])
+        if not region_visibility:
+            return
+        menu.add_command(label=tr("Show All"), command=lambda: set_all_regions(True))
+        menu.add_command(label=tr("Hide All"), command=lambda: set_all_regions(False))
+        menu.add_separator()
+        for region_id, setting in region_visibility.items():
+            name, material = region_labels.get(region_id, ("", ""))
+            label = f"{name} ({material})" if name and material else name or tr("Region {}", region_id)
+            menu.add_checkbutton(label=label, variable=setting, command=update_geometry)
+
+    def update_geometry(tab=None):
+        if field is None or not geometry_artists:
+            return
+        import numpy as np
+        from vela_workbench_results import visible_edges
+
+        edges, cell_edges, boundary_edges = mesh_topology
+        hidden = [region_id for region_id, setting in region_visibility.items() if not setting.get()]
+        visible_cells = (~np.isin(field.region_ids, hidden) if hidden
+                         else np.ones(len(field.triangles), dtype=bool))
+        visible = visible_edges(cell_edges, visible_cells, len(edges))
+        for target in geometry_artists if tab is None else (tab,):
+            segments, mesh_lines, outlines, triangulation, image = geometry_artists[target]
+            mesh_lines.set_segments(segments[visible])
+            mesh_lines.set_visible(target == mesh_tab or show_field_mesh.get())
+            outlines.set_segments(segments[visible & boundary_edges])
+            outlines.set_visible(show_boundaries.get())
+            if image is not None:
+                triangulation.set_mask(~visible_cells if hidden else None)
+                image.set_visible(bool(visible_cells.any()))
+            if tab is None:
+                draw_plot(plots[target][1])
+
+    def add_geometry_artists(tab, axes, x, y, triangulation=None, image=None):
+        import numpy as np
+        from matplotlib.collections import LineCollection
+
+        edges, _, _ = mesh_topology
+        coordinates = np.column_stack((x, y))
+        mesh_lines = LineCollection([], colors="#1f77b4" if tab == mesh_tab else "#E2E8F0",
+                                    linewidths=.45 if tab == mesh_tab else .40,
+                                    alpha=1 if tab == mesh_tab else .55, zorder=2)
+        outlines = LineCollection([], colors="#334155", linewidths=1.2, zorder=3)
+        axes.add_collection(mesh_lines, autolim=False)
+        axes.add_collection(outlines, autolim=False)
+        if tab == mesh_tab:
+            axes.update_datalim(coordinates)
+            axes.autoscale_view()
+        geometry_artists[tab] = coordinates[edges], mesh_lines, outlines, triangulation, image
+        populate_region_menu(tab)
+        update_geometry(tab)
+
     def draw_field(_event=None):
-        nonlocal field_mesh_lines
-        field_mesh_lines = []
         selection = field_picker.current()
         if field is None or selection < 0:
             plot_message(cloud_tab)
@@ -541,9 +615,7 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         x, y = display_geometry(axes)
         mesh = Triangulation(x, y, triangles=field.triangles)
         image = axes.tripcolor(mesh, field.quantities[name], shading="gouraud")
-        field_mesh_lines = axes.triplot(
-            mesh, color="#E2E8F0", linewidth=.40, alpha=.55, visible=show_field_mesh.get(),
-        )
+        add_geometry_artists(cloud_tab, axes, x, y, mesh, image)
         unit = field.metadata.get(f"Unit:{name}", "")
         cloud_figure.colorbar(image, ax=axes, label=unit, fraction=.055, pad=.03, panchor=False)
         stopped = field.metadata.get("GoalReached", field.metadata.get("goal_reached")) == 0
@@ -553,12 +625,6 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
             title += "\n" + tr("{} outer voltage {:.6g} V", tr(field_terminal.capitalize()), bias)
         axes.set_title(title, fontsize="medium")
         finish_plot(cloud_tab)
-
-    def toggle_field_mesh():
-        for line in field_mesh_lines:
-            line.set_visible(show_field_mesh.get())
-        if field_mesh_lines:
-            plots[cloud_tab][1].draw_idle()
 
     def refresh(_event=None):
         nonlocal view_key
@@ -593,12 +659,14 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         curve_path = directory / case.curve if directory and case.curve else None
         field_name = case.field or plan.get("outputs", {}).get("final_vtu")
         field_path = directory / field_name if directory and field_name else None
+        mesh_path = work / plan.get("inputs", {}).get("mesh_json", "mesh.json") if work else None
         curve_files = [curve_path] if curve_path else [
             work / stage["csv"] for stage in stages if work and "csv" in stage
         ]
         field_stamp = file_stamp(field_path)
+        mesh_stamp = file_stamp(mesh_path)
         identity = (
-            key, directory, chinese, field_stamp, *(file_stamp(path) for path in curve_files),
+            key, directory, chinese, field_stamp, mesh_stamp, *(file_stamp(path) for path in curve_files),
         )
         log_update()
         if view_key is not None and view_key[0] != key:
@@ -612,7 +680,7 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         if tab == curve_tab:
             draw_curve(curve_path, work, stages, curve_files)
         else:
-            draw_mesh_or_field(tab, field_path, field_stamp, stages)
+            draw_mesh_or_field(tab, field_path, field_stamp, mesh_path, mesh_stamp, stages)
 
     def file_stamp(path):
         try:
@@ -747,20 +815,30 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         axes.set(xlim=updated[0], ylim=updated[1])
         finish_plot(tab)
 
-    def draw_mesh_or_field(tab, field_path, field_stamp, stages):
+    def draw_mesh_or_field(tab, field_path, field_stamp, mesh_path, mesh_stamp, stages):
         nonlocal field, field_keys, field_terminal, field_revision, field_error
-        revision = (field_path, field_stamp) if field_stamp is not None else None
+        nonlocal mesh_topology, region_labels
+        revision = (field_path, field_stamp, mesh_path, mesh_stamp) if field_stamp is not None else None
         if revision != field_revision:
+            selected = {key: value.get() for key, value in region_visibility.items()
+                        if revision and field_revision and revision[0] == field_revision[0]}
             field_revision = revision
             field = field_terminal = field_error = None
+            geometry_artists.clear()
+            region_visibility.clear()
             if revision:
-                from vela_workbench_results import read_field
+                from vela_workbench_results import read_field, read_region_labels, triangle_edges
 
                 try:
                     field = read_field(field_path)
                 except (OSError, ValueError) as error:
                     field_error = error
             if field:
+                mesh_topology = triangle_edges(field.triangles, field.region_ids)
+                region_labels = read_region_labels(mesh_path)
+                if field.region_ids is not None:
+                    for region_id in sorted(set(field.region_ids.tolist())):
+                        region_visibility[region_id] = tk.BooleanVar(root, value=selected.get(region_id, True))
                 stage_index = int(field.metadata.get("Stage", -1))
                 if 0 <= stage_index < len(stages):
                     field_terminal = (stages[stage_index].get("sweep") or {}).get("contact")
@@ -774,7 +852,7 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
             if field:
                 _, _, mesh = show_plot(mesh_tab)
                 x, y = display_geometry(mesh)
-                mesh.triplot(x, y, field.triangles, linewidth=.45)
+                add_geometry_artists(mesh_tab, mesh, x, y)
                 finish_plot(mesh_tab)
             else:
                 message = tr("Could not read mesh or field: {}", field_error) if field_error else None
@@ -905,6 +983,9 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         if field_picker is not None:
             mesh_toggle.configure(text=tr("Show Mesh"))
             field_heading.configure(text=tr("Field"))
+        for regions, _, boundaries in geometry_controls.values():
+            regions.configure(text=tr("Regions"))
+            boundaries.configure(text=tr("Show Boundaries"))
         script_heading.configure(text=tr("Original Sentaurus input · read only"))
         headline.configure(text=progress_text())
         refresh()

@@ -2162,6 +2162,10 @@ add_test(NAME sdevice_acceptance_tools
     COMMAND ${Python3_EXECUTABLE} -m unittest tests.regression.test_sdevice_acceptance)
 set_tests_properties(sdevice_acceptance_tools PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 vela_set_windows_msys2_test_path(sdevice_acceptance_tools)
+add_test(NAME sds_workbench_results
+    COMMAND ${Python3_EXECUTABLE} -m unittest tests.regression.test_sds_workbench_results)
+set_tests_properties(sds_workbench_results PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+vela_set_windows_msys2_test_path(sds_workbench_results)
 foreach(_vela_wp11_test package_smoke concurrency)
     add_test(NAME sdevice_${_vela_wp11_test}
         COMMAND ${Python3_EXECUTABLE} -m unittest -v tests.regression.test_sdevice_${_vela_wp11_test})

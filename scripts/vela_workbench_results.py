@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import xml.etree.ElementTree as ET
 
 import numpy as np
 
-from vela_sdevice.output_metadata import accepted_records, vtu_metadata
+from vela_sdevice.output_metadata import accepted_records
 from vela_sdevice.plt import read_plt_document
 from vela_sdevice.vtu import read_numeric_array
 
@@ -26,6 +27,42 @@ class Field:
     triangles: np.ndarray
     quantities: dict[str, np.ndarray]
     metadata: dict
+    region_ids: np.ndarray | None = None
+
+
+def read_region_labels(mesh_path):
+    if mesh_path is None:
+        return {}
+    try:
+        with mesh_path.open(encoding="utf-8") as source:
+            regions = json.load(source)["regions"]
+        return {int(region["id"]): (region["name"], region["material"]) for region in regions}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def triangle_edges(triangles, region_ids):
+    """Return unique edges, edge indices for each cell, and domain/interface flags."""
+    cell_nodes = np.sort(triangles, axis=1)
+    pairs = cell_nodes[:, ((0, 1), (0, 2), (1, 2))]
+    edges, indices, counts = np.unique(pairs.reshape(-1, 2), axis=0,
+                                       return_inverse=True, return_counts=True)
+    indices = indices.reshape(-1)
+    boundaries = counts == 1
+    if region_ids is not None:
+        edge_regions = np.repeat(region_ids, 3)
+        lowest = np.full(len(edges), region_ids.max(), dtype=region_ids.dtype)
+        highest = np.full(len(edges), region_ids.min(), dtype=region_ids.dtype)
+        np.minimum.at(lowest, indices, edge_regions)
+        np.maximum.at(highest, indices, edge_regions)
+        boundaries |= lowest != highest
+    return edges, indices.reshape(-1, 3), boundaries
+
+
+def visible_edges(cell_edges, visible_cells, edge_count):
+    visible = np.zeros(edge_count, dtype=bool)
+    visible[cell_edges[visible_cells]] = True
+    return visible
 
 
 def read_curve(path, voltage="inner"):
@@ -82,17 +119,49 @@ def read_field(path):
         vtk_file = ET.parse(path).getroot()
     except ET.ParseError as error:
         raise ValueError("Incomplete or invalid VTU file") from error
-    piece = vtk_file.find("./UnstructuredGrid/Piece")
-    if piece is None:
+    grid = vtk_file.find("UnstructuredGrid")
+    pieces = grid.findall("Piece") if grid is not None else []
+    if not pieces:
         raise ValueError("VTU is missing UnstructuredGrid/Piece")
-    points = np.asarray(read_numeric_array(piece.find("Points/DataArray"), vtk_file)).reshape(-1, 3)
-    types = np.asarray(read_numeric_array(piece.find("Cells/DataArray[@Name='types']"), vtk_file))
+    if len(pieces) != 1:
+        raise ValueError("Expected a single-piece VTU mesh")
+    piece = pieces[0]
+    point_array = piece.find("Points/DataArray")
+    coordinates = read_numeric_array(point_array, vtk_file)
+    if point_array.get("NumberOfComponents", "3") != "3":
+        raise ValueError("Expected three VTU coordinate components")
+    points = np.asarray(coordinates).reshape(-1, 3)
+    if len(points) != int(piece.get("NumberOfPoints", len(points))):
+        raise ValueError("VTU point count mismatch")
+
+    def read_integers(node, name):
+        values = np.asarray(read_numeric_array(node, vtk_file))
+        if values.dtype.kind not in "iu" or node.get("NumberOfComponents", "1") != "1":
+            raise ValueError(f"Expected a scalar integer VTU array: {name}")
+        return values
+
+    def read_cells(name):
+        return read_integers(piece.find(f"Cells/DataArray[@Name='{name}']"), name)
+
+    types = read_cells("types")
     if not len(types) or not np.all(types == 5):
         raise ValueError("Expected a 2D Tri3 mesh")
-    connectivity = read_numeric_array(piece.find("Cells/DataArray[@Name='connectivity']"), vtk_file)
-    triangles = np.asarray(connectivity, dtype=int).reshape(-1, 3)
-    if len(triangles) != len(types) or triangles.min() < 0 or triangles.max() >= len(points):
+    if len(types) != int(piece.get("NumberOfCells", len(types))):
+        raise ValueError("VTU cell count mismatch")
+    offsets = read_cells("offsets")
+    if not np.array_equal(offsets, 3 * np.arange(1, len(types) + 1)):
+        raise ValueError("Invalid VTU triangle offsets")
+    connectivity = read_cells("connectivity")
+    if len(connectivity) != 3 * len(types) or connectivity.min() < 0 or connectivity.max() >= len(points):
         raise ValueError("Invalid VTU triangle connectivity")
+    triangles = connectivity.reshape(-1, 3)
+
+    region_ids = None
+    region_array = piece.find("CellData/DataArray[@Name='region_id']")
+    if region_array is not None:
+        region_ids = read_integers(region_array, "region_id")
+        if len(region_ids) != len(types):
+            raise ValueError("VTU cell data length mismatch: region_id")
 
     data = piece.find("PointData")
     quantities = {}
@@ -102,9 +171,24 @@ def read_field(path):
             if item is None:
                 continue
             values = np.asarray(read_numeric_array(item, vtk_file))
-            if name == "ElectricField" and item.get("NumberOfComponents", "1") == "3":
+            components = item.get("NumberOfComponents", "1")
+            if name == "ElectricField" and components == "3":
                 values = np.linalg.norm(values.reshape(-1, 3), axis=1)
+            elif components != "1":
+                raise ValueError(f"Expected scalar VTU point data: {name}")
             if len(values) != len(points):
                 raise ValueError(f"VTU point data length mismatch: {name}")
             quantities[name] = values
-    return Field(points, triangles, quantities, vtu_metadata(path) or {})
+    metadata = {}
+    for item in grid.findall("FieldData/DataArray"):
+        name = item.get("Name")
+        if name is None:
+            continue
+        if item.get("type") == "String" and item.get("format", "ascii") == "ascii":
+            encoded = bytes(int(value) for value in (item.text or "").split())
+            metadata[name] = encoded.rstrip(b"\0").decode("utf-8")
+        else:
+            values = read_numeric_array(item, vtk_file)
+            if len(values) == 1:
+                metadata[name] = values[0]
+    return Field(points, triangles, quantities, metadata, region_ids)
