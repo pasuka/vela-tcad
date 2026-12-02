@@ -68,7 +68,7 @@ def collect_input(cmd, cmd_input, par, grid, sidecar, profile, *, tdr_export=Non
     elif grid.suffix.lower() == ".grd":
         sources.update(_collect_dfise(grid, doping_fields))
     else:
-        raise RunError("E402", "Arithmetic input check requires DF-ISE or an imported HDF5 TDR")
+        raise RunError("E402", "Arithmetic input check requires DF-ISE or an imported TDR")
     return {"schema": "vela.arithmetic_input.v1", "physical_constants_profile": profile,
             "temperature_K": cmd_input["temperature_K"], "sources": sources}
 

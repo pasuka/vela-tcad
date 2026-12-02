@@ -105,14 +105,16 @@ class InputBoundaryTests(unittest.TestCase):
                 (root/'scripts'/(name+'.py')).write_text(text)
             self.assertEqual(['helper','late','sentaurus_gmsh_pipeline'],module_closure(root))
 
-    def test_ogawa_boundary_is_explicit_before_external_import(self):
+    def test_ogawa_import_error_is_reported_by_native_importer(self):
         from vela_sdevice.mesh_import import import_grid,MeshImportError
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);tdr=root/'input.tdr';tdr.write_bytes(b'Ogawa'+bytes(20))
-            with patch('vela_sdevice.mesh_import.find_importer') as external:
-                with self.assertRaisesRegex(MeshImportError,'Ogawa TDR is unsupported'):
+            with patch('vela_sdevice.mesh_import.find_importer',return_value=['sentaurus_import']), \
+                 patch('vela_sdevice.mesh_import.subprocess.run',return_value=subprocess.CompletedProcess(
+                     ['sentaurus_import'],1,'','Ogawa TDR: expected a closed Ogawa version 1 archive')) as external:
+                with self.assertRaisesRegex(MeshImportError,'Ogawa TDR: expected a closed'):
                     import_grid(tdr,root/'out')
-                external.assert_not_called()
+                self.assertEqual(external.call_args.args[0][:3],['sentaurus_import','--tdr',str(tdr)])
 
     def test_both_platforms_pin_offline_dependencies_and_external_gmsh(self):
         lock=json.loads((REPO/'configs/sde_offline_inputs.json').read_text())

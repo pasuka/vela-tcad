@@ -619,6 +619,20 @@ if(VELA_HDF5_TARGET AND VELA_ENABLE_HDF5)
         nlohmann_json::nlohmann_json
         ${VELA_HDF5_TARGET}
     )
+    find_package(zstd CONFIG QUIET)
+    if(TARGET zstd::libzstd_static OR TARGET zstd::libzstd_shared)
+        if(TARGET zstd::libzstd_static)
+            target_link_libraries(vela_sentaurus PRIVATE zstd::libzstd_static)
+        else()
+            target_link_libraries(vela_sentaurus PRIVATE zstd::libzstd_shared)
+        endif()
+        target_sources(vela_sentaurus PRIVATE src/io/SentaurusOgawaReader.cpp)
+        target_compile_definitions(vela_sentaurus PRIVATE VELA_ENABLE_OGAWA_TDR=1)
+        set(VELA_HAS_OGAWA_TDR ON)
+        message(STATUS "Sentaurus Ogawa TDR import enabled")
+    else()
+        message(STATUS "Sentaurus Ogawa TDR import disabled (Zstandard development package not found)")
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -1470,6 +1484,17 @@ add_test(NAME sentaurus_import_tools
     COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/regression/test_sentaurus_import_tools.py)
 vela_set_windows_msys2_test_path(sentaurus_import_tools)
+
+if(VELA_HAS_OGAWA_TDR)
+    add_test(NAME sdevice_ogawa_tdr
+        COMMAND ${Python3_EXECUTABLE} -m unittest tests.regression.test_sdevice_ogawa_tdr)
+    set_tests_properties(sdevice_ogawa_tdr PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    vela_set_windows_msys2_test_path(sdevice_ogawa_tdr)
+    set_property(TEST sdevice_ogawa_tdr APPEND PROPERTY ENVIRONMENT
+        "VELA_SENTAURUS_IMPORT=$<TARGET_FILE:sentaurus_import>"
+        "VELA_SD_SIM=$<TARGET_FILE:sd-sim>")
+endif()
 
 add_test(NAME simplemos_m2_tdr_gate
     COMMAND ${Python3_EXECUTABLE} -m unittest

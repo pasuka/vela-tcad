@@ -202,8 +202,9 @@ regional fields are mapped by coordinates for validation only, including all
 stored scalar/species fields and exact mapped element/boundary identities.
 Stored net doping is compared directly: subtracting rounded, nearly equal
 carrier values would lose the compensated net field. The production GRD
-reader's region-local boundary is unchanged. Ogawa TDR produces explicit E402;
-the existing native HDF5 TDR reader does not read Ogawa.
+reader's region-local boundary is unchanged. This readback uses the TDX path.
+See the [SDevice workflow](sentaurus_sdevice_workflow.md) for the current
+native TDR import coverage.
 
 ```bash
 python3 scripts/audit_sde_tdx_readback.py --original-root <corpus-output> \

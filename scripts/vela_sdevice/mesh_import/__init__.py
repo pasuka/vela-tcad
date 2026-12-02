@@ -378,10 +378,6 @@ def _doping_from_datasets(datasets: dict, node_ids: Sequence[int], zero: float |
 
 def _load_tdr(tdr_path: Path, importer: Optional[str], work_dir: Path,
               *, doping_policy=None, decimal_doping=False) -> dict:
-    with tdr_path.open("rb") as stream:
-        if stream.read(5) == b"Ogawa":
-            raise MeshImportError("E402", "Ogawa TDR is unsupported; convert to DF-ISE GRD/DAT with TDX. "
-                                  "The native importer supports HDF5 TDR.")
     command = find_importer(importer)
     if command is None:
         raise MeshImportError("E402", "no sentaurus_import executable available for .tdr grids "
@@ -415,7 +411,8 @@ def _tdr_doping_records(export_dir, model, policy, wide):
     records = []
     for field in json.loads(manifest.read_text(encoding="utf-8"))["fields"]:
         name, region = field["name"], field.get("region_name")
-        if region not in nodes or not policy.is_candidate(name):
+        # The logarithmic diagnostic is dimensionless and never supplies doping.
+        if name == "Log10AbsDopingConcentration" or region not in nodes or not policy.is_candidate(name):
             continue
         if field["support_kind"] != "node" or field["mapping_status"] != "complete" or field["components"] != 1:
             raise MeshImportError("E402", f"TDR doping field '{name}' in region '{region}' is not complete scalar nodal data")

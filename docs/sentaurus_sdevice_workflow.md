@@ -365,7 +365,14 @@ CMD 的 `File{Parameter}` 中的显式系数优先，材料报告记录默认库
 
 | 输入 | 当前行为 | 限制/证据 |
 | --- | --- | --- |
-| File/Grid/Parameter | `.tdr` 或二维三角形 DF-ISE `.grd` + 同名 `.dat`；必须声明参数文件 | TDR 需实际 HDF5 importer；坐标 um，掺杂 cm^-3。DF-ISE 支持全局节点掺杂和按单个材料区声明 `validity` 的 TDX 节点掺杂，区域内按全局节点编号升序；`sdevice_mesh_import` |
+| File/Grid/Parameter | `.tdr` 或二维三角形 DF-ISE `.grd` + 同名 `.dat`；必须声明参数文件 | `sentaurus_import` 按文件头区分 HDF5 和 Ogawa TDR。Ogawa 需要编译时检测到 Zstandard。坐标 um，掺杂 cm^-3。DF-ISE 支持全局节点掺杂和按单个材料区声明 `validity` 的 TDX 节点掺杂，区域内按全局节点编号升序。 |
+
+Ogawa 入口支持 TDR v17 的二维单几何、单状态、未加密 ODC-1 网格及受支持的
+节点和接触场量。源坐标须为 μm，采用 X/Y 轴且无旋转或平移。Ogawa 文件及
+每个解压后数组的上限均为 128 MiB。HDF5 和 Ogawa 使用同一套求解网格与
+掺杂导出流程，可直接用 `File { Grid="mesh.tdr" }` 引用。
+TDX 从 DF-ISE 生成的 TDR 可能会将掺杂单位标为 `?`。自动掺杂解析会拒绝
+这类单位标签，需先按源数据确认并提供浓度单位。
 | Electrode | 大小写敏感的接触名，Voltage、栅 Barrier/WorkFunction/Material、Schottky、Resist/Resistor | 不支持分布电阻或掺杂多晶硅栅；电阻只可在扫描接触；`sdevice_gate_contact_mapping`/`sdevice_deck_emit` |
 | Physics | 等温 DD、Boltzmann/Fermi、常数/Masetti 迁移率、高场、SRH/Auger、OldSlotboom、VanOverstraeten、已映射带间隧穿与固定电荷 | 有效作用域需可表达；`.par` 活跃参数逐项门控；IALMob/热输运及未映射系数模型拒绝；`sdevice_materials` |
 | Math | 线程、Iterations、Extrapolate、ExitOnFailure、AvalDerivatives、已映射 BreakCriteria；解析并记录 Digits/RelErrControl/ErrRef | stage Iterations 映射 max_iter；Extrapolate 映射到扫段的 `sweep.continuation.predictor.mode`，同段的 `Quasistationary(Extrapolate ...)` 或 `-Extrapolate` 优先；Digits/RelErrControl/ErrRef 记录 W201，不替代 Vela 接受规则 |
@@ -466,7 +473,7 @@ TDR 回环数据、实际绑定的网格和掺杂、阶段十进制控制及已�
 预检报告冲突。明确希望沿用旧导入口径时可用 `--doping-mode reported`，
 希望只读净掺杂时可用 `--doping-mode net-only`。显式口径应与参考运行绑定。
 
-HDF5 TDR 通过 `sentaurus_import` 的原始字段清单读取。GRD/DAT 使用
+TDR 通过 `sentaurus_import` 的原始字段清单读取。GRD/DAT 使用
 相同判定。`File{Doping}` 可指向同一个 TDR 或 GRD 及其配套 DAT。
 独立掺杂网格会在预检中报出。逐区域方法、使用的字段和字典哈希写入
 `mesh_qualification.json` 和运行清单。SLOT 的参考掺杂表必须与自动
@@ -704,9 +711,9 @@ schema 之外、golden 夹具所依赖的确定性规则：
    `sd-sim device.cmd --check-arithmetic-input` 核对原始数值在 C++ 扩展标量中的表示。
    该检查在工作目录写入输入哈希、字面量、十六进制浮点值，以及热电压和单位换算结果。
    它在初始求解前结束。
-   HDF5 TDR 输入通过 `sentaurus_import` 导出坐标和掺杂。输入检查按
+   TDR 输入通过 `sentaurus_import` 导出坐标和掺杂。输入检查按
    binary64 的往返规则恢复导出值，然后精确升为 80 位，并记录原 TDR 与
-   导出文件的身份。Ogawa 仍需外部转换。
+   导出文件的身份。
    原生 SLOT 可用下列命令核对经过验证的 Vela 配置。指定的 DF-ISE 网格
    应来自同一器件。检查输出包含低场、高场系数映射和几何身份。
    `sd-sim device.cmd --check-slot-ialmob reference.json --slot-dfise-grid mesh.grd`

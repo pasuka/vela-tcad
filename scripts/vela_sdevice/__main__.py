@@ -98,7 +98,7 @@ def main(argv=None):
     device.add_argument("--default-par", type=Path, metavar="PAR",
                         help="Use this material defaults library beneath File{Parameter}")
     device.add_argument("--check-arithmetic-input", action="store_true",
-                        help="Check DF-ISE or HDF5 TDR numeric input in the extended80 runner without solving")
+                        help="Check DF-ISE or TDR numeric input in the extended80 runner without solving")
     device.add_argument("--doping-mode", choices=("auto", "net-only", "reported"), default="auto",
                         help="Resolve Sentaurus doping, explicitly split net doping, or use legacy reported fields")
     device.add_argument("--datexcodes", type=Path, action="append", default=[], metavar="FILE",

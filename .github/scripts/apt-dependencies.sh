@@ -3,7 +3,7 @@ set -euo pipefail
 
 packages=(
     build-essential ccache cmake ninja-build pkg-config patchelf
-    libsuitesparse-dev libopenblas-pthread-dev libmetis-dev libhdf5-dev
+    libsuitesparse-dev libopenblas-pthread-dev libmetis-dev libhdf5-dev libzstd-dev
     libboost-dev libspdlog-dev libeigen3-dev nlohmann-json3-dev catch2
     libglu1-mesa python3-venv python3 python3-pil python3-numpy python3-h5py
     python3-jsonschema

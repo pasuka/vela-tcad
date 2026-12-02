@@ -149,7 +149,7 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
   libspdlog-dev \
   catch2 \
   python3 python3-numpy python3-h5py python3-jsonschema \
-  libhdf5-dev
+  libhdf5-dev libzstd-dev
 ```
 
 Use these installation steps for initial setup or confirmed missing dependencies.
@@ -235,6 +235,7 @@ pacman -S --needed \
   mingw-w64-ucrt-x86_64-nlohmann-json \
   mingw-w64-ucrt-x86_64-spdlog \
   mingw-w64-ucrt-x86_64-hdf5 \
+  mingw-w64-ucrt-x86_64-zstd \
   mingw-w64-ucrt-x86_64-catch \
   mingw-w64-ucrt-x86_64-python \
   mingw-w64-ucrt-x86_64-python-numpy \

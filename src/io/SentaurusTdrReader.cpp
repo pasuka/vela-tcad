@@ -19,6 +19,9 @@
 #include <unordered_map>
 
 namespace vela {
+#ifdef VELA_ENABLE_OGAWA_TDR
+SentaurusTdrInventory readOgawaTdr(const std::string& filename);
+#endif
 namespace {
 
 struct H5Object {
@@ -712,6 +715,17 @@ const SentaurusTdrField* SentaurusTdrInventory::findField(const std::string& nam
 
 SentaurusTdrInventory SentaurusTdrReader::readInventory(const std::string& filename) const
 {
+    {
+        std::ifstream input(filename, std::ios::binary);
+        char signature[5];
+        if (input.read(signature, sizeof(signature)) && std::string_view(signature, sizeof(signature)) == "Ogawa") {
+#ifdef VELA_ENABLE_OGAWA_TDR
+            return readOgawaTdr(filename);
+#else
+            throw std::runtime_error("Ogawa TDR import requires a build with Zstandard support");
+#endif
+        }
+    }
     H5Object file(H5Fopen(filename.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT), H5Fclose);
     if (!file) {
         throw std::runtime_error("failed to open Sentaurus TDR/HDF5 file: " + filename);
