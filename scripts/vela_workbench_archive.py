@@ -68,7 +68,8 @@ def _run(project, case, node, directory, attempt):
     log_names = ([outputs["log"]] if outputs.get("log") else []) + ["workbench-sd-sim.log"]
     logs = tuple(path for path in dict.fromkeys(
         [_child(folder, name) for name in log_names] +
-        [_child(project, f"n{node}_bsh.{suffix}") for suffix in ("out", "err")]
+        [_child(project, f"n{node}_bsh.{suffix}") for suffix in ("out", "err")] +
+        [_child(folder, path) for path in sorted(folder.rglob("*.log"))]
     ) if path.is_file())
     final = _child(folder, attempt["final_vtu"]) if attempt.get("final_vtu") else None
     pvd_name = outputs.get("pvd")
@@ -154,8 +155,11 @@ def stage_result_catalog(source, destination):
             path = getattr(run, label)
             entry[label] = copy(path, folder / path.name) if path else None
         entry["curves"] = [copy(path, folder / path.name) for path in run.curves]
-        entry["logs"] = [copy(path, folder / "logs" / f"{index:02d}" / path.name)
-                         for index, path in enumerate(run.logs, 1)]
+        entry["logs"] = [
+            copy(path, folder / (path.relative_to(run.directory) if path.is_relative_to(run.directory)
+                                 else Path("logs", "workbench", path.name)))
+            for path in run.logs
+        ]
         entry["mesh"] = None
         if run.mesh and run.mesh.is_file():
             mesh = folder / "regions.json"

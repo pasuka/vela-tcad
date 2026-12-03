@@ -803,7 +803,10 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
         try:
             if tab == log_tab:
                 if run.logs:
-                    archive_option(key, "Log file", [p.name for p in run.logs])
+                    archive_option(key, "Log file", [
+                        p.relative_to(run.directory).as_posix() if p.is_relative_to(run.directory) else p.name
+                        for p in run.logs
+                    ])
                 log_update()
             elif tab == curve_tab:
                 if not run.curves:
