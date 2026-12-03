@@ -1,7 +1,8 @@
 # SDS Desktop Workbench
 
 SDS (Semiconductor Device Simulator) runs a library of read-only cases
-through `sd-sim.exe`. See the [quick-start GIF](media/sds-getting-started-en.gif).
+through `sd-sim.exe`. See the [English quick-start GIF](media/sds-getting-started-en.gif)
+or the [Chinese quick-start GIF](media/sds-getting-started-zh.gif), recorded on the T470p.
 
 ## Quick start
 
