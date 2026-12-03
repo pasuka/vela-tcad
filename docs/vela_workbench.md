@@ -63,16 +63,17 @@ additional source tests such as BJT M0, SLOT LDMOS BVDS, and SLOT LDMOS Id-Vg.
 也可用 `SDS.exe --open-run <算例 ID> "<运行目录的绝对路径>"` 直接打开。
 内部性能验收可将 `VELA_WORKBENCH_TIMINGS` 设为可写的 JSON Lines 文件路径。
 
-## 打开 Sentaurus Workbench 工程
+## 随包结果
 
-在「文件 → 打开 Workbench 工程」中选择已解压的分组归档目录，或选择其中一个
-带 `gtree.dat` 和 `n*_sd_sim_results.txt` 的工程目录。展开工程组和算例，
-选择一次运行。也可执行 `SDS.exe --open-workbench "<归档或工程目录>"`。
+带结果的 Windows 包启动后自动打开归档算例列表。可按器件组筛选，并通过
+来源下拉框切换到「内置算例」。一个算例有多次运行时，在结果区选择运行。
 
 曲线页可选择 PLT 文件和端子。网格和云图页默认打开末态 VTU，也可选择末态
 HDF5 TDR 或 PVD 快照。快照按归档中的序号显示。日志页可切换求解日志和
 Workbench 节点日志。仅输入校验的运行可查看输入脚本和日志。
-归档工程以只读方式打开，支持带 `comparison.json` 结果清单的分组 sd-sim 导出。
+归档结果以只读方式打开。`sds-defaults.json` 的 `default_results_path` 指向包内
+结果目录。用户设置文件可用同名字段指定其他结果目录，其相对路径以用户设置文件所在目录
+为基准。将字段设为空字符串可关闭自动加载。
 
 ## 用户配置
 
@@ -170,6 +171,10 @@ target. It builds the solver and import tools first. The preset writes
 `SDS-windows-x64.zip` and `SDS/SDS.exe` under
 `build-release/sentaurus2022/sds-package/`. A later build replaces the
 previous package after the new package passes its checks.
+
+To bundle a grouped Workbench export, also configure
+`-DVELA_SDS_DEFAULT_RESULTS=<extracted archive directory>`. Packaging copies the
+result files used by SDS and writes a portable startup configuration.
 
 解压整个 `SDS-windows-x64.zip` 后，双击其中的 `SDS.exe`。目录包带有
 已编译的 GUI 和 SDevice 前端、Tk、绘图库、`sd-sim`、只读算例库和

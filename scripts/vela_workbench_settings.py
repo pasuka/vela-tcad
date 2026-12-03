@@ -12,6 +12,7 @@ class Settings:
     language: str = "en"
     font_size: int = 10
     log_level: str = "debug"
+    default_results_path: str | None = None
 
 
 def load_settings(path):
@@ -34,7 +35,22 @@ def read_settings(path):
         raise ValueError("font_size must be an integer between 9 and 16")
     if settings.log_level not in FILE_LOG_LEVELS:
         raise ValueError("log_level must be debug, info, warning or error")
+    if settings.default_results_path is not None and not isinstance(settings.default_results_path, str):
+        raise ValueError("default_results_path must be a folder path")
     return settings, values
+
+
+def default_results(settings, user_config, package_config):
+    if settings.default_results_path is not None:
+        value = settings.default_results_path
+        base = user_config.parent
+    elif package_config.is_file():
+        bundled, _ = read_settings(package_config)
+        value = bundled.default_results_path
+        base = package_config.parent
+    else:
+        return None
+    return (base / Path(value).expanduser()).resolve() if value else None
 
 
 def save_language(path, language):

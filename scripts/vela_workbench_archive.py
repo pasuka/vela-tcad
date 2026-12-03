@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import xml.etree.ElementTree as ET
 
 
@@ -84,6 +85,9 @@ def _run(project, case, node, directory, attempt):
 
 def read_archive(directory):
     directory = directory.resolve()
+    catalog = directory / "catalog.json"
+    if catalog.is_file():
+        return _read_catalog(directory, _json(catalog))
     if (directory / "gtree.dat").is_file():
         projects = [directory]
     else:
@@ -106,6 +110,73 @@ def read_archive(directory):
     if not runs:
         raise ValueError("No grouped sd-sim Workbench results found")
     return runs
+
+
+_FILE_KEYS = ("script", "final_vtu", "pvd", "tdr", "mesh")
+_LIST_KEYS = ("logs", "curves")
+_CATALOG_SCHEMA = "vela.sds.saved_results.v1"
+
+
+def _read_catalog(directory, document):
+    if document.get("schema") != _CATALOG_SCHEMA or not document.get("runs"):
+        raise ValueError("Invalid SDS result catalog")
+    runs = []
+    for entry in document["runs"]:
+        files = {key: _child(directory, entry[key]) if entry.get(key) else None for key in _FILE_KEYS}
+        lists = {key: tuple(_child(directory, name) for name in entry[key]) for key in _LIST_KEYS}
+        runs.append(ArchiveRun(entry["group"], entry["case"], entry["node"],
+                               _child(directory, entry["directory"]), **files, **lists,
+                               stages=tuple(entry["stages"]), check_only=entry["check_only"]))
+    return runs
+
+
+def stage_result_catalog(source, destination):
+    """Copy the files used by SDS into a relocatable result catalog."""
+    runs = read_archive(source)
+    destination.mkdir()
+    entries = []
+    for index, run in enumerate(runs, 1):
+        folder = destination / f"run-{index:02d}"
+        folder.mkdir()
+
+        def copy(path, target):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+            return target.relative_to(destination).as_posix()
+
+        entry = {
+            "group": run.group, "case": run.case, "node": run.node, "directory": folder.name,
+            "check_only": run.check_only,
+            "stages": [{k: stage[k] for k in ("current_file", "sweep") if k in stage}
+                       for stage in run.stages],
+        }
+        for label in ("script", "final_vtu", "tdr"):
+            path = getattr(run, label)
+            entry[label] = copy(path, folder / path.name) if path else None
+        entry["curves"] = [copy(path, folder / path.name) for path in run.curves]
+        entry["logs"] = [copy(path, folder / "logs" / f"{index:02d}" / path.name)
+                         for index, path in enumerate(run.logs, 1)]
+        entry["mesh"] = None
+        if run.mesh and run.mesh.is_file():
+            mesh = folder / "regions.json"
+            keys = ("id", "name", "material")
+            regions = [{key: region[key] for key in keys} for region in _json(run.mesh)["regions"]]
+            mesh.write_text(json.dumps({"regions": regions}, ensure_ascii=False), encoding="utf-8")
+            entry["mesh"] = mesh.relative_to(destination).as_posix()
+        entry["pvd"] = None
+        if run.pvd:
+            pvd = folder / run.pvd.name
+            entry["pvd"] = copy(run.pvd, pvd)
+            for path in dict.fromkeys(path for _, path in read_snapshots(run.pvd)):
+                target = folder / path.relative_to(run.pvd.parent)
+                if path != run.final_vtu or not target.is_file():
+                    copy(path, target)
+        entries.append(entry)
+    (destination / "catalog.json").write_text(
+        json.dumps({"schema": _CATALOG_SCHEMA, "runs": entries}, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    return len(runs)
 
 
 def read_snapshots(pvd):

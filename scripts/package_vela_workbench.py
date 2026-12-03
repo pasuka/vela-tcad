@@ -17,6 +17,7 @@ import tempfile
 import zipfile
 
 from vela_workbench_cases import prepare_cases
+from vela_workbench_archive import stage_result_catalog
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -161,6 +162,10 @@ def build_package(args, package, scratch):
 
     compile_frontends(args.nuitka_python, source_archive, package, scratch)
     prepare_cases(package / "cases")
+    if args.default_results:
+        stage_result_catalog(args.default_results, package / "results")
+        (package / "sds-defaults.json").write_text(
+            '{"default_results_path": "results"}\n', encoding="utf-8")
     subprocess.run([args.toolchain_bin / "g++.exe", "-std=c++20", "-O2", "-static", "-mwindows",
                     "-municode", SCRIPTS / "vela_workbench_launcher.cpp", "-o", package / "SDS.exe"],
                    check=True)
@@ -234,10 +239,11 @@ def main():
     parser.add_argument("--toolchain-bin", type=Path, default=Path(sys.base_prefix) / "bin",
                         help="MSYS2 UCRT64 directory containing g++, objdump and runtime DLLs")
     parser.add_argument("--output", type=Path, required=True, help="Directory for SDS and its ZIP")
+    parser.add_argument("--default-results", type=Path, help="Grouped Workbench results to bundle for startup")
     parser.add_argument("--replace-existing", action="store_true",
                         help="Replace a previous SDS release after the new one passes archive checks")
     args = parser.parse_args()
-    for name in ("build_dir", "runtime", "mkl", "nuitka_python", "toolchain_bin"):
+    for name in ("build_dir", "runtime", "mkl", "nuitka_python", "toolchain_bin", "default_results"):
         value = getattr(args, name)
         if value:
             setattr(args, name, value.resolve())

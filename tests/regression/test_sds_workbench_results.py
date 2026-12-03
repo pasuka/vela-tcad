@@ -11,10 +11,11 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from vela_workbench_archive import read_archive, read_snapshots
+from vela_workbench_archive import read_archive, read_snapshots, stage_result_catalog
 from vela_workbench_results import (
     read_field, read_region_labels, tdr_inventory_field, terminal_points, triangle_edges, visible_edges,
 )
+from vela_workbench_settings import Settings, default_results
 
 
 def vtu_sample(encoding):
@@ -139,6 +140,18 @@ class WorkbenchResultsTests(unittest.TestCase):
         self.assertEqual(read_snapshots(attempts[0].pvd), (("2", run.resolve() / "snapshot.vtu"),))
         self.assertTrue(attempts[1].check_only)
         self.assertIsNone(attempts[1].final_vtu)
+        for name in ("model.cmd", "out.vtu", "out.tdr", "id.plt", "snapshot.vtu", "unused.csv"):
+            (run / name).write_text(name)
+        (node / "run2").mkdir()
+        (node / "run2" / "check.cmd").write_text("check")
+        staged = root / "delivery"
+        self.assertEqual(stage_result_catalog(root, staged), 2)
+        relocated = root / "relocated"
+        staged.rename(relocated)
+        bundled = read_archive(relocated)
+        self.assertEqual(bundled[0].tdr.read_text(), "out.tdr")
+        self.assertEqual(read_snapshots(bundled[0].pvd)[0][1].read_text(), "snapshot.vtu")
+        self.assertFalse(any(relocated.rglob("unused.csv")))
         (project / "n7_sd_sim_results.txt").write_text("/vm/old/projects/mos/results/../outside")
         with self.assertRaisesRegex(ValueError, "leaves its directory"):
             read_archive(project)
@@ -166,6 +179,15 @@ class WorkbenchResultsTests(unittest.TestCase):
         row = {"gate": {"outer_voltage_V": 1.5, "inner_voltage_V": 1.25, "total_current_A_per_um": 2e-6}}
         self.assertEqual(terminal_points([row], "gate", "inner"), [(1.25, 2e-6)])
         self.assertEqual(terminal_points([row], "gate", "outer"), [(1.5, 2e-6)])
+
+    def test_default_result_path_is_relative_to_the_config_that_set_it(self):
+        bundled = self.path.with_name("sds-defaults.json")
+        bundled.write_text('{"default_results_path": "results"}')
+        user = bundled.parent / "user" / "settings.json"
+        self.assertEqual(default_results(Settings(), user, bundled), bundled.parent.resolve() / "results")
+        self.assertEqual(default_results(Settings(default_results_path="others"), user, bundled),
+                         user.parent.resolve() / "others")
+        self.assertIsNone(default_results(Settings(default_results_path=""), user, bundled))
 
 
 if __name__ == "__main__":

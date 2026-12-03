@@ -908,6 +908,7 @@ install(FILES LICENSE DESTINATION . COMPONENT SDeviceRuntime)
 # packaging dependencies. The normal solver build does not use Nuitka or MKL.
 set(VELA_SDS_NUITKA_PYTHON "" CACHE FILEPATH "Windows x64 CPython 3.12 with Nuitka and Matplotlib")
 set(VELA_SDS_MKL_ROOT "" CACHE PATH "oneMKL 2026.1 installation for the Windows SDS package")
+set(VELA_SDS_DEFAULT_RESULTS "" CACHE PATH "Grouped Workbench results to bundle with SDS")
 if(VELA_SDS_NUITKA_PYTHON OR VELA_SDS_MKL_ROOT)
     if(NOT WIN32 OR NOT MINGW OR CMAKE_CONFIGURATION_TYPES
             OR NOT CMAKE_BUILD_TYPE STREQUAL "Release"
@@ -920,6 +921,10 @@ if(VELA_SDS_NUITKA_PYTHON OR VELA_SDS_MKL_ROOT)
     if(NOT EXISTS "${VELA_SDS_MKL_ROOT}/bin/mkl_rt.3.dll")
         message(FATAL_ERROR "Set VELA_SDS_MKL_ROOT to the Windows oneMKL 2026.1 installation directory.")
     endif()
+    set(_vela_sds_results_args)
+    if(VELA_SDS_DEFAULT_RESULTS)
+        list(APPEND _vela_sds_results_args --default-results "${VELA_SDS_DEFAULT_RESULTS}")
+    endif()
     add_custom_target(sds_package
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/package_vela_workbench.py"
                 --build-dir "${CMAKE_CURRENT_BINARY_DIR}"
@@ -927,6 +932,7 @@ if(VELA_SDS_NUITKA_PYTHON OR VELA_SDS_MKL_ROOT)
                 --mkl "${VELA_SDS_MKL_ROOT}"
                 --nuitka-python "${VELA_SDS_NUITKA_PYTHON}"
                 --output "${CMAKE_CURRENT_BINARY_DIR}/sds-package"
+                ${_vela_sds_results_args}
                 --replace-existing
         DEPENDS sd-sim vela vela_example_runner vela_example_runner_extended80 sentaurus_import
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"

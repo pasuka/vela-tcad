@@ -15,7 +15,7 @@ from time import perf_counter
 
 from vela_workbench_cases import prepare_cases, read_cases, read_run_status, run_case, verify_inputs
 from vela_workbench_controls import action_icon, add_tooltip
-from vela_workbench_settings import Settings, load_settings, save_language
+from vela_workbench_settings import Settings, default_results, load_settings, save_language
 from vela_workbench_text import CASE_NAMES, GUIDE_EN, GUIDE_ZH, ZH
 
 
@@ -190,6 +190,8 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
     pane.add(sidebar)
     case_heading = ttk.Label(sidebar, style="Heading.Surface.TLabel")
     case_heading.pack(anchor="w", pady=(1, 8))
+    case_source = ttk.Combobox(sidebar, state="readonly", width=20)
+    case_source.bind("<<ComboboxSelected>>", lambda _event: select_case_source())
     device_options = (
         ("All", ""), ("PN2D", "sds-device-pn2d"), ("MOS / Gate", "sds-device-mos"),
         ("Schottky", "sds-device-schottky"), ("BJT", "sds-device-bjt"),
@@ -217,11 +219,13 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
     pane.add(results, weight=1)
     result_heading = ttk.Label(results, style="Heading.Surface.TLabel")
     result_heading.pack(fill="x", padx=(4, 0), pady=(10, 8))
+    archive_runs_row = ttk.Frame(results, style="Surface.TFrame")
     archive_options = ttk.Frame(results, style="Surface.TFrame")
     archive_pickers = {}
-    for label in ("Curve file", "Terminal", "Snapshot", "Log file"):
-        heading = ttk.Label(archive_options, style="Surface.TLabel")
-        picker = ttk.Combobox(archive_options, state="readonly", width=17)
+    for label in ("Run", "Curve file", "Terminal", "Snapshot", "Log file"):
+        row = archive_runs_row if label == "Run" else archive_options
+        heading = ttk.Label(row, style="Surface.TLabel")
+        picker = ttk.Combobox(row, state="readonly", width=17)
         picker.bind("<<ComboboxSelected>>", lambda event, label=label: select_archive_option(label, event.widget))
         archive_pickers[label] = heading, picker
     tabs = ttk.Notebook(results)
@@ -415,6 +419,7 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
 
     directories = {}
     archive_runs = {}
+    archive_catalog = {}
     archive_groups = []
     archive_choices = {}
     archive_label = None
@@ -440,16 +445,31 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
         key = tree.focus() or (tree.selection() or ("",))[0]
         return key if key in cases or key in archive_runs else ""
 
+    def active_device_options():
+        if archive_catalog and case_source.current() == 0:
+            groups = dict.fromkeys(runs[0].group for runs in archive_catalog.values())
+            return [("All", ""), *((group, group) for group in groups)]
+        return device_options
+
+    def select_case_source():
+        case_heading.configure(text=tr("Cases"))
+        device_picker.configure(values=[tr(name) for name, _ in active_device_options()])
+        device_picker.current(0)
+        filter_cases()
+
     def filter_cases(_event=None):
-        label = device_options[device_picker.current()][1]
-        visible = [key for key, case in cases.items() if not label or label in case.labels]
+        label = active_device_options()[device_picker.current()][1]
+        if archive_catalog and case_source.current() == 0:
+            visible = [key for key, runs in archive_catalog.items() if not label or runs[0].group == label]
+        else:
+            visible = [key for key, case in cases.items() if not label or label in case.labels]
         previous = focused()
         selected = set(tree.selection())
         tree.set_children("", *visible, *archive_groups)
         for index, key in enumerate(visible):
             tree.item(key, tags=("alternate",) if index % 2 else ())
-        current = previous if previous in visible or previous in archive_runs else (
-            visible[0] if visible else next(iter(archive_runs), ""))
+        current = previous if previous in visible or (archive_groups and previous in archive_runs) else (
+            visible[0] if visible else next(iter(archive_runs), "") if archive_groups else "")
         tree.focus(current)
         tree.selection_set([key for key in visible if key in selected] or ([current] if current else []))
         if current:
@@ -665,6 +685,7 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
             draw_archive(key, tab)
             return
         archive_options.pack_forget()
+        archive_runs_row.pack_forget()
         if not key:
             view_key = None
             drawn.clear()
@@ -742,12 +763,20 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
         picker.current(index)
         heading.pack(side="left", padx=(0, 4))
         picker.pack(side="left", padx=(0, 8), fill="x", expand=True)
-        archive_options.pack(fill="x", before=tabs, padx=4, pady=(0, 8))
+        picker.master.pack(fill="x", before=tabs, padx=4, pady=(0, 8))
         return index
 
     def select_archive_option(label, picker):
+        nonlocal view_key
         key = focused()
         if key in archive_runs and picker.current() >= 0:
+            if label == "Run":
+                for choice in tuple(archive_choices):
+                    if choice[0] == key:
+                        del archive_choices[choice]
+                archive_runs[key] = archive_catalog[key][picker.current()]
+                directories[key] = archive_runs[key].directory
+                view_key = None
             archive_choices[key, label] = picker.current()
             if label == "Curve file":
                 archive_choices.pop((key, "Terminal"), None)
@@ -762,6 +791,10 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
             heading.pack_forget()
             picker.pack_forget()
         archive_options.pack_forget()
+        archive_runs_row.pack_forget()
+        choices = archive_catalog.get(key, ())
+        if len(choices) > 1:
+            archive_option(key, "Run", [f"{i} · {archive_run_name(item)}" for i, item in enumerate(choices, 1)])
         identity = (key, run.directory, chinese)
         if view_key is None or view_key[:3] != identity:
             show_script_file(run.script, "Input script unavailable.")
@@ -1015,10 +1048,35 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
         if selected:
             load_saved(key, Path(selected))
 
-    def open_project():
-        directory = filedialog.askdirectory(parent=root, title=tr("Open Workbench Project"))
-        if directory:
-            load_project(Path(directory))
+    def load_default_catalog():
+        from vela_workbench_archive import read_archive
+
+        try:
+            directory = default_results(settings, config_path, launcher.parent.parent / "sds-defaults.json")
+            if directory is None:
+                return
+            project_runs = read_archive(directory)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            config_notice.configure(text=tr("Could not load default results: {}", error))
+            config_notice.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+            config_notice.bind("<Configure>", lambda event: config_notice.configure(wraplength=event.width))
+            return
+        by_case = {}
+        for run in project_runs:
+            by_case.setdefault((run.group, run.node, run.case), []).append(run)
+        for index, choices in enumerate(by_case.values()):
+            key = f"archive-case-{index}"
+            run = choices[0]
+            archive_catalog[key] = choices
+            archive_runs[key] = run
+            directories[key] = run.directory
+            tree.insert("", "end", iid=key, text=run.case,
+                        values=(tr("Input check" if run.check_only else "Archived result"),))
+        case_source.configure(values=(tr("Archived results"), tr("Built-in cases")))
+        case_source.current(0)
+        case_source.pack(fill="x", before=filter_row, pady=(0, 5))
+        select_case_source()
+        record_timing("default_results_ready")
 
     def load_project(directory):
         from vela_workbench_archive import read_archive
@@ -1130,10 +1188,14 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
             menu.entryconfigure(index, label=text)
             if button is not None:
                 button.configure(text=text)
-        case_heading.configure(text=tr("Cases" if archive_groups else "Built-in cases"))
+        case_heading.configure(text=tr("Cases" if archive_groups or archive_catalog else "Built-in cases"))
+        if archive_catalog:
+            source_index = case_source.current()
+            case_source.configure(values=(tr("Archived results"), tr("Built-in cases")))
+            case_source.current(source_index)
         selection = max(0, device_picker.current())
         device_heading.configure(text=tr("Device type"))
-        device_picker.configure(values=[tr(name) for name, _ in device_options])
+        device_picker.configure(values=[tr(name) for name, _ in active_device_options()])
         device_picker.current(selection)
         tree.heading("#0", text=tr("Case"))
         tree.heading("status", text=tr("Status"))
@@ -1291,7 +1353,6 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
     add_action("Simulation", "Stop Queue", "stop", stop_queue)
     ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=(1, 7), pady=3)
     add_action("File", "Open Saved Run", "saved", open_saved)
-    add_action("File", "Open Workbench Project", None, open_project)
     add_action("File", "Open Run Folder", "folder", open_run_folder)
     menus["File"].add_separator()
     add_action("File", "Exit", None, close)
@@ -1314,6 +1375,8 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
         root.after_idle(lambda: root.after(0, load_saved, *saved_run))
     if project:
         root.after_idle(lambda: root.after(0, load_project, project))
+    if not saved_run and not project:
+        root.after_idle(lambda: root.after(0, load_default_catalog))
     root.after(250, poll)
     root.mainloop()
 
