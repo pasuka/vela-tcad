@@ -1,0 +1,6 @@
+{
+  "schema": "vela.sdevice_sidecar.v1",
+  "solver": {
+    "population_linear_defect": "eft"
+  }
+}

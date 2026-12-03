@@ -299,7 +299,9 @@ For a fresh export with the qualified TDX and original TDR, configure
 same manifest. The GitHub runner uses the pinned files directly.
 
 The test runs a staged U-2022.12 BVMethods CMD through `sd-sim` with
-single-thread PARDISO. The CMD lists its five exported fields and the
+single-thread PARDISO. The `bvmethods_ci_full_bv` CTest registration enables
+same-state Tri3 evaluation reuse with `VELA_BVMETHODS_REUSE_TRI3_EVALUATIONS=1`.
+The CMD lists its five exported fields and the
 frontend selects the qualified Tri3 operator from the device, mesh and bias
 control. The original CMD serves as a native reference and is viewable in SDS.
 The test checks the stage chain, the original
@@ -359,8 +361,9 @@ the +1 V current to 0.1% against the pinned native curves.
 BJT M1 initializes at 0 V, ramps the base to 0.70 V, and compares both terminal
 balance and all 31 collector output points through 3.0 V. In the 0.5-to-3.0 V
 window, each terminal current and the current gain must agree to 0.05 dex.
-Its solver settings come from the CMD and the supported Fermi bipolar
-voltage-sweep strategy. It records the requested collector points in CSV.
+The CMD and the supported Fermi bipolar voltage-sweep strategy define the
+solver settings. The M1 sidecar selects EFT for the original-system linear
+defect calculation. The test records the requested collector points in CSV.
 `sd-sim` publishes only the final
 collector field, with intermediate runner artifacts in the report directory.
 

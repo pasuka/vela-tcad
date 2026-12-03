@@ -2270,6 +2270,8 @@ if(VELA_ENABLE_BVMETHODS_CI)
     vela_label_sds_case(bvmethods_ci_full_bv)
     vela_set_windows_msys2_test_path(bvmethods_ci_stage)
     vela_set_windows_msys2_test_path(bvmethods_ci_full_bv)
+    set_property(TEST bvmethods_ci_full_bv APPEND PROPERTY ENVIRONMENT
+        "VELA_BVMETHODS_REUSE_TRI3_EVALUATIONS=1")
     foreach(_method IN ITEMS ABA_poisson ABA_coupled voltage2current)
         set(_test bvmethods_ci_${_method})
         add_test(NAME ${_test} COMMAND ${Python3_EXECUTABLE}
