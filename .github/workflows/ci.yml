@@ -38,11 +38,27 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Set up GCC
-        uses: egor-tensin/setup-gcc@v2
+      - name: Resolve GCC 16 packages
+        id: gcc-apt-plan
+        run: bash .github/scripts/apt-dependencies.sh plan gcc16
+
+      - name: Restore GCC 16 package archives
+        id: gcc-apt-cache
+        uses: actions/cache/restore@v5
         with:
-          version: 16
-          platform: x64
+          path: ${{ runner.temp }}/vela-gcc16-debs/*.deb
+          key: gcc-apt-debs-v1-ubuntu26.04-${{ runner.arch }}-${{ steps.gcc-apt-plan.outputs.key }}
+
+      - name: Install GCC 16
+        id: gcc-apt-install
+        run: bash .github/scripts/apt-dependencies.sh install gcc16
+
+      - name: Save GCC 16 package archives
+        if: steps.gcc-apt-cache.outputs.cache-hit != 'true' && steps.gcc-apt-install.outputs.complete == 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/vela-gcc16-debs/*.deb
+          key: ${{ steps.gcc-apt-cache.outputs.cache-primary-key }}
 
       - name: Report compiler version
         id: compiler
