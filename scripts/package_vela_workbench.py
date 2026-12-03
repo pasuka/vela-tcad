@@ -16,7 +16,7 @@ import sysconfig
 import tempfile
 import zipfile
 
-from vela_workbench_cases import prepare_cases
+from vela_workbench_cases import prepare_cases, read_cases
 from vela_workbench_archive import stage_result_catalog
 
 
@@ -163,7 +163,7 @@ def build_package(args, package, scratch):
     compile_frontends(args.nuitka_python, source_archive, package, scratch)
     prepare_cases(package / "cases")
     if args.default_results:
-        stage_result_catalog(args.default_results, package / "results")
+        stage_result_catalog(args.default_results, package / "results", read_cases(package / "cases"))
         (package / "sds-defaults.json").write_text(
             '{"default_results_path": "results"}\n', encoding="utf-8")
     subprocess.run([args.toolchain_bin / "g++.exe", "-std=c++20", "-O2", "-static", "-mwindows",

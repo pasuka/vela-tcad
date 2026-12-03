@@ -11,7 +11,8 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from vela_workbench_archive import read_archive, read_snapshots, stage_result_catalog
+from vela_workbench_archive import match_builtin, read_archive, read_snapshots, stage_result_catalog
+from vela_workbench_cases import Case
 from vela_workbench_results import (
     read_field, read_region_labels, tdr_inventory_field, terminal_points, triangle_edges, visible_edges,
 )
@@ -142,14 +143,25 @@ class WorkbenchResultsTests(unittest.TestCase):
         self.assertIsNone(attempts[1].final_vtu)
         for name in ("model.cmd", "out.vtu", "out.tdr", "id.plt", "snapshot.vtu", "unused.csv"):
             (run / name).write_text(name)
+        builtin = root / "builtin"
+        builtin.mkdir()
+        (builtin / "model.cmd").write_bytes(b"model.cmd\r\n")
+        (run / "model.cmd").write_bytes(b"model.cmd\n")
+        cases = {"model": Case("Model", builtin, ["--plot-final-only", "model.cmd"],
+                               {"model.cmd": ""}, "work", "run.log")}
+        self.assertEqual(match_builtin(attempts[0], cases), "model")
+        (builtin / "model.cmd").write_text("different input")
+        self.assertIsNone(match_builtin(attempts[0], cases))
+        (builtin / "model.cmd").write_bytes(b"model.cmd\r\n")
         (node / "run2").mkdir()
         (node / "run2" / "check.cmd").write_text("check")
         staged = root / "delivery"
-        self.assertEqual(stage_result_catalog(root, staged), 2)
+        self.assertEqual(stage_result_catalog(root, staged, cases), 2)
         relocated = root / "relocated"
         staged.rename(relocated)
         bundled = read_archive(relocated)
         self.assertEqual(bundled[0].tdr.read_text(), "out.tdr")
+        self.assertEqual(bundled[0].builtin_case, "model")
         self.assertEqual(read_snapshots(bundled[0].pvd)[0][1].read_text(), "snapshot.vtu")
         self.assertFalse(any(relocated.rglob("unused.csv")))
         (project / "n7_sd_sim_results.txt").write_text("/vm/old/projects/mos/results/../outside")

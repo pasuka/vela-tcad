@@ -10,7 +10,7 @@ Select a built-in case and choose Run Current. Use Ctrl or Shift to select multi
 Open and inspect results
 Use Device type to filter the sample list. Select a case and choose File → Open Saved Run to open existing results.
 
-When default results are configured, SDS opens the saved case list at startup. Use the source selector to switch between archived results and built-in cases. Select a run if a case has more than one, then use the result selectors for curve file, terminal, mesh or field snapshot, and log file.
+When default results are configured, SDS opens them in the built-in case list at startup. Select a run if a case has more than one, then use the result selectors for curve file, terminal, mesh or field snapshot, and log file.
 
 Use + and − on the plot toolbars to zoom around the center. In rectangle zoom mode, drag with the left button to zoom in or with the right button to zoom out. Home restores the original view. In Curve, choose inner or outer voltage, axis scales, line style and markers. Log scales omit non-positive values.
 
@@ -28,7 +28,7 @@ GUIDE_ZH = """SDS 使用文档
 打开和查看结果
 通过「器件类型」筛选算例。选中算例后，从「文件 → 打开已有运行」选择运行目录。
 
-配置默认结果后，SDS 启动时直接打开已有算例列表。可在「归档结果」和「内置算例」之间切换。一个算例有多次运行时，先选运行，再切换曲线文件、端子、场图快照或日志。
+配置默认结果后，SDS 启动时直接在内置算例列表显示已有结果。一个算例有多次运行时，先选运行，再切换曲线文件、端子、场图快照或日志。
 
 绘图工具栏的 +、− 围绕图形中心缩放。启用框选缩放后，左键拖框放大，右键拖框缩小。房子图标恢复初始视图。在曲线工具栏可切换内压和外压、X/Y 轴比例、线型和标记。对数坐标会省略非正数。
 
@@ -58,7 +58,6 @@ ZH = {
     "Open Workbench Project": "打开 Workbench 工程",
     "Cases": "算例",
     "Archived result": "归档结果",
-    "Archived results": "归档结果",
     "Run": "运行",
     "Could not load default results: {}": "无法加载默认结果：{}",
     "Input check": "输入校验",

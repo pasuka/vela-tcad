@@ -145,8 +145,12 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
         return label.format(*args) if args else label
 
     def case_name(key):
-        if key in archive_runs:
+        if key not in cases:
             run = archive_runs[key]
+            if key in archive_catalog:
+                from vela_workbench_archive import catalog_case_name
+
+                return catalog_case_name(run)
             return f"{run.case} · {archive_run_name(run)}"
         case = cases[key]
         return case.name_zh if chinese and case.name_zh else tr(CASE_NAMES.get(key, case.name))
@@ -190,8 +194,6 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
     pane.add(sidebar)
     case_heading = ttk.Label(sidebar, style="Heading.Surface.TLabel")
     case_heading.pack(anchor="w", pady=(1, 8))
-    case_source = ttk.Combobox(sidebar, state="readonly", width=20)
-    case_source.bind("<<ComboboxSelected>>", lambda _event: select_case_source())
     device_options = (
         ("All", ""), ("PN2D", "sds-device-pn2d"), ("MOS / Gate", "sds-device-mos"),
         ("Schottky", "sds-device-schottky"), ("BJT", "sds-device-bjt"),
@@ -446,23 +448,16 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
         return key if key in cases or key in archive_runs else ""
 
     def active_device_options():
-        if archive_catalog and case_source.current() == 0:
-            groups = dict.fromkeys(runs[0].group for runs in archive_catalog.values())
-            return [("All", ""), *((group, group) for group in groups)]
+        if any(runs[0].group == "slot-ldmos" for runs in archive_catalog.values()):
+            return (*device_options, ("SLOT LDMOS", "sds-device-slot-ldmos"))
         return device_options
-
-    def select_case_source():
-        case_heading.configure(text=tr("Cases"))
-        device_picker.configure(values=[tr(name) for name, _ in active_device_options()])
-        device_picker.current(0)
-        filter_cases()
 
     def filter_cases(_event=None):
         label = active_device_options()[device_picker.current()][1]
-        if archive_catalog and case_source.current() == 0:
-            visible = [key for key, runs in archive_catalog.items() if not label or runs[0].group == label]
-        else:
-            visible = [key for key, case in cases.items() if not label or label in case.labels]
+        visible = [key for key, case in cases.items() if not label or label in case.labels]
+        labels = {"gate": "mos", "bvmethods": "mos", "transportmodels": "mos", "singledevice": "mos"}
+        visible.extend(key for key, runs in archive_catalog.items() if key not in cases and
+                       (not label or label == "sds-device-" + labels.get(runs[0].group, runs[0].group)))
         previous = focused()
         selected = set(tree.selection())
         tree.set_children("", *visible, *archive_groups)
@@ -1052,33 +1047,36 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
             load_saved(key, Path(selected))
 
     def load_default_catalog():
-        from vela_workbench_archive import read_archive
+        from vela_workbench_archive import catalog_case_name, match_builtin, read_archive
 
         try:
             directory = default_results(settings, config_path, launcher.parent.parent / "sds-defaults.json")
             if directory is None:
                 return
-            project_runs = read_archive(directory)
+            by_case = {}
+            for run in read_archive(directory):
+                builtin = match_builtin(run, cases)
+                identity = builtin, run.group, run.node, catalog_case_name(run)
+                by_case.setdefault(identity, []).append(run)
         except (OSError, ValueError, KeyError, TypeError) as error:
             config_notice.configure(text=tr("Could not load default results: {}", error))
             config_notice.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
             config_notice.bind("<Configure>", lambda event: config_notice.configure(wraplength=event.width))
             return
-        by_case = {}
-        for run in project_runs:
-            by_case.setdefault((run.group, run.node, run.case), []).append(run)
-        for index, choices in enumerate(by_case.values()):
-            key = f"archive-case-{index}"
+        for index, ((builtin, _, _, name), choices) in enumerate(by_case.items()):
+            key = builtin or f"archive-case-{index}"
             run = choices[0]
             archive_catalog[key] = choices
             archive_runs[key] = run
             directories[key] = run.directory
-            tree.insert("", "end", iid=key, text=run.case,
-                        values=(tr("Input check" if run.check_only else "Archived result"),))
-        case_source.configure(values=(tr("Archived results"), tr("Built-in cases")))
-        case_source.current(0)
-        case_source.pack(fill="x", before=filter_row, pady=(0, 5))
-        select_case_source()
+            status = ("Input check" if run.check_only else "Archived result",)
+            if builtin:
+                update_case(key, status)
+            else:
+                tree.insert("", "end", iid=key, text=name, values=(tr(*status),))
+        device_picker.configure(values=[tr(name) for name, _ in active_device_options()])
+        device_picker.current(0)
+        filter_cases()
         record_timing("default_results_ready")
 
     def load_project(directory):
@@ -1135,6 +1133,7 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
             messagebox.showerror(tr("Open Saved Run"), tr("Could not open run for {}: {}", case_name(key), error),
                                  parent=root)
             return
+        archive_runs.pop(key, None)
         directories[key] = directory
         update_case(key, status)
         refresh()
@@ -1191,11 +1190,7 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
             menu.entryconfigure(index, label=text)
             if button is not None:
                 button.configure(text=text)
-        case_heading.configure(text=tr("Cases" if archive_groups or archive_catalog else "Built-in cases"))
-        if archive_catalog:
-            source_index = case_source.current()
-            case_source.configure(values=(tr("Archived results"), tr("Built-in cases")))
-            case_source.current(source_index)
+        case_heading.configure(text=tr("Cases" if archive_groups else "Built-in cases"))
         selection = max(0, device_picker.current())
         device_heading.configure(text=tr("Device type"))
         device_picker.configure(values=[tr(name) for name, _ in active_device_options()])
@@ -1265,6 +1260,8 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=N
         stop_pending.clear()
         sync_actions()
         for key in keys:
+            if archive_runs.pop(key, None) is not None:
+                directories.pop(key, None)
             update_case(key, ("Queued",))
         progress_bar.configure(
             mode="indeterminate" if total == 1 else "determinate", maximum=total, value=0,

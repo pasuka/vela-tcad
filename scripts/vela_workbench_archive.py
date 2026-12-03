@@ -24,6 +24,8 @@ class ArchiveRun:
     mesh: Path | None
     stages: tuple[dict, ...]
     check_only: bool
+    arguments: tuple[str, ...] = ()
+    builtin_case: str | None = None
 
     def sweep_terminals(self, curve):
         return tuple(dict.fromkeys(
@@ -81,7 +83,7 @@ def _run(project, case, node, directory, attempt):
     return ArchiveRun(project.name, case, node, folder, script, logs,
                       tuple(_child(folder, name) for name in attempt.get("curves", {})),
                       final, pvd if pvd and pvd.is_file() else None, tdr_path, mesh,
-                      tuple(plan.get("stages", [])), bool(attempt.get("check_only")))
+                      tuple(plan.get("stages", [])), bool(attempt.get("check_only")), tuple(attempt["argv"]))
 
 
 def read_archive(directory):
@@ -127,11 +129,44 @@ def _read_catalog(directory, document):
         lists = {key: tuple(_child(directory, name) for name in entry[key]) for key in _LIST_KEYS}
         runs.append(ArchiveRun(entry["group"], entry["case"], entry["node"],
                                _child(directory, entry["directory"]), **files, **lists,
-                               stages=tuple(entry["stages"]), check_only=entry["check_only"]))
+                               stages=tuple(entry["stages"]), check_only=entry["check_only"],
+                               builtin_case=entry.get("builtin_case")))
     return runs
 
 
-def stage_result_catalog(source, destination):
+def catalog_case_name(run):
+    if run.case == "reference_u2022_gate_contacts" and run.script:
+        return f"{run.case}_{run.script.stem.removesuffix('_sdevice')}"
+    return run.case
+
+
+def match_builtin(run, cases):
+    key = catalog_case_name(run)
+    if run.builtin_case == key and key in cases:
+        return key
+    if key not in cases or not run.arguments or run.check_only:
+        return None
+    case = cases[key]
+    output_flags = {"--plot-final-only", "--vtu-ascii", "--vtu-binary", "--tdr-format=hdf5", "-q"}
+    if [arg for arg in case.arguments if arg not in output_flags] != [
+            arg for arg in run.arguments if arg not in output_flags]:
+        return None
+    text_types = {".cmd", ".dat", ".grd", ".par", ".json", ".csv", ".txt"}
+    for name in case.hashes:
+        archived = _child(run.directory, name)
+        if not archived.is_file():
+            return None
+        original = (case.source / name).read_bytes()
+        candidate = archived.read_bytes()
+        if archived.suffix.lower() in text_types:
+            original = original.replace(b"\r\n", b"\n")
+            candidate = candidate.replace(b"\r\n", b"\n")
+        if original != candidate:
+            return None
+    return key
+
+
+def stage_result_catalog(source, destination, cases=None):
     """Copy the files used by SDS into a relocatable result catalog."""
     runs = read_archive(source)
     destination.mkdir()
@@ -148,6 +183,7 @@ def stage_result_catalog(source, destination):
         entry = {
             "group": run.group, "case": run.case, "node": run.node, "directory": folder.name,
             "check_only": run.check_only,
+            "builtin_case": match_builtin(run, cases) if cases is not None else run.builtin_case,
             "stages": [{k: stage[k] for k in ("current_file", "sweep") if k in stage}
                        for stage in run.stages],
         }
