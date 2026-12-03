@@ -11,7 +11,10 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from vela_workbench_results import read_field, read_region_labels, triangle_edges, visible_edges
+from vela_workbench_archive import read_archive, read_snapshots
+from vela_workbench_results import (
+    read_field, read_region_labels, tdr_inventory_field, terminal_points, triangle_edges, visible_edges,
+)
 
 
 def vtu_sample(encoding):
@@ -110,6 +113,59 @@ class WorkbenchResultsTests(unittest.TestCase):
         root.find(".//Points/DataArray").set("format", "appended")
         with self.assertRaisesRegex(ValueError, "Unsupported VTU encoding appended: Points"):
             self.read(root)
+
+    def test_archive_rebases_node_results_in_a_group_or_archive(self):
+        root = self.path.parent
+        project = root / "projects" / "mos"
+        node = project / "results" / "n7-model"
+        run = node / "run1"
+        run.mkdir(parents=True)
+        previous = "/vm/old/projects/mos/results/n7-model"
+        (project / "gtree.dat").touch()
+        (project / "n7_sd_sim_results.txt").write_text(previous)
+        (node / "comparison.json").write_text(json.dumps({
+            "group": "mos", "node": 7, "case": "model",
+            "attempts": [{"directory": f"{previous}/run1", "argv": ["model.cmd"],
+                          "check_only": False, "final_vtu": "out.vtu", "curves": {"id.plt": {}},
+                          "tdr": {"path": f"{previous}/run1/out.tdr"}},
+                         {"directory": f"{previous}/run2", "argv": ["check.cmd"], "check_only": True}],
+        }))
+        (run / "out.pvd").write_text(
+            '<VTKFile><Collection><DataSet timestep="2" file="snapshot.vtu"/></Collection></VTKFile>')
+        attempts = read_archive(root)
+        self.assertEqual(attempts, read_archive(project))
+        self.assertEqual(attempts[0].script, run.resolve() / "model.cmd")
+        self.assertEqual(attempts[0].tdr, run.resolve() / "out.tdr")
+        self.assertEqual(read_snapshots(attempts[0].pvd), (("2", run.resolve() / "snapshot.vtu"),))
+        self.assertTrue(attempts[1].check_only)
+        self.assertIsNone(attempts[1].final_vtu)
+        (project / "n7_sd_sim_results.txt").write_text("/vm/old/projects/mos/results/../outside")
+        with self.assertRaisesRegex(ValueError, "leaves its directory"):
+            read_archive(project)
+
+    def test_tdr_fields_preserve_different_values_on_shared_regional_nodes(self):
+        field = tdr_inventory_field({
+            "coordinate_unit": "um",
+            "geometry": {"vertices": [[0, 0], [1, 0], [0, 1], [1, 1]], "regions": [
+                {"index": 1, "name": "Si", "material": "Silicon", "triangles": [[0, 1, 2]]},
+                {"index": 3, "name": "Ox", "material": "Oxide", "triangles": [[1, 3, 2]]},
+            ]},
+            "fields": [
+                {"region": 1, "name": "Potential", "unit": "V", "components": 1, "raw_values": [0, 1, 2]},
+                {"region": 3, "name": "Potential", "unit": "V", "components": 1, "raw_values": [3, 4, 5]},
+                {"region": 1, "name": "Mobility", "unit": "cm^2/V/s", "components": 1, "raw_values": [1, 1, 1]},
+            ],
+        })
+        np.testing.assert_array_equal(field.region_ids, [1, 3])
+        np.testing.assert_array_equal(field.plot_node_ids[field.plot_triangles], field.triangles)
+        np.testing.assert_array_equal(field.quantities["Potential"][field.plot_triangles],
+                                      [[0, 1, 2], [3, 5, 4]])
+        self.assertTrue(np.isnan(field.quantities["Mobility"])[field.plot_triangles[1]].all())
+
+    def test_curve_points_use_the_selected_terminal(self):
+        row = {"gate": {"outer_voltage_V": 1.5, "inner_voltage_V": 1.25, "total_current_A_per_um": 2e-6}}
+        self.assertEqual(terminal_points([row], "gate", "inner"), [(1.25, 2e-6)])
+        self.assertEqual(terminal_points([row], "gate", "outer"), [(1.5, 2e-6)])
 
 
 if __name__ == "__main__":

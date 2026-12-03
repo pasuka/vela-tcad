@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache
 import json
 from math import isfinite
 import os
@@ -73,7 +74,7 @@ def set_window_icon(root):
     root.iconphoto(True, *icons)
 
 
-def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
+def launch(launcher, cases, runs, saved_run=None, *, config_path=None, project=None):
     import tkinter as tk
     from tkinter import filedialog, font, messagebox, ttk
 
@@ -144,6 +145,9 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         return label.format(*args) if args else label
 
     def case_name(key):
+        if key in archive_runs:
+            run = archive_runs[key]
+            return f"{run.case} · {archive_run_name(run)}"
         case = cases[key]
         return case.name_zh if chinese and case.name_zh else tr(CASE_NAMES.get(key, case.name))
 
@@ -213,6 +217,13 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
     pane.add(results, weight=1)
     result_heading = ttk.Label(results, style="Heading.Surface.TLabel")
     result_heading.pack(fill="x", padx=(4, 0), pady=(10, 8))
+    archive_options = ttk.Frame(results, style="Surface.TFrame")
+    archive_pickers = {}
+    for label in ("Curve file", "Terminal", "Snapshot", "Log file"):
+        heading = ttk.Label(archive_options, style="Surface.TLabel")
+        picker = ttk.Combobox(archive_options, state="readonly", width=17)
+        picker.bind("<<ComboboxSelected>>", lambda event, label=label: select_archive_option(label, event.widget))
+        archive_pickers[label] = heading, picker
     tabs = ttk.Notebook(results)
     tabs.pack(fill="both", expand=True)
 
@@ -403,6 +414,10 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         config_notice.bind("<Configure>", lambda event: config_notice.configure(wraplength=event.width))
 
     directories = {}
+    archive_runs = {}
+    archive_groups = []
+    archive_choices = {}
+    archive_label = None
     events = Queue()
     stop_pending = Event()
     active = False
@@ -422,17 +437,19 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
     mesh_angles = {}
 
     def focused():
-        return tree.focus() or (tree.selection() or ("",))[0]
+        key = tree.focus() or (tree.selection() or ("",))[0]
+        return key if key in cases or key in archive_runs else ""
 
     def filter_cases(_event=None):
         label = device_options[device_picker.current()][1]
         visible = [key for key, case in cases.items() if not label or label in case.labels]
         previous = focused()
         selected = set(tree.selection())
-        tree.set_children("", *visible)
+        tree.set_children("", *visible, *archive_groups)
         for index, key in enumerate(visible):
             tree.item(key, tags=("alternate",) if index % 2 else ())
-        current = previous if previous in visible else (visible[0] if visible else "")
+        current = previous if previous in visible or previous in archive_runs else (
+            visible[0] if visible else next(iter(archive_runs), ""))
         tree.focus(current)
         tree.selection_set([key for key in visible if key in selected] or ([current] if current else []))
         if current:
@@ -441,10 +458,10 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
 
     def sync_actions():
         states = (
-            ("Run Current", not active and bool(focused())),
-            ("Run Selected", not active and bool(tree.selection())),
+            ("Run Current", not active and focused() in cases),
+            ("Run Selected", not active and any(key in cases for key in tree.selection())),
             ("Stop Queue", active and not stop_pending.is_set()),
-            ("Open Saved Run", not active and bool(focused())),
+            ("Open Saved Run", not active and focused() in cases),
             ("Open Run Folder", focused() in directories),
             ("Open Settings File", config_path is not None),
         )
@@ -463,12 +480,16 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         view.configure(state="disabled")
 
     def show_script(case):
-        content = tr("Original script unavailable. Prepare a new case catalog.")
-        if not case.original_script:
+        path = case.source / case.original_script if case.original_script else None
+        show_script_file(path, "Original script unavailable. Prepare a new case catalog.")
+
+    def show_script_file(path, unavailable):
+        if path is None:
+            content = tr(unavailable)
             replace_text(script_view, content)
             return
         try:
-            content = (case.source / case.original_script).read_text(encoding="utf-8")
+            content = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as error:
             replace_text(script_view, tr("Could not read original script: {}", error))
             return
@@ -484,7 +505,11 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
             return
         key = focused()
         directory = directories.get(key)
-        path = directory / cases[key].log if directory else None
+        if key in archive_runs:
+            logs = archive_runs[key].logs
+            path = logs[archive_choices.get((key, "Log file"), 0)] if logs else None
+        else:
+            path = directory / cases[key].log if directory else None
         signature, content = None, ""
         if path is not None:
             try:
@@ -572,18 +597,19 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
                          else np.ones(len(field.triangles), dtype=bool))
         visible = visible_edges(cell_edges, visible_cells, len(edges))
         for target in geometry_artists if tab is None else (tab,):
-            segments, mesh_lines, outlines, triangulation, image = geometry_artists[target]
+            segments, mesh_lines, outlines, triangulation, image, missing = geometry_artists[target]
             mesh_lines.set_segments(segments[visible])
             mesh_lines.set_visible(target == mesh_tab or show_field_mesh.get())
             outlines.set_segments(segments[visible & boundary_edges])
             outlines.set_visible(show_boundaries.get())
             if image is not None:
-                triangulation.set_mask(~visible_cells if hidden else None)
-                image.set_visible(bool(visible_cells.any()))
+                mask = ~visible_cells | missing
+                triangulation.set_mask(mask if mask.any() else None)
+                image.set_visible(not mask.all())
             if tab is None:
                 draw_plot(plots[target][1])
 
-    def add_geometry_artists(tab, axes, x, y, triangulation=None, image=None):
+    def add_geometry_artists(tab, axes, x, y, triangulation=None, image=None, missing=None):
         import numpy as np
         from matplotlib.collections import LineCollection
 
@@ -598,7 +624,7 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         if tab == mesh_tab:
             axes.update_datalim(coordinates)
             axes.autoscale_view()
-        geometry_artists[tab] = coordinates[edges], mesh_lines, outlines, triangulation, image
+        geometry_artists[tab] = coordinates[edges], mesh_lines, outlines, triangulation, image, missing
         populate_region_menu(tab)
         update_geometry(tab)
 
@@ -608,17 +634,24 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
             plot_message(cloud_tab)
             return
         from matplotlib.tri import Triangulation
+        import numpy as np
 
         cloud_figure, _, axes = show_plot(cloud_tab)
         name = field_keys[selection]
         x, y = display_geometry(axes)
-        mesh = Triangulation(x, y, triangles=field.triangles)
-        image = axes.tripcolor(mesh, field.quantities[name], shading="gouraud")
-        add_geometry_artists(cloud_tab, axes, x, y, mesh, image)
+        nodes = field.plot_node_ids
+        triangles = field.triangles if nodes is None else field.plot_triangles
+        mesh = Triangulation(x if nodes is None else x[nodes], y if nodes is None else y[nodes], triangles=triangles)
+        values = np.ma.masked_invalid(field.quantities[name])
+        missing = np.ma.getmaskarray(values)[triangles].any(axis=1)
+        image = axes.tripcolor(mesh, values, shading="gouraud")
+        add_geometry_artists(cloud_tab, axes, x, y, mesh, image, missing)
         unit = field.metadata.get(f"Unit:{name}", "")
         cloud_figure.colorbar(image, ax=axes, label=unit, fraction=.055, pad=.03, panchor=False)
         stopped = field.metadata.get("GoalReached", field.metadata.get("goal_reached")) == 0
-        axes.set_title(tr("Last accepted point" if stopped else "Final state"), fontsize="medium")
+        title = tr("Snapshot {}", archive_label) if archive_label is not None else tr(
+            "Last accepted point" if stopped else "Final state")
+        axes.set_title(title, fontsize="medium")
         finish_plot(cloud_tab)
 
     def refresh(_event=None):
@@ -628,6 +661,10 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         sync_actions()
         selected = tabs.select()
         tab = tabs.nametowidget(selected) if selected else None
+        if key in archive_runs:
+            draw_archive(key, tab)
+            return
+        archive_options.pack_forget()
         if not key:
             view_key = None
             drawn.clear()
@@ -683,13 +720,101 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         except OSError:
             return None
 
-    def draw_curve(curve_path, work, stages, curve_files):
+    @lru_cache(maxsize=8)
+    def archive_plt(path):
+        from vela_workbench_results import read_plt_curve
+
+        return read_plt_curve(path)
+
+    @lru_cache(maxsize=8)
+    def archive_snapshots(path):
+        from vela_workbench_archive import read_snapshots
+
+        return read_snapshots(path)
+
+    def archive_option(key, label, names, default=0):
+        index = archive_choices.get((key, label), default)
+        if not 0 <= index < len(names):
+            index = default
+        heading, picker = archive_pickers[label]
+        heading.configure(text=tr(label))
+        picker.configure(values=names)
+        picker.current(index)
+        heading.pack(side="left", padx=(0, 4))
+        picker.pack(side="left", padx=(0, 8), fill="x", expand=True)
+        archive_options.pack(fill="x", before=tabs, padx=4, pady=(0, 8))
+        return index
+
+    def select_archive_option(label, picker):
+        key = focused()
+        if key in archive_runs and picker.current() >= 0:
+            archive_choices[key, label] = picker.current()
+            if label == "Curve file":
+                archive_choices.pop((key, "Terminal"), None)
+            refresh()
+
+    def draw_archive(key, tab):
+        nonlocal view_key
+        run = archive_runs[key]
+        result_heading.configure(text=case_name(key))
+        log_heading.configure(text=tr("Workbench node {}", run.node))
+        for heading, picker in archive_pickers.values():
+            heading.pack_forget()
+            picker.pack_forget()
+        archive_options.pack_forget()
+        identity = (key, run.directory, chinese)
+        if view_key is None or view_key[:3] != identity:
+            show_script_file(run.script, "Input script unavailable.")
+        view_key = identity
+
+        try:
+            if tab == log_tab:
+                if run.logs:
+                    archive_option(key, "Log file", [p.name for p in run.logs])
+                log_update()
+            elif tab == curve_tab:
+                if not run.curves:
+                    curve_notice.pack_forget()
+                    plot_message(tab)
+                    return
+                path = run.curves[archive_option(key, "Curve file", [p.name for p in run.curves])]
+                terminals, rows = archive_plt(path)
+                preferred = next((name for name in reversed(run.sweep_terminals(path)) if name in terminals),
+                                 terminals[0])
+                terminal = terminals[archive_option(key, "Terminal", terminals, terminals.index(preferred))]
+                curve_identity = (*identity, path, terminal, curve_axes.get(key), curve_styles.get(key))
+                if drawn.get(tab) != curve_identity:
+                    drawn[tab] = curve_identity
+                    draw_curve(None, None, (), [path], (terminal, rows))
+            elif tab in (mesh_tab, cloud_tab):
+                options = []
+                if run.final_vtu:
+                    options.append((tr("Final VTU"), run.final_vtu, None))
+                if run.tdr:
+                    options.append((tr("Final TDR"), run.tdr, None))
+                options.extend((tr("Snapshot {}", timestep), path, timestep)
+                               for timestep, path in archive_snapshots(run.pvd))
+                if not options:
+                    plot_message(tab)
+                    return
+                _, path, snapshot = options[archive_option(key, "Snapshot", [item[0] for item in options])]
+                field_stamp = path.stat().st_mtime_ns
+                plot_identity = (*identity, path, snapshot, field_stamp)
+                if drawn.get(tab) != plot_identity:
+                    drawn[tab] = plot_identity
+                    draw_mesh_or_field(tab, path, field_stamp, run.mesh, file_stamp(run.mesh),
+                                       snapshot=snapshot, scope=(run.directory, path.suffix))
+        except (OSError, ValueError, KeyError, IndexError) as error:
+            if tab in placeholders:
+                plot_message(tab, tr("Could not read Workbench result: {}", error))
+
+    def draw_curve(curve_path, work, stages, curve_files, archive_curve=None):
         curve_notice.pack_forget()
         if not any(path.is_file() for path in curve_files):
             plot_message(curve_tab)
             return
         import numpy as np
-        from vela_workbench_results import read_curve, read_stage_curves
+        from vela_workbench_results import read_curve, read_stage_curves, terminal_points
 
         _, canvas, curve = show_plot(curve_tab)
         selections = curve_axes.get(focused(), (0, 0, 0))
@@ -711,7 +836,10 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
 
         try:
             voltage = ("inner", "outer")[selections[0]]
-            if curve_path:
+            if archive_curve is not None:
+                terminal, rows = archive_curve
+                curves = [(None, terminal, terminal_points(rows, terminal, voltage))]
+            elif curve_path:
                 points = read_curve(curve_path, voltage) if curve_path.is_file() else []
                 curves = [(None, "Anode", points)] if points else []
             else:
@@ -752,12 +880,14 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
             curve_notice.configure(text=" ".join(notices))
             curve_notice.pack(fill="x", before=canvas.get_tk_widget(), pady=(0, 4))
 
-        terminal = {"anode": "Anode", "drain": "Drain"}.get(next(iter(terminals)), "Swept terminal")
+        terminal = archive_curve[0] if archive_curve is not None else (
+            {"anode": "Anode", "drain": "Drain"}.get(next(iter(terminals)), "Swept terminal"))
         if len(terminals) > 1:
             terminal = "Swept terminal"
         curve.set(
             xlabel=tr("{} inner voltage (V)" if voltage == "inner" else "{} outer voltage (V)", tr(terminal)),
-            ylabel=tr("Anode total current (A/µm)" if curve_path else "Swept terminal current (A/µm)"),
+            ylabel=tr("{} total current (A/µm)", tr(terminal)) if archive_curve is not None else tr(
+                "Anode total current (A/µm)" if curve_path else "Swept terminal current (A/µm)"),
             xscale="log" if log_axes[0] else "linear", yscale="log" if log_axes[1] else "linear",
         )
         apply_curve_style(curve)
@@ -810,27 +940,29 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         axes.set(xlim=updated[0], ylim=updated[1])
         finish_plot(tab)
 
-    def draw_mesh_or_field(tab, field_path, field_stamp, mesh_path, mesh_stamp):
+    def draw_mesh_or_field(tab, field_path, field_stamp, mesh_path, mesh_stamp, *, snapshot=None, scope=None):
         nonlocal field, field_keys, field_revision, field_error
-        nonlocal mesh_topology, region_labels
-        revision = (field_path, field_stamp, mesh_path, mesh_stamp) if field_stamp is not None else None
+        nonlocal mesh_topology, region_labels, archive_label
+        archive_label = snapshot
+        revision = (field_path, field_stamp, mesh_path, mesh_stamp, scope or field_path) if field_stamp is not None else None
         if revision != field_revision:
             selected = {key: value.get() for key, value in region_visibility.items()
-                        if revision and field_revision and revision[0] == field_revision[0]}
+                        if revision and field_revision and revision[-1] == field_revision[-1]}
             field_revision = revision
             field = field_error = None
             geometry_artists.clear()
             region_visibility.clear()
             if revision:
-                from vela_workbench_results import read_field, read_region_labels, triangle_edges
+                from vela_workbench_results import read_field, read_region_labels, read_tdr_field, triangle_edges
 
                 try:
-                    field = read_field(field_path)
-                except (OSError, ValueError) as error:
+                    field = (read_tdr_field(field_path, launcher) if field_path.suffix.lower() == ".tdr"
+                             else read_field(field_path))
+                except (OSError, ValueError, KeyError) as error:
                     field_error = error
             if field:
                 mesh_topology = triangle_edges(field.triangles, field.region_ids)
-                region_labels = read_region_labels(mesh_path)
+                region_labels = field.region_labels or read_region_labels(mesh_path)
                 if field.region_ids is not None:
                     for region_id in sorted(set(field.region_ids.tolist())):
                         region_visibility[region_id] = tk.BooleanVar(root, value=selected.get(region_id, True))
@@ -858,7 +990,7 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         index = field_picker.current()
         selected_field = field_keys[index] if index >= 0 else None
         field_keys = list(field.quantities)
-        field_picker.configure(values=[tr(FIELDS[name]) for name in field_keys])
+        field_picker.configure(values=[tr(FIELDS.get(name, name)) for name in field_keys])
         index = field_keys.index(selected_field) if selected_field in field_keys else 0
         field_picker.current(index)
         draw_field()
@@ -882,6 +1014,55 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         selected = filedialog.askdirectory(parent=root, initialdir=runs, title=tr("Open Saved Run"))
         if selected:
             load_saved(key, Path(selected))
+
+    def open_project():
+        directory = filedialog.askdirectory(parent=root, title=tr("Open Workbench Project"))
+        if directory:
+            load_project(Path(directory))
+
+    def load_project(directory):
+        from vela_workbench_archive import read_archive
+
+        try:
+            project_runs = read_archive(directory)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            messagebox.showerror(tr("Open Workbench Project"),
+                                 tr("Could not open Workbench project: {}", error), parent=root)
+            return
+        for key in archive_runs:
+            directories.pop(key, None)
+        if archive_groups:
+            tree.delete(*archive_groups)
+        archive_runs.clear()
+        archive_groups.clear()
+        archive_choices.clear()
+        archive_snapshots.cache_clear()
+        archive_plt.cache_clear()
+        drawn.clear()
+        groups, nodes = {}, {}
+        for index, run in enumerate(project_runs):
+            if run.group not in groups:
+                groups[run.group] = tree.insert("", "end", text=run.group)
+                archive_groups.append(groups[run.group])
+            node = run.group, run.node
+            if node not in nodes:
+                nodes[node] = tree.insert(groups[run.group], "end", text=run.case, open=True)
+            key = f"archive-run-{index}"
+            archive_runs[key] = run
+            directories[key] = run.directory
+            ordinal = len(tree.get_children(nodes[node])) + 1
+            tree.insert(nodes[node], "end", iid=key, text=f"{ordinal} · {archive_run_name(run)}",
+                        values=(tr("Input check" if run.check_only else "Archived result"),))
+        case_heading.configure(text=tr("Cases"))
+        key = next(iter(archive_runs))
+        tree.focus(key)
+        tree.selection_set(key)
+        tree.see(key)
+        refresh()
+        record_timing("workbench_ready")
+
+    def archive_run_name(run):
+        return run.script.stem if run.script else run.directory.name
 
     def load_saved(key, directory):
         record_timing("open_saved_run")
@@ -949,7 +1130,7 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
             menu.entryconfigure(index, label=text)
             if button is not None:
                 button.configure(text=text)
-        case_heading.configure(text=tr("Built-in cases"))
+        case_heading.configure(text=tr("Cases" if archive_groups else "Built-in cases"))
         selection = max(0, device_picker.current())
         device_heading.configure(text=tr("Device type"))
         device_picker.configure(values=[tr(name) for name, _ in device_options])
@@ -958,6 +1139,8 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         tree.heading("status", text=tr("Status"))
         for key, status in statuses.items():
             update_case(key, status)
+        for key, run in archive_runs.items():
+            tree.set(key, "status", tr("Input check" if run.check_only else "Archived result"))
         for tab, label in (
             (curve_tab, "Curve"), (mesh_tab, "Mesh"), (cloud_tab, "Final Field"),
             (log_tab, "Log"), (script_tab, "Sentaurus Script"),
@@ -1007,6 +1190,7 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
 
     def start(keys):
         nonlocal active, total, processed, canceled, close_notice
+        keys = tuple(key for key in keys if key in cases)
         if active or not keys:
             return
         active = True
@@ -1107,6 +1291,7 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
     add_action("Simulation", "Stop Queue", "stop", stop_queue)
     ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=(1, 7), pady=3)
     add_action("File", "Open Saved Run", "saved", open_saved)
+    add_action("File", "Open Workbench Project", None, open_project)
     add_action("File", "Open Run Folder", "folder", open_run_folder)
     menus["File"].add_separator()
     add_action("File", "Exit", None, close)
@@ -1127,6 +1312,8 @@ def launch(launcher, cases, runs, saved_run=None, *, config_path=None):
         root.after_idle(record_timing, "window_ready")
     if saved_run:
         root.after_idle(lambda: root.after(0, load_saved, *saved_run))
+    if project:
+        root.after_idle(lambda: root.after(0, load_project, project))
     root.after(250, poll)
     root.mainloop()
 
@@ -1137,8 +1324,11 @@ def main():
     parser.add_argument("--cases", type=Path, default=Path("cases"))
     launcher_name = "sd-sim.exe" if os.name == "nt" else "sd-sim"
     parser.add_argument("--launcher", type=Path, default=Path("vela") / launcher_name)
-    parser.add_argument("--open-run", nargs=2, metavar=("CASE", "DIRECTORY"),
-                        help="Open the saved results for a built-in case at startup")
+    opening = parser.add_mutually_exclusive_group()
+    opening.add_argument("--open-run", nargs=2, metavar=("CASE", "DIRECTORY"),
+                         help="Open the saved results for a built-in case at startup")
+    opening.add_argument("--open-workbench", type=Path, metavar="DIRECTORY",
+                         help="Open local grouped Sentaurus Workbench results at startup")
     data = Path(os.environ.get("LOCALAPPDATA", Path.home()))
     parser.add_argument("--runs", type=Path, default=data / "VelaTCAD" / "runs")
     parser.add_argument("--config", type=Path, default=data / "VelaTCAD" / "sds-settings.json",
@@ -1163,7 +1353,7 @@ def main():
         saved_run = key, Path(directory).resolve()
     runs = args.runs.resolve()
     runs.mkdir(parents=True, exist_ok=True)
-    launch(launcher, cases, runs, saved_run, config_path=args.config.resolve())
+    launch(launcher, cases, runs, saved_run, config_path=args.config.resolve(), project=args.open_workbench)
 
 
 if __name__ == "__main__":

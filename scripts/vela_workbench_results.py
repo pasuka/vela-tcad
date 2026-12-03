@@ -3,6 +3,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -28,6 +32,9 @@ class Field:
     quantities: dict[str, np.ndarray]
     metadata: dict
     region_ids: np.ndarray | None = None
+    region_labels: dict | None = None
+    plot_node_ids: np.ndarray | None = None
+    plot_triangles: np.ndarray | None = None
 
 
 def read_region_labels(mesh_path):
@@ -66,9 +73,17 @@ def visible_edges(cell_edges, visible_cells, edge_count):
 
 
 def read_curve(path, voltage="inner"):
-    _, rows = read_plt_document(path.read_text(encoding="utf-8"))
+    _, rows = read_plt_curve(path)
+    return terminal_points(rows, "Anode", voltage)
+
+
+def read_plt_curve(path):
+    return read_plt_document(path.read_text(encoding="utf-8"))
+
+
+def terminal_points(rows, terminal, voltage):
     column = f"{voltage}_voltage_V"
-    return [(row["Anode"].get(column), row["Anode"]["total_current_A_per_um"])
+    return [(row[terminal].get(column), row[terminal]["total_current_A_per_um"])
             for row in rows]
 
 
@@ -166,16 +181,17 @@ def read_field(path):
     data = piece.find("PointData")
     quantities = {}
     if data is not None:
-        for name in FIELDS:
-            item = data.find(f"DataArray[@Name='{name}']")
-            if item is None:
+        arrays = {item.attrib["Name"]: item for item in data.findall("DataArray") if item.get("Name")}
+        for name in dict.fromkeys((*FIELDS, *arrays)):
+            if name not in arrays:
                 continue
+            item = arrays[name]
             values = np.asarray(read_numeric_array(item, vtk_file))
-            components = item.get("NumberOfComponents", "1")
-            if name == "ElectricField" and components == "3":
-                values = np.linalg.norm(values.reshape(-1, 3), axis=1)
-            elif components != "1":
-                raise ValueError(f"Expected scalar VTU point data: {name}")
+            components = int(item.get("NumberOfComponents", "1"))
+            if components in (2, 3):
+                values = np.linalg.norm(values.reshape(-1, components), axis=1)
+            elif components != 1:
+                continue
             if len(values) != len(points):
                 raise ValueError(f"VTU point data length mismatch: {name}")
             quantities[name] = values
@@ -192,3 +208,75 @@ def read_field(path):
             if len(values) == 1:
                 metadata[name] = values[0]
     return Field(points, triangles, quantities, metadata, region_ids)
+
+
+def read_tdr_field(path, launcher):
+    name = "sentaurus_import.exe" if os.name == "nt" else "sentaurus_import"
+    directory = launcher.parent
+    importer = next((p for p in (directory / "bin" / name, directory / name) if p.is_file()), None)
+    if importer is None:
+        raise ValueError("Cannot find sentaurus_import beside the solver")
+    with TemporaryDirectory(prefix="sds-tdr-") as scratch:
+        values_file = Path(scratch) / "fields.json"
+        try:
+            result = subprocess.run(
+                [str(importer), "--tdr", str(path), "--field-values-json", str(values_file)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0, timeout=60,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise ValueError("Timed out reading TDR") from error
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or f"sentaurus_import exited with {result.returncode}")
+        document = json.loads(values_file.read_text(encoding="utf-8"))
+    return tdr_inventory_field(document)
+
+
+def tdr_inventory_field(document):
+    """Use regional nodes for cloud colours and original nodes for mesh edges."""
+    if document.get("coordinate_unit") != "um":
+        raise ValueError("Expected micrometre TDR coordinates")
+    geometry = document["geometry"]
+    points = np.asarray(geometry["vertices"], dtype=float)
+    region_nodes, labels = {}, {}
+    triangles, plot_triangles, region_ids, plot_nodes = [], [], [], []
+    start = 0
+    for region in geometry["regions"]:
+        if not region["triangles"]:
+            continue
+        region_id = region["index"]
+        cells = np.asarray(region["triangles"], dtype=int)
+        nodes, inverse = np.unique(cells, return_inverse=True)
+        if nodes.min() < 0 or nodes.max() >= len(points):
+            raise ValueError("Invalid TDR triangle connectivity")
+        triangles.append(cells)
+        plot_triangles.append(inverse.reshape(cells.shape) + start)
+        region_ids.append(np.full(len(cells), region_id))
+        plot_nodes.append(nodes)
+        region_nodes[region_id] = slice(start, start + len(nodes))
+        labels[region_id] = region["name"], region["material"]
+        start += len(nodes)
+    if not triangles:
+        raise ValueError("Expected a 2D Tri3 TDR mesh")
+
+    quantities, metadata = {}, {}
+    for array in document["fields"]:
+        region = region_nodes.get(array["region"])
+        components = array["components"]
+        if region is None or components not in (1, 2, 3):
+            continue
+        name, unit = array["name"], array["unit"]
+        raw = np.asarray(array["raw_values"], dtype=float)
+        if raw.size != (region.stop - region.start) * components:
+            raise ValueError(f"TDR nodal array length mismatch: {name}")
+        if components != 1:
+            raw = np.linalg.norm(raw.reshape(-1, components), axis=1)
+        unit_key = f"Unit:{name}"
+        if name not in quantities:
+            quantities[name] = np.full(start, np.nan)
+            metadata[unit_key] = unit
+        elif metadata[unit_key] != unit:
+            raise ValueError(f"TDR field has inconsistent units across regions: {name}")
+        quantities[name][region] = raw
+    return Field(points, np.concatenate(triangles), quantities, metadata, np.concatenate(region_ids),
+                 labels, np.concatenate(plot_nodes), np.concatenate(plot_triangles))

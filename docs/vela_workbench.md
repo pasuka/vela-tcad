@@ -63,6 +63,17 @@ additional source tests such as BJT M0, SLOT LDMOS BVDS, and SLOT LDMOS Id-Vg.
 也可用 `SDS.exe --open-run <算例 ID> "<运行目录的绝对路径>"` 直接打开。
 内部性能验收可将 `VELA_WORKBENCH_TIMINGS` 设为可写的 JSON Lines 文件路径。
 
+## 打开 Sentaurus Workbench 工程
+
+在「文件 → 打开 Workbench 工程」中选择已解压的分组归档目录，或选择其中一个
+带 `gtree.dat` 和 `n*_sd_sim_results.txt` 的工程目录。展开工程组和算例，
+选择一次运行。也可执行 `SDS.exe --open-workbench "<归档或工程目录>"`。
+
+曲线页可选择 PLT 文件和端子。网格和云图页默认打开末态 VTU，也可选择末态
+HDF5 TDR 或 PVD 快照。快照按归档中的序号显示。日志页可切换求解日志和
+Workbench 节点日志。仅输入校验的运行可查看输入脚本和日志。
+归档工程以只读方式打开，支持带 `comparison.json` 结果清单的分组 sd-sim 导出。
+
 ## 用户配置
 
 首次启动会创建 `%LOCALAPPDATA%/VelaTCAD/sds-settings.json`。从「设置」菜单选择

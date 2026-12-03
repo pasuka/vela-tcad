@@ -10,6 +10,8 @@ Select a built-in case and choose Run Current. Use Ctrl or Shift to select multi
 Open and inspect results
 Use Device type to filter the sample list. Select a case and choose File → Open Saved Run to open existing results.
 
+Choose File → Open Workbench Project to browse archived grouped sd-sim results. Select an archive or a single project directory. Expand a group and case, then select a run. Use the result selectors for curve file, terminal, mesh or field snapshot, and log file.
+
 Use + and − on the plot toolbars to zoom around the center. In rectangle zoom mode, drag with the left button to zoom in or with the right button to zoom out. Home restores the original view. In Curve, choose inner or outer voltage, axis scales, line style and markers. Log scales omit non-positive values.
 
 In the Mesh and Final Field toolbars, use ↶, ↷ or 0° to rotate or reset both views. Use Regions to show or hide individual regions in both views. Select Boundaries to overlay the device outline and the interfaces between regions. In Final Field, select a field and turn on Mesh to overlay the triangle edges.
@@ -25,6 +27,8 @@ GUIDE_ZH = """SDS 使用文档
 
 打开和查看结果
 通过「器件类型」筛选算例。选中算例后，从「文件 → 打开已有运行」选择运行目录。
+
+从「文件 → 打开 Workbench 工程」选择分组归档或一个工程目录。展开工程组和算例后选择运行，可切换曲线文件、端子、场图快照及日志。
 
 绘图工具栏的 +、− 围绕图形中心缩放。启用框选缩放后，左键拖框放大，右键拖框缩小。房子图标恢复初始视图。在曲线工具栏可切换内压和外压、X/Y 轴比例、线型和标记。对数坐标会省略非正数。
 
@@ -51,6 +55,22 @@ ZH = {
     "Open Run Folder": "打开运行目录",
     "Could not open the run folder: {}": "无法打开运行目录：{}",
     "Open Saved Run": "打开已有运行",
+    "Open Workbench Project": "打开 Workbench 工程",
+    "Cases": "算例",
+    "Archived result": "归档结果",
+    "Input check": "输入校验",
+    "Curve file": "曲线文件",
+    "Terminal": "端子",
+    "Snapshot": "快照",
+    "Snapshot {}": "快照 {}",
+    "Final VTU": "末态 VTU",
+    "Final TDR": "末态 TDR",
+    "Log file": "日志文件",
+    "Workbench node {}": "Workbench 节点 {}",
+    "Input script unavailable.": "找不到输入脚本。",
+    "Could not open Workbench project: {}": "无法打开 Workbench 工程：{}",
+    "Could not read Workbench result: {}": "无法读取 Workbench 结果：{}",
+    "{} total current (A/µm)": "{}总电流 (A/µm)",
     "Settings": "设置",
     "Open Settings File": "打开配置文件",
     "Switch to English": "切换到 English",
