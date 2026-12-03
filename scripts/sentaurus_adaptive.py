@@ -36,12 +36,24 @@ def _active(device_ir, placement, size, windows, x, y, owner):
 
 def analyse(device_ir, coordinates, triangles, values, edge_marks=None, owner=None):
     """Pure edge qualification shared by remeshing and tests (coordinates in um)."""
-    from sentaurus_gmsh_backend import _placement_active_at
+    transformed = {node: math.asinh(value) for node, value in values.items()}
+    return _analyse_transformed(device_ir, coordinates, triangles, transformed, edge_marks, owner)
+
+
+def _analyse_transformed(device_ir, coordinates, triangles, transformed, edge_marks, owner):
     control = device_ir['mesh_control']
     sizes = {s['name']: s for s in control['refinement_sizes']}
     windows = {w['name']: w for w in control['windows']}
-    functions = [f for f in control['refinement_functions'] if f['function'] == 'MaxTransDiff']
-    placements=control['refinement_placements']
+    thresholds = {}
+    for function in control['refinement_functions']:
+        if function['function'] == 'MaxTransDiff':
+            name = function['refinement']
+            threshold = float(function['arguments'][0])
+            thresholds[name] = min(threshold, thresholds.get(name, threshold))
+    placements = [(placement, sizes.get(placement['refinement']), thresholds.get(placement['refinement']))
+                  for placement in control['refinement_placements']]
+    doping_placements = [entry for entry in placements if entry[2] is not None]
+    other_placements = [entry for entry in placements if entry[2] is None]
     edges = {tuple(sorted((t[i], t[(i+1) % 3]))) for t in triangles for i in range(3)}
     marked_nodes = set()
     stopped = 0
@@ -49,17 +61,18 @@ def analyse(device_ir, coordinates, triangles, values, edge_marks=None, owner=No
     for a, b in sorted(edges):
         pa, pb = coordinates[a], coordinates[b]
         x,y=(pa[0]+pb[0])/2,(pa[1]+pb[1])/2
-        selected=[f for f in functions if any(p['refinement']==f['refinement'] and
-                  _active(device_ir,p,sizes[p['refinement']],windows,x,y,owner) for p in placements)]
-        if not selected:continue
-        threshold=min(float(f['arguments'][0]) for f in selected)
-        defect = abs(math.asinh(values[a]) - math.asinh(values[b]))
+        active_doping = [(size, threshold) for placement, size, threshold in doping_placements
+                         if _active(device_ir, placement, size, windows, x, y, owner)]
+        if not active_doping:
+            continue
+        threshold = min(threshold for _, threshold in active_doping)
+        defect = abs(transformed[a] - transformed[b])
         maximum = max(maximum, defect)
         if defect <= threshold:
             continue
-        x, y = (pa[0]+pb[0])/2, (pa[1]+pb[1])/2
-        active = [sizes[p['refinement']] for p in control['refinement_placements']
-                  if _active(device_ir,p,sizes[p['refinement']],windows,x,y,owner)]
+        active = [size for size, _ in active_doping]
+        active.extend(size for placement, size, _ in other_placements
+                      if _active(device_ir, placement, size, windows, x, y, owner))
         min_x = min(float(s['min_x']) for s in active if 'min_x' in s)
         min_y = min(float(s['min_y']) for s in active if 'min_y' in s)
         dx, dy = abs(pa[0]-pb[0]), abs(pa[1]-pb[1])
@@ -222,9 +235,9 @@ def remesh(gmsh, device_ir, field_dag, mesh_size, max_iterations=DEFAULT_MAX_ITE
                 point=coordinates[tag];key=(owner['id'],point)
                 if key not in cache:
                     nd,na,_=_evaluate_m2_doping_for_owner(device_ir,owner,rectangles,windows,*point[:2])
-                    cache[key]=nd-na
+                    cache[key]=math.asinh(nd-na)
                 values[tag]=cache[key]
-            _,metrics=analyse(device_ir,coordinates,cells,values,marked,owner)
+            _,metrics=_analyse_transformed(device_ir,coordinates,cells,values,marked,owner)
             reports.append(metrics)
         doping_marked=bool(marked)
         # Integral refinement can reveal nonlinear gradients on new diagonals.

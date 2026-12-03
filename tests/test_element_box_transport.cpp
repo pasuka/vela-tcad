@@ -413,6 +413,34 @@ TEST_CASE("Element box mobility weights nodal Masetti values with actual cell me
     REQUIRE_THROWS(mobilityModelConfigFromJson(nlohmann::json{{"model","phumob"},{"edge_averaging","element_box"}}));
 }
 
+TEST_CASE("SG continuity retains doping-dependent mobility on edges in the same region",
+          "[edge_mobility]")
+{
+    auto mesh = pairMesh();
+    mesh.buildBoxGeometry();
+    MaterialDatabase materials;
+    DopingModel doping(mesh.numNodes());
+    doping.setNodeDoping(0, 1e21, 0.0);
+    doping.setNodeDoping(1, 1e21, 0.0);
+    doping.setNodeDoping(2, 1e21, 0.0);
+    doping.setNodeDoping(3, 2e24, 0.0);
+    CoupledDDAssembler assembler(mesh, materials, doping, constants::Vt_300,
+        mobilityModelConfig("masetti"), recombinationModelConfig({"none"}));
+    const CoupledDDState state{VectorXd::Zero(4), VectorXd::LinSpaced(4, 0.01, 0.04),
+                               VectorXd::LinSpaced(4, -0.04, -0.01)};
+    const auto packed = assembler.pack(state);
+    VectorXd flux = VectorXd::Zero(8);
+    for (const auto& edge : assembler.sgEdgeFluxDiagnostics(packed, {})) {
+        flux[edge.node0] += edge.electronFlux;
+        flux[edge.node1] -= edge.electronFlux;
+        flux[4 + edge.node0] += edge.holeFlux;
+        flux[4 + edge.node1] -= edge.holeFlux;
+    }
+    const VectorXd continuity = assembler.residual(packed, {}).tail(8);
+    REQUIRE(flux.norm() > 0.0);
+    CHECK((continuity - flux).norm() <= 1e-13 * flux.norm());
+}
+
 TEST_CASE("Element box Newton derivatives retain all state-independent mobility effects", "[element_box]")
 {
     auto mesh=pairMesh();mesh.buildBoxGeometry(options());MaterialDatabase db;DopingModel doping(4);

@@ -747,6 +747,13 @@ void CoupledDDAssembler::buildEdgeAssemblyKernels()
     };
     std::vector<CellVertexMobilities> cellVertexMobilities(
         cacheMobility && vertexMasetti ? mesh_.numCells() : 0);
+    // Cells in one region have the same material at this assembler's temperature.
+    // A single entry per region captures uniform doping without a mesh-sized map.
+    struct RegionMobilitySample {
+        Real doping = std::numeric_limits<Real>::quiet_NaN();
+        LowFieldMobilities values{};
+    };
+    std::vector<RegionMobilitySample> regionMobilitySamples(cacheMobility ? mesh_.numRegions() : 0);
     for (Index edgeId = 0; edgeId < mesh_.numEdges(); ++edgeId) {
         EdgeAssemblyKernel& kernel = edgeAssemblyKernels_[edgeId];
         const Edge& edge = mesh_.getEdge(edgeId);
@@ -827,10 +834,15 @@ void CoupledDDAssembler::buildEdgeAssemblyKernels()
             if (!cacheMobility)
                 continue;
             const auto evaluateLowField = [&](Real doping) -> LowFieldMobilities {
-                return {
-                    material.mun > 0.0 ? mobility_->electronMobility(material, doping, 0.0, 0.0, 0.0) : 0.0,
-                    material.mup > 0.0 ? mobility_->holeMobility(material, doping, 0.0, 0.0, 0.0) : 0.0,
-                };
+                auto& previous = regionMobilitySamples[cell.region_id];
+                if (doping != previous.doping || std::signbit(doping) != std::signbit(previous.doping)) {
+                    previous.values = {
+                        material.mun > 0.0 ? mobility_->electronMobility(material, doping, 0.0, 0.0, 0.0) : 0.0,
+                        material.mup > 0.0 ? mobility_->holeMobility(material, doping, 0.0, 0.0, 0.0) : 0.0,
+                    };
+                    previous.doping = doping;
+                }
+                return previous.values;
             };
             const auto appendLowField = [&](const LowFieldMobilities& values) {
                 if (values[0] > 0.0)
