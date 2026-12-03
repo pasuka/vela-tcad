@@ -20,8 +20,8 @@ Previously qualified packages retain their recorded entry points and capabilitie
 
 Semiconductor Device Simulator (SDS) is the Windows desktop app for running
 built-in `sd-sim` cases. Extract the full Windows ZIP and open `SDS.exe`.
-The tutorial runs PN2D Zero Bias and opens a saved BVMethods result to show the
-curve, mesh, final field, log and original Sentaurus input.
+The tutorial runs PN2D Zero Bias and uses bundled results to show curves, meshes,
+fields and snapshots. It also shows where to find the solver log and Sentaurus input.
 
 ![SDS English quick-start tutorial recorded on a ThinkPad T470p](docs/media/sds-getting-started-en.gif)
 
