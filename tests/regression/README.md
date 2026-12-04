@@ -104,6 +104,17 @@ and electrode biases in the run manifest. PN2D and BVMethods runners that
 use temporary case directories retain the TDR in their report directory.
 The package's RHEL 8 PARDISO smoke also checks final TDR export.
 
+Builds with the native Ogawa backend register two additional regressions.
+`sdevice_tdr_format_solves` runs the same PN2D zero-bias inputs as DF-ISE,
+HDF5 v16, and Ogawa v17. It checks both output encodings, crossing them for
+the two TDR inputs, and compares terminal current and spatial fields.
+`sdevice_dfise_tdr_roundtrip` converts a PN2D mesh and a small Si/oxide
+mesh with an explicit interface to both TDR formats and back to DF-ISE.
+It verifies nodal doping species, units, connectivity, regions, contacts,
+and interface ownership, and solves both returned PN2D meshes.
+The fixture adapter exercises two-dimensional nodal input exchange.
+Neither test needs Sentaurus executables or a native TDR conversion license.
+
 ## PN2D Release regression
 
 The `CI` workflow includes PN2D in the full Release CTest run on every push and

@@ -1505,6 +1505,18 @@ if(VELA_HAS_OGAWA_TDR)
     set_property(TEST sdevice_ogawa_tdr APPEND PROPERTY ENVIRONMENT
         "VELA_SENTAURUS_IMPORT=$<TARGET_FILE:sentaurus_import>"
         "VELA_SD_SIM=$<TARGET_FILE:sd-sim>")
+    add_test(NAME sdevice_tdr_format_solves
+        COMMAND ${Python3_EXECUTABLE} -m unittest tests.regression.test_sdevice_tdr_roundtrip.TdrFormatSolves)
+    add_test(NAME sdevice_dfise_tdr_roundtrip
+        COMMAND ${Python3_EXECUTABLE} -m unittest tests.regression.test_sdevice_tdr_roundtrip.DfiseTdrRoundTrip)
+    foreach(_tdr_test IN ITEMS sdevice_tdr_format_solves sdevice_dfise_tdr_roundtrip)
+        set_tests_properties(${_tdr_test} PROPERTIES
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} LABELS "sdevice;tdr" TIMEOUT 600)
+        vela_set_windows_msys2_test_path(${_tdr_test})
+        set_property(TEST ${_tdr_test} APPEND PROPERTY ENVIRONMENT
+            "VELA_SENTAURUS_IMPORT=$<TARGET_FILE:sentaurus_import>"
+            "VELA_SD_SIM=$<TARGET_FILE:sd-sim>")
+    endforeach()
 endif()
 
 add_test(NAME simplemos_m2_tdr_gate

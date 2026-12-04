@@ -214,7 +214,9 @@ def _edge_reference(edge: tuple[int, int], edge_ids: dict[tuple[int, int], int])
     return index if edge == canonical else -(index + 1)
 
 
-def write_dfise(path_grd: Path, path_dat: Path, bundle: dict[str, Any]) -> None:
+def write_dfise(path_grd: Path, path_dat: Path, bundle: dict[str, Any], *,
+                nodal_datasets: dict[str, list[float]] | None = None) -> None:
+    """Write the bundle's geometry and either its standard or supplied nodal fields."""
     path_grd.parent.mkdir(parents=True, exist_ok=True)
     edges = _canonical_edges(bundle)
     edge_ids = {edge: index for index, edge in enumerate(edges)}
@@ -315,8 +317,10 @@ Data {{
 """
     path_grd.write_text(grd, encoding="utf-8")
 
-    datasets = {name: bundle["fields"][name]["values"] for name in POINT_FIELD_NAMES}
-    datasets.update({name: field["values"] for name, field in bundle["fields"]["species"].items()})
+    datasets = nodal_datasets
+    if datasets is None:
+        datasets = {name: bundle["fields"][name]["values"] for name in POINT_FIELD_NAMES}
+        datasets.update({name: field["values"] for name, field in bundle["fields"]["species"].items()})
     blocks = []
     validity = " ".join(f'"{name}"' for name in device_region_names)
     for name, values in datasets.items():
