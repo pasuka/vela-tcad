@@ -118,8 +118,8 @@ PN2D uses the shared Release build, `sentaurus_u2022_12` constants and the check
 It runs equilibrium, the complete IV and compensated BV sweeps, and both
 compensated sweeps for all eight M3 variants through `sd-sim`. It checks the
 requested biases, current and conservation gates, and saved spatial fields.
-The staged CI sidecar sets `stage_vtk_bias_points` for spatial comparison and
-the final device plot. A VTU file is expected for each selected bias. The
+The CI runner passes `--field-snapshot STAGE:VOLTAGES` for spatial comparison
+and the final device plot. A VTU file is expected for each selected bias. The
 solver still runs the complete CMD sweep and checks all required current
 points. See the [SDevice output contract](../../docs/sentaurus_sdevice_workflow.md).
 The I-V and variant simulations select compensated state with
@@ -346,7 +346,8 @@ pins a GRD/DAT mesh generated from `gate_sde.cmd` using Gmsh 4.15.2.
 The [Schottky manifest](../../reference_tcad/schottky_charon_sentaurus2018/ci_u2022_12/manifest.json)
 and [BJT manifest](../../reference_tcad/genius_bjt_sentaurus2022/ci_u2022_12/manifest.json)
 pin the tested CMDs, parameter overrides and normalized reference currents.
-The BJT manifest also pins the BJT M0 numerical sidecar.
+The BJT manifest preserves the original BJT M0 numerical sidecar as reference evidence.
+The runner selects the bundled `bjt-m0-v1` profile.
 Schottky reuses the existing TDX GRD/DAT export. The BJT
 GRD/DAT files serialize the validated neutral mesh and species concentrations.
 Checksums use LF line endings. The tests run without Sentaurus, TDR or Gmsh.
@@ -362,8 +363,8 @@ BJT M1 initializes at 0 V, ramps the base to 0.70 V, and compares both terminal
 balance and all 31 collector output points through 3.0 V. In the 0.5-to-3.0 V
 window, each terminal current and the current gain must agree to 0.05 dex.
 The CMD and the supported Fermi bipolar voltage-sweep strategy define the
-solver settings. The M1 sidecar selects EFT for the original-system linear
-defect calculation. The test records the requested collector points in CSV.
+solver settings. The bundled `bjt-m1-v1` profile selects EFT for the
+original-system linear defect calculation. The test records the requested collector points in CSV.
 `sd-sim` publishes only the final
 collector field, with intermediate runner artifacts in the report directory.
 
@@ -453,10 +454,21 @@ Configure with `VELA_ENABLE_SLOT_LDMOS_CI=ON` to register
 `VELA_SLOT_LDMOS_BVDS_CMD`, `VELA_SLOT_LDMOS_IDVG_CMD` and
 `VELA_SLOT_LDMOS_IDVD_CMD` to preprocessed original CMD files in
 self-contained input directories. Include the TDR or GRD/DAT mesh and
-doping data, PAR files, and any required SLOT sidecar or restart state.
-Use paths relative to the CMD for inputs and outputs. The device inputs
-are supplied separately from the repository. If the IdVd package uses an
-explicit material defaults library, pass its path as
+doping data and PAR files. Use paths relative to the CMD for deck inputs
+and outputs. The device inputs are supplied separately from the repository.
+
+For the qualified BVDS and IdVg IALMob runs, set the following cache entries
+for each prefix `VELA_SLOT_LDMOS_BVDS` and `VELA_SLOT_LDMOS_IDVG`:
+
+| Suffix | Value |
+| --- | --- |
+| `_REFERENCE_DECK` | Path to the qualified Vela reference deck |
+| `_DFISE_GRID` | Path to the matching DF-ISE export of the native grid |
+| `_PARAMETER_SHA256` | SHA-256 of the native PAR referenced by the CMD |
+| `_POLY_PARAMETERS` and `_POLY_SHA256` | Path and SHA-256 of the poly-Si PAR, when required |
+| `_LOAD_STATES` | A CMake list of alternating `Load` prefixes and Vela HDF5 states, when required |
+
+If the IdVd package uses an explicit material defaults library, set
 `VELA_SLOT_LDMOS_IDVD_DEFAULT_PAR`.
 
 IDSAT has a separate switch, `VELA_ENABLE_SLOT_LDMOS_IDSAT_CI`, which also

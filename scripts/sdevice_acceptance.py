@@ -13,6 +13,7 @@ import json
 import math
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import re
 import signal
 import shutil
@@ -23,6 +24,8 @@ import xml.etree.ElementTree as ET
 
 import reference_artifacts as ra
 from compare_reference_curves import compare_series, aligned_values, interpolate_at
+from migrate_sdevice_replay import replay_options
+from vela_sdevice.orchestrator.configuration import resolve_configuration
 from vela_sdevice.plt import read_plt_document
 from vela_sdevice.plt.document import CURRENT_SIGN_FACTOR
 from vela_sdevice.orchestrator.outputs import vtu_metadata
@@ -351,10 +354,16 @@ def prepare_reference(base, case, destination):
                   'parameter_sha256':sha(base/'source/models.par'), 'grid_sha256':sha(base/'mesh'/case['grid'])}
     sidecar = original.with_suffix('.vela.json')
     if sidecar.is_file():
-        shutil.copy2(sidecar,destination/sidecar.name)
-        provenance['sidecar_sha256'] = sha(sidecar)
-        provenance['sidecar'] = read_json(sidecar)
+        record_numerical_profile(provenance, sidecar)
     return destination/source.name, provenance
+
+
+def record_numerical_profile(provenance, archived_configuration):
+    options = replay_options(archived_configuration)
+    if len(options) != 2 or options[0] != '--numerics-profile':
+        raise ValueError('The archived acceptance case must map to one numerical profile')
+    _, configuration, _ = resolve_configuration(SimpleNamespace(numerics_profile=options[1]))
+    provenance.update(sidecar_sha256=sha(archived_configuration), configuration=configuration)
 
 
 def check_candidate_inputs(directory, case, provenance):
@@ -363,10 +372,9 @@ def check_candidate_inputs(directory, case, provenance):
                            (directory/case['grid'],provenance['grid_sha256'])):
         if sha(path) != expected:
             raise ValueError('reused candidate input hash differs')
-    sidecar = cmd.with_suffix('.vela.json')
-    if ('sidecar_sha256' in provenance and (not sidecar.is_file() or sha(sidecar)!=provenance['sidecar_sha256'])) \
-            or ('sidecar_sha256' not in provenance and sidecar.exists()):
-        raise ValueError('reused candidate numerical sidecar differs')
+    run = read_json(directory / (cmd.stem + '_vela') / 'run_manifest.json')
+    if run.get('configuration') != provenance.get('configuration'):
+        raise ValueError('reused candidate numerical configuration differs')
 
 
 def stage_policy_sha256(deck):
@@ -491,10 +499,10 @@ def run_case(name, staging, output, launcher, importer, contract, candidate_dir=
     cmd, provenance = prepare_reference(base, case, output/'candidate')
     launcher_options = ['--allow-lossy','--exit-on-failure','--threads','1']
     if compensated_bv:
-        sidecar = cmd.with_suffix('.vela.json')
-        shutil.copy2(COMPENSATED_BV_SIDECAR, sidecar)
-        provenance.update(sidecar_sha256=sha(sidecar), sidecar=read_json(sidecar))
+        record_numerical_profile(provenance, COMPENSATED_BV_SIDECAR)
         launcher_options.append('--pn2d-population')
+    if configuration := provenance.get('configuration'):
+        launcher_options.extend(('--numerics-profile', configuration['profile']))
     if candidate_dir:
         cmd = candidate_dir/case['cmd']
         check_candidate_inputs(candidate_dir,case,provenance)
@@ -515,6 +523,8 @@ def run_case(name, staging, output, launcher, importer, contract, candidate_dir=
     work = cmd.parent/(cmd.stem+'_vela'); run = read_json(work/'run_manifest.json')
     plan = read_json(work/'stage_plan.json')
     if run['sha256'] != provenance['cmd_sha256']:raise ValueError('candidate manifest command fingerprint differs')
+    if run.get('configuration') != provenance.get('configuration'):
+        raise ValueError('candidate manifest numerical configuration differs')
     goals = code == 0 and run['exit_code'] == 0 and len(run['stages']) == len(plan['stages']) \
         and all(s['goal_reached'] and s['runner_exit_code'] == 0 for s in run['stages'])
     reference = native_rows(base/'plt'/case['plt'],case['contact'])
@@ -643,7 +653,7 @@ def main(argv=None):
     parser.add_argument('--output-dir',type=Path,required=True)
     parser.add_argument('--launcher',type=Path,required=True)
     parser.add_argument('--tdr-importer',type=Path)
-    parser.add_argument('--candidate-dir',type=Path,help='Audit an already finished run, after exact cmd/par/grid/sidecar hash checks')
+    parser.add_argument('--candidate-dir',type=Path,help='Audit an already finished run, after exact CMD, PAR, grid and configuration checks')
     parser.add_argument('--timeout-seconds',type=float,default=7200.,help='Bound each fresh candidate run; timeout never passes (full BV retains 401 Plot biases)')
     args = parser.parse_args(argv)
     if args.compensated_bv and args.case != 'pn2d_bv':parser.error('--compensated-bv requires --case pn2d_bv')

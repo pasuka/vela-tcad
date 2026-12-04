@@ -68,6 +68,7 @@
               "policy"
             ]
           },
+          "numerics_profile": {"type": "string", "pattern": "^[a-z0-9-]+-v[0-9]+$"},
           "sidecar": {
             "oneOf": [
               {

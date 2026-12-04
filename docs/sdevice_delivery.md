@@ -79,7 +79,7 @@ cat device_des_vela/run_manifest.json
 
 先将显示的归档哈希与表格核对，再解压。每次验证用新目录；`-P` 在当前目录写 `models.par`，
 会覆盖同名文件，只用于此新建中性示例。实际器件应在 `File{Parameter="..."}` 中声明自己的 `.par`。
-所有 `File{}` 相对路径以 cmd 所在目录解析；sidecar 为 `device_des.vela.json`。
+所有 `File{}` 相对路径以 cmd 所在目录解析。对当前版本，如需复现示例中的迭代上限，可在命令后追加 `--vela-config device_des.vela.json`。
 `--allow-lossy` 只在逐项理解材料报告后使用，不能解除不支持模型的拒绝。
 
 `--check` 既校验也发射 JSON，但不求解。检查 `device_des_vela/` 中的 `stage_plan.json`、

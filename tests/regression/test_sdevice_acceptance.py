@@ -205,25 +205,23 @@ class AvalancheQualificationTests(unittest.TestCase):
 
 
 class AdmissionTests(unittest.TestCase):
-    def test_numerical_sidecar_is_pinned_when_reusing_results(self):
+    def test_effective_numerics_are_pinned_when_reusing_results(self):
         import tempfile
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             case = {'cmd':'pn2d_bv.cmd','grid':'mesh.tdr'}
             for name in ('pn2d_bv.cmd','mesh.tdr','models.par'):
                 (root/name).write_bytes(name.encode())
-            sidecar = root/'pn2d_bv.vela.json'
-            sidecar.write_text('{"avalanche_current_support_profile":"element_edge_sg_gss_laux"}')
             provenance = {'cmd_sha256':a.sha(root/case['cmd']), 'grid_sha256':a.sha(root/case['grid']),
-                          'parameter_sha256':a.sha(root/'models.par'), 'sidecar_sha256':a.sha(sidecar)}
+                          'parameter_sha256':a.sha(root/'models.par')}
+            a.record_numerical_profile(provenance, a.COMPENSATED_BV_SIDECAR)
+            work = root/'pn2d_bv_vela'
+            work.mkdir()
+            manifest = work/'run_manifest.json'
+            manifest.write_text(json.dumps({'configuration': provenance['configuration']}))
             a.check_candidate_inputs(root,case,provenance)
-            with self.assertRaisesRegex(ValueError,'sidecar'):
-                a.check_candidate_inputs(root,case,{k:v for k,v in provenance.items() if k!='sidecar_sha256'})
-            sidecar.write_text('{}')
-            with self.assertRaisesRegex(ValueError,'sidecar'):
-                a.check_candidate_inputs(root,case,provenance)
-            sidecar.unlink()
-            with self.assertRaisesRegex(ValueError,'sidecar'):
+            manifest.write_text('{}')
+            with self.assertRaisesRegex(ValueError,'configuration'):
                 a.check_candidate_inputs(root,case,provenance)
 
     def test_all_six_checks_required_and_partial_is_not_pass(self):

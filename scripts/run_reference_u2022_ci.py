@@ -42,6 +42,24 @@ CASES = {
 }
 
 
+NUMERICS_PROFILES = {
+    "bjt_m0_des": "bjt-m0-v1",
+    "bjt_m1_des": "bjt-m1-v1",
+    "bjtcurrentbc_des": "bjt-current-bc-v1",
+    "pp12_des": "transport-idvd-v1",
+    "pp13_des": "transport-dg-idvd-v1",
+    "pp6_des": "transport-idvg-v1",
+    "pp6_deep_off": "transport-deep-off-v1",
+    "pp7_des": "transport-dg-idvg-v1",
+    "singledevice_idvg": "singledevice-idvg-v1",
+}
+
+
+def numerics_arguments(stem):
+    profile = NUMERICS_PROFILES.get(stem)
+    return ["--numerics-profile", profile] if profile else []
+
+
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -62,22 +80,17 @@ def stage_inputs(fixture, output, stem, grid, *, parameter="models.par"):
     output.mkdir()
     for name in (stem + ".cmd", parameter):
         shutil.copyfile(fixture / name, output / name)
-    sidecar = fixture / (stem + ".vela.json")
-    if sidecar.is_file():
-        shutil.copyfile(sidecar, output / sidecar.name)
     for path in grid:
         shutil.copyfile(path, output / path.name)
 
 
 def run_sdevice(launcher, output, stem, env, report, *, final_only=False):
-    monolithic_dg = report.get("dg_coupling") == "monolithic_box"
-    if monolithic_dg:
-        sidecar = output / (stem + ".vela.json")
-        config = read_json(sidecar)
-        config["solver"]["electron_quantum_potential"]["coupling_mode"] = "monolithic_box"
-        write_json(sidecar, config)
     command = [str(launcher), "--physical-constants-profile", "sentaurus_u2022_12",
-               "--threads", "1", "--exit-on-failure", "-q"]
+               "--threads", "1", "--exit-on-failure", "-q", *numerics_arguments(stem)]
+    if coupling := report.get("dg_coupling"):
+        # The DG override belongs to the DG run and never to its DD control.
+        if stem in {"pp13_des", "pp7_des", "singledevice_idvg"}:
+            command.extend(("--dg-coupling", coupling))
     # These qualified TDX datasets report net and species fields independently.
     # Keep the original donor/acceptor import used by the published baselines.
     if report["case"] in {"bjtcurrentbc", "singledevice_idvg_linear"}:
@@ -380,7 +393,7 @@ def transportmodels_idvd_gates(launcher, fixture, output, env, report, *, densit
         raise ValueError("Unexpected TransportModels equilibrium or sweep")
     coordinates = ({"state_variables": "potential_quasi_fermi", "quasi_fermi_reference": "contact_basin"}
                    if density_gradient else {"state_variables": "potential_density", "primary_variable_coordinates": "unit"})
-    max_iter = read_json(fixture / f"{stem}.vela.json")["solver"].get("max_iter", 20)
+    max_iter = 80 if density_gradient else 20
     for stage in plan:
         solver = read_json(run / stage["deck"])["solver"]
         expected = {**coordinates, "max_iter": max_iter, "temperature_K": 300.0}
@@ -512,7 +525,6 @@ def transportmodels_idvg_samples(launcher, fixture, work, env, report, bias_cont
             deck = deck.replace(old, new)
         stem = "pp6_deep_off"
         (work / f"{stem}.cmd").write_text(deck, encoding="utf-8")
-        shutil.copyfile(fixture / f"{stem}.vela.json", work / f"{stem}.vela.json")
 
     run, plan = run_sdevice(launcher, work, stem, env, report, final_only=True)
     equilibrium, drain_stage, gate_stage = plan

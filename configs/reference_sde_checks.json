@@ -70,6 +70,7 @@
         "sha256_lf": "b4b3ebfdefba530f756f3855d43d7d587720689771d8badc747b61439ed42742",
         "policy": "reference_parameter_file"
       },
+      "numerics_profile": "pn2d-bv-legacy-v1",
       "sidecar": {
         "path": "reference_tcad/pn2d_sentaurus2018/source/pn2d_bv_sdevice.vela.json",
         "sha256_lf": "c4dede17cf459d843c180d70ba0ed2e8be80f27bc74fa4abb4fc67b69b2bece4"

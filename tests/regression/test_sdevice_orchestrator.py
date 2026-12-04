@@ -524,20 +524,33 @@ raise SystemExit(code)
         self.assertTrue((self.root / "final_des.vtu").exists())
 
     def test_check_records_input_byte_identity_and_cli_arguments(self):
-        path = self.cmd.with_suffix(".vela.json")
+        path = self.root / "numerics.json"
         path.write_bytes(b'{ "schema": "vela.sdevice_sidecar.v1" }\r\n')
-        arguments = [str(self.cmd), "--check", "--threads", "1"]
+        arguments = [str(self.cmd), "--check", "--threads", "1", "--vela-config", str(path)]
         self.assert_exit(0, self.call(*arguments))
         manifest = json.loads((self.work / "run_manifest.json").read_text())
         self.assertEqual(manifest["arguments"], ["device", *arguments])
         self.assertEqual(manifest["physical_constants_profile"], "sentaurus_u2022_12")
         for key, expected in (
                 ("cmd", self.cmd), ("grid", self.root / "mesh.grd"),
-                ("grid_data", self.root / "mesh.dat"), ("parameter", self.root / "models.par"),
-                ("sidecar", path)):
+                ("grid_data", self.root / "mesh.dat"), ("parameter", self.root / "models.par")):
             source = manifest["input_files"][key]
             self.assertEqual(source["path"], expected.name)
             self.assertEqual(source["sha256"], hashlib.sha256(expected.read_bytes()).hexdigest())
+
+        self.assertEqual(manifest["configuration"]["source_sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertEqual(Path(manifest["configuration"]["path"]), path)
+        plan = json.loads((self.work / "stage_plan.json").read_text())
+        self.assertEqual(manifest["configuration"], plan["inputs"]["configuration"])
+
+    def test_explicit_snapshots_select_existing_bias_points(self):
+        self.assert_exit(0, self.call(str(self.cmd), "--check", "--field-snapshot", "0:",
+                                      "--field-snapshot", "1:1"))
+        decks = [json.loads((self.work / f"simulation_stage{index:02d}.json").read_text())
+                 for index in (0, 1)]
+        self.assertEqual([deck["sweep"]["vtk_bias_points"] for deck in decks], [[], [1.0]])
+        self.assert_exit(4, self.call(str(self.cmd), "--check", "--field-snapshot", "1:0.5",
+                                      "--field-snapshot", "01:1"))
 
     def test_bvmethods_cmd_default_constants_and_explicit_override(self):
         text = self.cmd.read_text().replace('{Name="anode" Voltage=0}', '{Name="anode" Voltage=0 Resistor=1e7}')
@@ -549,15 +562,14 @@ raise SystemExit(code)
             Math { Extrapolate AvalDerivatives Iterations=20 }
             Solve {""")
         self.cmd.write_text(text)
-        self.cmd.with_suffix(".vela.json").write_text(json.dumps({
-            "schema": "vela.sdevice_sidecar.v1", "bvmethods_operator_profile": "bvmethods_tri3_qf"
-        }))
+
         for args, expected in (
             ([], "sentaurus_u2022_12"),
             (["--physical-constants-profile", "codata2018"], "codata2018"),
         ):
             with self.subTest(constants=expected):
-                self.assert_exit(0, self.call(str(self.cmd), "--check", "--allow-lossy", *args))
+                self.assert_exit(0, self.call(str(self.cmd), "--check", "--allow-lossy",
+                                                   "--numerics-profile", "bvmethods-method-v1", *args))
                 report = json.loads((self.work / "materials_report.json").read_text())
                 deck = json.loads((self.work / "simulation_stage01.json").read_text())
                 self.assertEqual(report.get("physical_constants_profile", "codata2018"), expected)
@@ -647,10 +659,11 @@ raise SystemExit(code)
                 self.assertIn(text, done.stdout + done.stderr)
 
     def test_sidecar_and_runner_rejection_exit_4(self):
-        self.cmd.with_suffix(".vela.json").write_text('{"schema":"vela.sdevice_sidecar.v1","contacts":[]}')
-        self.assert_exit(4, self.call())
+        adjacent = self.cmd.with_suffix(".vela.json")
+        adjacent.write_text('{"schema":"vela.sdevice_sidecar.v1","contacts":[]}')
+        self.assert_exit(0, self.call(str(self.cmd), "--check"))
+        self.assert_exit(4, self.call(str(self.cmd), "--vela-config", str(adjacent)))
         self.assertEqual(self.calls(), [])
-        self.cmd.with_suffix(".vela.json").unlink()
         self.assert_exit(4, self.call(mode="reject"))
         report = json.loads((self.work / "fail_report.json").read_text())
         self.assertIn("deck rejected", report["details"]["stderr"])
@@ -659,10 +672,11 @@ raise SystemExit(code)
         for profile, verbose in (("minimal", False), ("default", False), ("debug", False), ("minimal", True)):
             with self.subTest(profile=profile, verbose=verbose):
                 self.count.unlink(missing_ok=True)
-                self.cmd.with_suffix(".vela.json").write_text(json.dumps({
+                config = self.root / "numerics.json"
+                config.write_text(json.dumps({
                     "schema": "vela.sdevice_sidecar.v1", "apply_to": [1],
                     "runtime_log": {"profile": profile}}))
-                self.assert_exit(0, self.call(str(self.cmd), *(["--verbose"] if verbose else [])))
+                self.assert_exit(0, self.call(str(self.cmd), "--vela-config", str(config), *(["--verbose"] if verbose else [])))
                 calls = self.calls()
                 self.assertEqual([c["log_profile"] for c in calls],
                                  ["debug", "debug"] if verbose else ["default", profile])
@@ -675,10 +689,11 @@ raise SystemExit(code)
             self.skipTest("VELA_EXAMPLE_RUNNER unavailable")
         for profile, verbose in (("minimal", False), ("debug", False), ("minimal", True)):
             with self.subTest(profile=profile, verbose=verbose):
-                self.cmd.with_suffix(".vela.json").write_text(json.dumps({
+                config = self.root / "numerics.json"
+                config.write_text(json.dumps({
                     "schema": "vela.sdevice_sidecar.v1", "apply_to": [1],
                     "runtime_log": {"profile": profile}}))
-                self.assert_exit(0, self.call(str(self.cmd), *(["--verbose"] if verbose else []),
+                self.assert_exit(0, self.call(str(self.cmd), "--vela-config", str(config), *(["--verbose"] if verbose else []),
                                             env={"VELA_EXAMPLE_RUNNER": runner}))
                 expected = ["debug", "debug"] if verbose else ["default", profile]
                 for index, actual in enumerate(expected):
@@ -904,9 +919,10 @@ raise SystemExit(code)
           Quasistationary(Goal {Name="anode" Current=1e-7}) {
             Coupled {Poisson Electron Hole} CurrentPlot(Time=(0;0.5;1)) }
           Load(FilePrefix="eq") }''')
-        self.cmd.with_suffix(".vela.json").write_text(json.dumps({
+        config = self.root / "numerics.json"
+        config.write_text(json.dumps({
             "schema": "vela.sdevice_sidecar.v1", "apply_to": [0, 1, 2], "solver": {"method": "newton"}}))
-        done = self.call(str(self.cmd), env={"VELA_EXAMPLE_RUNNER": runner})
+        done = self.call(str(self.cmd), "--vela-config", str(config), env={"VELA_EXAMPLE_RUNNER": runner})
         self.assert_exit(0, done)
         manifest = json.loads((self.work / "run_manifest.json").read_text())
         self.assertEqual(len(manifest["stages"]), 4)

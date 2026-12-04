@@ -46,7 +46,6 @@ def prepare(method, inputs, target):
     base, contract = reference(method, inputs)
     for name in ("n1_msh.grd", "n1_msh.dat", "pp5_des.par"):
         shutil.copyfile(inputs / name, target / name)
-    shutil.copyfile(FAMILY / "source" / "pp5_des.vela.json", target / "run.vela.json")
     cmd = (base / "run.cmd").read_text(encoding="utf-8")
     deck, count = re.subn(r'(\bGrid\s*=\s*")n1_msh\.tdr(")', r'\g<1>n1_msh.grd\2', cmd)
     require(count == 1, "Expected one original grid declaration")
@@ -201,7 +200,8 @@ def main():
                        VELA_LINEAR_SOLVER="pardiso_mkl", VELA_LINEAR_THREADS="1", MKL_NUM_THREADS="1",
                        MKL_THREADING_LAYER="SEQUENTIAL", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
             command = [str(launcher), "--physical-constants-profile", "sentaurus_u2022_12",
-                       "--threads", "1", "--allow-lossy", "--exit-on-failure", "run.cmd"]
+                       "--threads", "1", "--allow-lossy", "--exit-on-failure",
+                       "--numerics-profile", "bvmethods-method-v1", "run.cmd"]
             if args.tdr_format:
                 command.extend(("--tdr-format", args.tdr_format))
             with (out / "launch.log").open("w", encoding="utf-8") as log:

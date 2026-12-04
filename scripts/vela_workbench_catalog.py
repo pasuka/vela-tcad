@@ -87,7 +87,7 @@ def _stage_u2022(catalog, entries):
         deck = f"{stem}.cmd"
         original = family.parent / "source" / deck
         shutil.copyfile(original, inputs / ORIGINAL)
-        arguments = COMPATIBLE_ARGS
+        arguments = [*COMPATIBLE_ARGS, *u2022.numerics_arguments(stem)]
         if case in ("schottky_iv", "bjt_m1"):
             arguments = [*arguments, "--diagnostic", "terminal-balance"]
         entries[key] = _entry(

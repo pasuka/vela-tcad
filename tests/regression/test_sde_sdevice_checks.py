@@ -111,12 +111,12 @@ class NativeCheckTest(unittest.TestCase):
             self.assertEqual('checked',row['status'])
             self.assertEqual('not_run',row['numerical_qualification'])
 
-    def reject(self,label,mutate,identifier,exit_code):
+    def reject(self,label,mutate,identifier,exit_code,*options):
         directory=self.root/label
         case=self.specs[0]
         checks.prepare_case(case,self.meshes,directory)
         mutate(directory)
-        result=checks.invoke_check(self.launcher,directory)
+        result=checks.invoke_check(self.launcher,directory,*options)
         self.assertEqual(exit_code,result.returncode,result.stderr)
         work=directory/'device_vela'
         failure=json.loads((work/'fail_report.json').read_text())
@@ -151,9 +151,9 @@ class NativeCheckTest(unittest.TestCase):
 
     def test_sidecar_cannot_replace_physics_E409(self):
         def change(d):
-            (d/'device.vela.json').write_text(json.dumps({'schema':'vela.sdevice_sidecar.v1',
+            (d/'numerics.json').write_text(json.dumps({'schema':'vela.sdevice_sidecar.v1',
                                                        'solver':{'mobility':{'model':'constant'}}}))
-        self.reject('forbidden sidecar',change,'E409',4)
+        self.reject('forbidden override',change,'E409',4,'--vela-config','numerics.json')
 
     def test_constants_profile_corruption_is_rejected(self):
         case = self.specs[0]

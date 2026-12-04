@@ -40,7 +40,8 @@
         "doping_csv": {"$ref": "#/definitions/relpath"},
         "materials_json": {"$ref": "#/definitions/relpath"},
         "mesh_qualification": {"$ref": "#/definitions/relpath"},
-        "sidecar": {"type": ["string", "null"], "description": "<stem>.vela.json basename in the user directory when one was applied."}
+        "sidecar": {"type": ["string", "null"], "description": "Legacy label produced by the standalone deck emitter."},
+        "configuration": {"type": "object", "description": "Provenance of explicitly resolved numerical controls."}
       }
     },
     "outputs": {

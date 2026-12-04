@@ -61,7 +61,7 @@ def collect_input(cmd, cmd_input, par, grid, sidecar, profile, *, tdr_export=Non
             par_input.update((f"{key}/{index}", val)
                              for index, val in enumerate(parameter_number_lexemes(entry)))
     sources = {"cmd": _source(cmd, cmd_input["numbers"]), "par": _source(par, par_input)}
-    if sidecar.is_file():
+    if sidecar is not None:
         sources["sidecar"] = _source(sidecar, dict(_json_numbers(_read_json_tokens(sidecar))))
     if grid.suffix.lower() == ".tdr":
         sources.update(collect_tdr_export(grid, tdr_export))

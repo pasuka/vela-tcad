@@ -16,6 +16,7 @@ from compare_reference_curves import interpolate_at
 from sdevice_acceptance import GATE_FIXTURES, REPO, csv_rows, finite, read_json, sha
 from sdevice_regression_outputs import require_final_tdr
 from reference_artifacts import decks_equivalent
+from vela_sdevice.numerical_profiles import PROFILES
 from vela_sdevice.orchestrator.support import write_json
 from vela_sdevice.plt import read_plt_document
 
@@ -194,8 +195,8 @@ def run_case(output, launcher, numerical_control=None, *, tdr_format=None):
         for name in (*reference_grid()['files'], DECK, 'pp5_des.par'):
             shutil.copyfile(inputs / name, work / name)
         if numerical_control:
-            sidecar = work / 'pp5_des.vela.json'
-            data = read_json(FAMILY / 'source' / sidecar.name)
+            sidecar = work / 'numerical-controls.json'
+            data = json.loads(PROFILES['bvmethods-method-v1'])
             overrides = NUMERICAL_CONTROLS[numerical_control]
             data.setdefault('solver', {}).update(overrides.get('solver', {}))
             if 'bvmethods_statistics' in overrides:
@@ -207,6 +208,8 @@ def run_case(output, launcher, numerical_control=None, *, tdr_format=None):
                    MKL_THREADING_LAYER='SEQUENTIAL', OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1')
         try:
             command = [str(launcher), *sdevice_arguments(), DECK]
+            if numerical_control:
+                command.extend(('--vela-config', sidecar.name))
             if tdr_format:
                 command.extend(('--tdr-format', tdr_format))
             with (output / 'full-bv.log').open('w', encoding='utf-8') as log:

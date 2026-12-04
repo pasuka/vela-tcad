@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 from create_obtuse_dfise_probe import replace_vertex
-from run_pn2d_ci import ARCHIVE, campaign, select_field_snapshots, stage_inputs
+from run_pn2d_ci import ARCHIVE, campaign, field_snapshot_arguments, stage_inputs
 import sdevice_acceptance as acceptance
 from sdevice_regression_outputs import require_final_tdr
 
@@ -23,13 +23,13 @@ def checksum(path):
     return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
-def frontend(launcher, work, deck, env, *, expected_exit, check=False, tdr_format=None):
+def frontend(launcher, work, deck, env, *, expected_exit, check=False, tdr_format=None, snapshots=()):
     command = [str(launcher), "--threads", "1", "--exit-on-failure", "--plot-final-only", "--keep-intermediate"]
     if check:
         command.append("--check")
     if tdr_format:
         command.extend(("--tdr-format", tdr_format))
-    command.append(deck)
+    command.extend((*snapshots, deck))
     log = work / "frontend.log"
     with log.open("wb") as stream:
         result = subprocess.run(command, cwd=work, env=env, stdout=stream, stderr=subprocess.STDOUT)
@@ -81,8 +81,8 @@ def run(args):
     if failure["message_id"] != "E407" or "qualified CMD/GRD/DAT/PAR set" not in failure["message"]:
         raise ValueError("The modified mesh must fail the PN2D input qualification gate")
 
-    select_field_snapshots(inputs, deck, "bv", None, None)
-    run = frontend(args.launcher, inputs, deck, env, expected_exit=0, tdr_format=args.tdr_format)
+    run = frontend(args.launcher, inputs, deck, env, expected_exit=0, tdr_format=args.tdr_format,
+                   snapshots=field_snapshot_arguments("bv", None, None))
     qualification = acceptance.read_json(run / "mesh_qualification.json")
     if qualification["angles"]["obtuse_element_count"] != shape["obtuse_triangles"]:
         raise ValueError("The mesh no longer has the pinned obtuse triangle count")

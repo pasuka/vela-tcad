@@ -43,7 +43,7 @@ local case directories. The wrapper does not change native exit-code semantics.
 
 | Mesh | SDevice variants | Parameter/sidecar policy |
 | --- | --- | --- |
-| PN2D | 0V, IV, BV | Copy the repository PN2D `models.par`; BV also copies the exact existing atomic-profile sidecar |
+| PN2D | 0V, IV, BV | Copy the repository PN2D `models.par`; BV explicitly selects `pn2d-bv-legacy-v1` |
 | gate_reference | Barrier zero/positive/negative, WorkFunction | Copy its declared reference `models.par`; preserve all four command boundary values |
 | Schottky | `schottky_n_des.cmd` | Explicitly stage the current Vela default `models.par` **for check-only legality**, not as a claim of native-reference parameter parity |
 

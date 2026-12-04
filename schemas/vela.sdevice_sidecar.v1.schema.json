@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "vela.sdevice_sidecar.v1",
   "title": "Vela sdevice sidecar override file v1 (contract C10)",
-  "description": "Optional <stem>.vela.json placed next to <stem>_des.cmd. It carries Vela-only numerical options that the sdevice command language cannot express (plan section 9, decision 23). Only the whitelisted top-level keys are allowed; electrodes, physics models, sweep goals and file names can never be changed here. The orchestrator deep-merges the sidecar into every generated stage deck after emission (objects merge key by key, arrays and scalars replace) and logs every replaced key with W207. The merged deck must still validate against configs/schema/vela-simulation.schema.json (E409 otherwise).",
+  "description": "Explicit numerical overrides passed with --vela-config, or provided by a built-in numerical profile. It carries Vela-only numerical options that the sdevice command language cannot express (plan section 9, decision 23). Only the whitelisted top-level keys are allowed; electrodes, physics models, sweep goals and file names can never be changed here. The orchestrator deep-merges the sidecar into every generated stage deck after emission (objects merge key by key, arrays and scalars replace) and logs every replaced key with W207. The merged deck must still validate against configs/schema/vela-simulation.schema.json (E409 otherwise).",
   "type": "object",
   "required": ["schema"],
   "additionalProperties": false,

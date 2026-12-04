@@ -60,10 +60,10 @@ def stage_inputs(source, output, deck, spec, experiment, branch):
             raise ValueError('Archived BV sidecar differs from the qualified compensated profile')
 
 
-def select_field_snapshots(output, deck, case, spec, branch):
+def field_snapshot_arguments(case, spec, branch):
     """Keep the snapshots used by the field gates and the final device plot."""
     if case == '0v':
-        return
+        return []
     if case == 'bv':
         contract = acceptance.read_json(acceptance.CONTRACT)
         biases = contract['biased_spatial_qualification']['pn2d_bv']['required_biases_V']
@@ -74,11 +74,8 @@ def select_field_snapshots(output, deck, case, spec, branch):
         saved = set(spec['saved_biases_V'])
         stages = {str(index): [bias] if bias in saved else []
                   for index, bias in enumerate(campaign.biases(spec['branches'][branch]))}
-    path = output / Path(deck).with_suffix('.vela.json')
-    sidecar = (acceptance.read_json(path) if path.is_file()
-               else {'schema': 'vela.sdevice_sidecar.v1'})
-    sidecar['stage_vtk_bias_points'] = stages
-    campaign.write_json(path, sidecar)
+    return [argument for stage, biases in stages.items()
+            for argument in ('--field-snapshot', f"{stage}:{','.join(map(str, biases))}")]
 
 
 def sdevice_arguments(deck, compensated, *, variant_diagnostics=False):
@@ -93,8 +90,9 @@ def sdevice_arguments(deck, compensated, *, variant_diagnostics=False):
 
 
 def run_sdevice(launcher, output, deck, log, compensated, linear_solver, *,
-                variant_diagnostics=False, vtu_ascii=False, tdr_format=None):
+                variant_diagnostics=False, vtu_ascii=False, tdr_format=None, snapshots=()):
     args = [str(launcher), *sdevice_arguments(deck, compensated, variant_diagnostics=variant_diagnostics)]
+    args.extend(snapshots)
     if vtu_ascii:
         args.append('--vtu-ascii')
     if tdr_format:
@@ -256,11 +254,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix=f'{case}-', dir=args.output) as folder:
         output = Path(folder).resolve()
         stage_inputs(source, output, deck, spec, experiment, branch)
-        select_field_snapshots(output, deck, case, spec, branch)
         try:
             run, status, plan = run_sdevice(args.launcher.resolve(), output, deck, log,
                                             case != '0v', args.linear_solver, variant_diagnostics=not is_base,
-                                            vtu_ascii=args.vtu_ascii, tdr_format=args.tdr_format)
+                                            vtu_ascii=args.vtu_ascii, tdr_format=args.tdr_format,
+                                            snapshots=field_snapshot_arguments(case, spec, branch))
             if is_base:
                 result = compare_base(case, source, output / deck, run, status, plan)
             else:

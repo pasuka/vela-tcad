@@ -8,6 +8,7 @@ import shutil
 import sys
 from .log_levels import FILE_LOG_LEVELS
 from .materials import default_models_par_path
+from .numerical_profiles import PROFILES
 from .orchestrator import DeviceRun, version_info
 from .orchestrator.support import RunError
 
@@ -107,6 +108,23 @@ def main(argv=None):
                         help="Check the SLOT IALMob coefficients and geometry against a prepared Vela deck")
     device.add_argument("--slot-dfise-grid", type=Path, metavar="GRD",
                         help="DF-ISE export corresponding to the native SLOT grid")
+    controls = device.add_mutually_exclusive_group()
+    controls.add_argument("--numerics-profile", choices=sorted(PROFILES),
+                          help="Select versioned numerical controls used by a qualified case")
+    controls.add_argument("--vela-config", type=Path, metavar="FILE",
+                          help="Explicit numerical overrides for development (v1 schema)")
+    device.add_argument("--field-snapshot", metavar="STAGE:VOLTAGES", action="append", default=[],
+                        help="Select comma-separated VTU biases for a zero-based stage; STAGE: selects none")
+    device.add_argument("--dg-coupling", choices=("outer", "monolithic_box"),
+                        help="Explicitly select the coupling for a density-gradient numerical profile")
+    device.add_argument("--slot-reference-deck", type=Path, metavar="FILE",
+                        help="Bind a qualified SLOT IALMob reference deck before mesh import")
+    device.add_argument("--slot-parameter-sha256", metavar="SHA256",
+                        help="Pin the native SLOT parameter file")
+    device.add_argument("--slot-poly-parameters", nargs=2, metavar=("FILE", "SHA256"),
+                        help="Bind optional poly-Si parameters and their SHA-256 for SLOT")
+    device.add_argument("--slot-load-state", nargs=2, action="append", default=[], metavar=("PREFIX", "H5"),
+                        help="Bind a native SLOT Load prefix to a qualified Vela restart state")
     device.add_argument("--pn2d-population", action="store_true",
                         help="Use the PN2D density coordinates and update criterion")
     device.add_argument("--compensated-population", action="store_true",
@@ -167,8 +185,14 @@ def main(argv=None):
         if options.initial_only:
             parser.error("--check-arithmetic-input cannot be combined with -i")
         options.check = True
-    if bool(options.check_slot_ialmob) != bool(options.slot_dfise_grid):
-        parser.error("--check-slot-ialmob and --slot-dfise-grid must be used together")
+    if bool(options.check_slot_ialmob or options.slot_reference_deck) != bool(options.slot_dfise_grid):
+        parser.error("--slot-dfise-grid requires --check-slot-ialmob or --slot-reference-deck")
+    if bool(options.slot_reference_deck) != bool(options.slot_parameter_sha256):
+        parser.error("--slot-reference-deck and --slot-parameter-sha256 must be used together")
+    if (options.slot_poly_parameters or options.slot_load_state) and not options.slot_reference_deck:
+        parser.error("SLOT poly-Si and restart bindings require --slot-reference-deck")
+    if options.check_slot_ialmob and options.slot_reference_deck:
+        parser.error("--check-slot-ialmob and --slot-reference-deck are mutually exclusive")
     if options.check_slot_ialmob and (options.initial_only or options.check_arithmetic_input):
         parser.error("--check-slot-ialmob is an independent input check")
     try:

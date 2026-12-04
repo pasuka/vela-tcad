@@ -18,7 +18,7 @@ import threading
 import time
 
 from ..cmd_parser import parse_cmd_file
-from ..cmd_parser.syntax import SourceNumber
+from .configuration import resolve_configuration
 from ..deck_emit import DeckEmitError, EmitOptions, bind_current_start, emit_stage_plan, rebase_stage, write_stage_plan
 from ..materials import MaterialsError, active_models_from_ir, default_models_par_path, emit_materials, write_materials
 from ..log_levels import WORKBENCH_COMMAND_ENV, log_enabled
@@ -216,16 +216,11 @@ class DeviceRun:
                 self.log("WARNING", f"W701: Stale lock from PID {owner['pid']} on {owner['host']} replaced")
             for warning in self.ir["warnings"]:
                 self.log("WARNING", json.dumps(warning))
-            sidecar_path = self.cmd.with_suffix(".vela.json")
             slot_context = slot_report = None
             try:
-                sidecar = None
-                if sidecar_path.exists():
-                    data = sidecar_path.read_bytes()
-                    self.manifest["input_files"]["sidecar"] = {
-                        "path": sidecar_path.name, "sha256": sha256(data).hexdigest(),
-                    }
-                    sidecar = json.loads(data.decode("utf-8"), parse_float=SourceNumber)
+                sidecar, configuration, sidecar_path = resolve_configuration(self.options)
+                if configuration is not None:
+                    self.manifest["configuration"] = configuration
                 if isinstance(sidecar, dict) and "slot_ialmob" in sidecar:
                     sv.validate(sv.load_schema(resource_root() / "schemas/vela.sdevice_sidecar.v1.schema.json"), sidecar)
                     if set(sidecar) - {"schema", "description", "slot_ialmob"} or getattr(self.options, "pn2d_population", False):
@@ -234,7 +229,7 @@ class DeviceRun:
                     write_json(self.work / "slot_ialmob_binding.json", slot_report)
                     self.manifest["slot_ialmob_binding"] = "slot_ialmob_binding.json"
             except (OSError, ValueError, KeyError, TypeError, sv.SchemaError, sv.ValidationError) as error:
-                raise RunError("E409", f"Sidecar '{sidecar_path}' is invalid: {error}") from error
+                raise RunError("E409", f"Invalid explicit Vela configuration: {error}") from error
             if not self.ir["verdict"]["accepted"]:
                 for error in self.ir["errors"]:
                     self.log("FATAL", json.dumps(error))
@@ -579,6 +574,8 @@ class DeviceRun:
             self.cmd.parent / self.ir["files"]["parameter"]["resolved"],
             self.cmd.parent / self.ir["files"]["grid"]["resolved"], sidecar_path, profile,
             tdr_export=self.work / "tdr_export", doping_fields=doping_fields)
+        if sidecar_path and source["sources"]["sidecar"]["sha256"] != self.manifest["configuration"]["source_sha256"]:
+            raise RunError("E409", "Explicit numerical configuration changed after it was read")
         if slot_binding is None:
             source["materials"] = {row["name"]: row["arithmetic_input"] for row in materials["materials"]
                                    if "arithmetic_input" in row}
@@ -656,6 +653,10 @@ class DeviceRun:
                     metadata[name + "_InnerVoltage_V"] = bias
             deck["sweep"]["vtk_field_data"] = metadata
             deck.setdefault("runtime_log", {})["append"] = True
+        if configuration := self.manifest.get("configuration"):
+            inputs = self.result.stage_plan["inputs"]
+            inputs.pop("sidecar", None)
+            inputs["configuration"] = configuration
         write_stage_plan(self.work, self.result)
         self.manifest["decisions"] = self.result.decisions
         self.manifest["sidecar_overrides"] = [{"stage": s["index"], "keys": s["sidecar_overrides"]}

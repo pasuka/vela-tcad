@@ -357,7 +357,7 @@ The manifest records the TDR path, stage, accepted point and electrode
 voltages under `tdr_output`. A failed writer reports E602 and leaves the
 other published results available.
 
-PN2D voltage-sweep CI uses the `stage_vtk_bias_points` sidecar field to limit
+PN2D voltage-sweep CI uses repeatable `--field-snapshot STAGE:VOLTAGES` arguments to limit
 stage VTU output. Each key is a zero-based executable stage index encoded
 as a string, and each value lists existing voltage targets for that stage
 in volts. An empty list suppresses stage VTU output. Required sweep points
@@ -434,9 +434,15 @@ cp examples/sdevice/* build-linux26/wp12/example/
 `device_des_vela/run_manifest.json`；必须同时检查退出码及每段 `goal_reached`。
 `-P` 写当前目录的 `models.par`，会覆盖同名文件，适合本例的新建运行目录。
 
-sidecar 名称按命令文件去掉 **最后的 `.cmd`** 后追加 `.vela.json`：
-`device_des.cmd` → [device_des.vela.json](../examples/sdevice/device_des.vela.json)，不会再去掉 `_des`。
-该例只将 stage 1 的最大迭代次数由 50 改为 60：
+`sd-sim` 根据 CMD 及引用的 PAR、网格和掺杂数据构建阶段。命令行需要显式选择算例的数值策略或诊断覆盖。
+
+- `--numerics-profile bjt-m1-v1` 选用已验收的 BJT M1 数值策略。用 `sd-sim --help` 查看策略列表。
+- `--field-snapshot 0:0 --field-snapshot 1:0.2,10` 选择既有的 VTU 保存点。空列表 `1:` 抑制该阶段的 VTU 快照。
+- `--dg-coupling outer` 或 `--dg-coupling monolithic_box` 选择 DG 策略的耦合方式。
+- 开发时可用 `--vela-config FILE` 应用受 schema 限制的临时覆盖。例如 `sd-sim device_des.cmd --vela-config device_des.vela.json` 只把 stage 1 的迭代上限提高到 60。
+
+运行清单与阶段计划记录策略 ID、显式配置源哈希和规范化的有效覆盖哈希。哈希按键排序，并保留十进制字面量。
+历史 Workbench 命令可用 `python scripts/migrate_sdevice_replay.py ARCHIVED_CONFIGURATION` 提取新版参数。将输出的 JSON 数组加入重放命令。归档配置文件可保留作审计材料。
 
 ```json
 {
@@ -455,10 +461,9 @@ BV 原子配置需同时满足第 2.7 节条件，不能拿本例迭代次数 si
 → default。编排器保留 profile 并固定 append 模式；`apply_to` 外的段不继承该覆盖。
 WP12 发现的日志覆盖缺口已修复，并以真实 runner 日志核对 minimal/debug 与 CLI 优先级。
 
-原生 SLOT BVDS 的 `Enormal(IALMob)` 可用专用 `slot_ialmob` sidecar 绑定。
-提供 `reference_deck`（已核对的 Vela SLOT 参考配置）、`dfise_grid` 和
-`parameter_sha256`。原生脚本若从外部 `Load` 开始，再在 `load_states` 中
-将原脚本的前缀映射到同状态的 Vela HDF5 存档。路径相对于 CMD。
+原生 SLOT BVDS 和 Id–Vg 的 `Enormal(IALMob)` 绑定使用 `--slot-reference-deck FILE --slot-dfise-grid GRD --slot-parameter-sha256 SHA256`。
+需要多晶硅材料文件时，追加 `--slot-poly-parameters FILE SHA256`。
+原生脚本若从外部 `Load` 开始，用 `--slot-load-state PREFIX H5` 绑定对应的 Vela 状态。相对绑定路径以 CMD 所在目录为基准。
 该绑定使用参考配置中的材料、掺杂、离散及单元几何，并核对原生网格拓扑、
 电极、IALMob/HFS 系数和 PAR 哈希。检查记录位于 `slot_ialmob_binding.json`。
 在显式绑定的 SLOT BVDS 中，同时出现的 `AvalDensGradQF` 和

@@ -13,6 +13,7 @@ import sys
 
 from sentaurus_sde_cases import REPO, DEFAULT_MANIFEST, PRIMARY, digest, require, load_manifest, check_contract, compare_native
 from jsonschema import Draft7Validator
+from migrate_sdevice_replay import replay_options
 from sentaurus_gmsh_pipeline import _strict_json
 from vela_sdevice.cmd_parser import parse_cmd_text
 
@@ -40,6 +41,10 @@ def load_cases(path=CONFIG):
                 p = (REPO / spec["path"]).resolve()
                 require(p.is_relative_to(REPO.resolve()) and p.is_file(), "input path outside repository or missing")
                 require(fingerprint(p)["sha256_lf"] == spec["sha256_lf"], f"{case['id']}: {key} input identity changed")
+        if case.get("sidecar"):
+            require(replay_options(REPO / case["sidecar"]["path"]) ==
+                    ["--numerics-profile", case.get("numerics_profile")],
+                    f"{case['id']}: numerical profile differs from archived evidence")
     return data
 
 
@@ -72,16 +77,14 @@ def prepare_case(case: dict, meshes: Path, directory: Path) -> dict:
     shutil.copy2(REPO / case["parameter"]["path"], directory / "models.par")
     command = directory / "device.cmd"
     command.write_text(effective, encoding="utf-8", newline="\n")
-    if case.get("sidecar"):
-        shutil.copy2(REPO / case["sidecar"]["path"], command.with_suffix(".vela.json"))
     return {"source": fingerprint(source), "parameter": fingerprint(REPO / case["parameter"]["path"]),
             "parameter_policy": case["parameter"]["policy"], "edits": edits,
             "effective_command_sha256": digest(command),
-            "sidecar_sha256": digest(command.with_suffix(".vela.json")) if case.get("sidecar") else None,
+            "numerics_profile": case.get("numerics_profile"),
             "original_verdict": before["verdict"], "original_ir": before}
 
 
-def invoke_check(launcher: Path, directory: Path) -> subprocess.CompletedProcess:
+def invoke_check(launcher: Path, directory: Path, *options: str) -> subprocess.CompletedProcess:
     # Both external tools are observable sentinels. --check must call neither.
     directory = directory.resolve()
     sentinel = directory / "forbidden_tool.py"
@@ -89,7 +92,7 @@ def invoke_check(launcher: Path, directory: Path) -> subprocess.CompletedProcess
     env = dict(os.environ, VELA_PYTHON=sys.executable,
                VELA_EXAMPLE_RUNNER=str(sentinel), VELA_SENTAURUS_IMPORT=str(sentinel))
     result = subprocess.run([str(launcher.resolve()), "--check", "--physical-constants-profile",
-                             CONSTANTS_PROFILE, str((directory / "device.cmd").resolve())],
+                             CONSTANTS_PROFILE, str((directory / "device.cmd").resolve()), *options],
                             cwd=directory, env=env, capture_output=True, text=True)
     require(not sentinel.with_suffix(".called").exists(), "check invoked solver or TDR importer")
     return result
@@ -156,7 +159,7 @@ def verify_check(case: dict, packet: dict, meshes: Path, directory: Path) -> dic
             require(byname[name]["bias"] == voltages[name], "contact start bias changed")
             for key, value in expected.items():
                 require(byname[name].get(key) == value, f"contact boundary changed: {name}/{key}")
-        if case.get("sidecar"):
+        if case.get("numerics_profile"):
             profile = deck["solver"]["impact_ionization"]
             require(profile["current_approximation"] == "element_edge_sg_gss_laux" and
                 profile["source_mapping_mode"] == "element_vertex_box_measure" and
@@ -167,9 +170,9 @@ def verify_check(case: dict, packet: dict, meshes: Path, directory: Path) -> dic
                 "atomic sidecar profile changed")
         voltages = goals
         decks.append({"index": i, "kind": stage["kind"], "sha256": digest(work/stage["deck"])})
-    require(plan["inputs"].get("sidecar") == ("device.vela.json" if packet["sidecar_sha256"] else None), "sidecar identity mismatch")
-    if packet["sidecar_sha256"]:
-        require(digest(directory/'device.vela.json') == packet["sidecar_sha256"], "sidecar modified by frontend")
+    configuration = plan["inputs"].get("configuration", {})
+    require(configuration.get("profile") == packet["numerics_profile"], "numerics profile identity mismatch")
+    require(configuration == run.get("configuration", {}), "plan and manifest configuration differ")
     require(not list(work.glob("stage*.csv")) and not list(work.glob("*.h5")), "check produced numerical outputs")
     return {"status":"checked", "stage_decks":decks, "grid_sha256":digest(directory/'device.grd'),
             "dat_sha256":digest(directory/'device.dat'), "materials_sha256":digest(work/'materials.json'),
@@ -204,7 +207,9 @@ def run_suite(meshes: Path, output: Path, launcher: Path) -> dict:
             directory=output/case["id"]
             packet=prepare_case(case,meshes,directory)
             row["inputs"]={k:v for k,v in packet.items() if k!='original_ir'}
-            result=invoke_check(launcher,directory)
+            profile = packet["numerics_profile"]
+            options = ("--numerics-profile", profile) if profile else ()
+            result=invoke_check(launcher,directory,*options)
             require(result.returncode == 0, result.stderr.strip())
             row.update(verify_check(case,packet,meshes,directory))
         except Exception as error:

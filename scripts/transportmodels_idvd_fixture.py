@@ -13,8 +13,7 @@ from sentaurus_mesh_exporters import write_dfise
 
 def stage_transportmodels_inputs(fixture, work, stem):
     work.mkdir()
-    for name in (f"{stem}.cmd", f"{stem}.vela.json"):
-        shutil.copyfile(fixture / name, work / name)
+    shutil.copyfile(fixture / f"{stem}.cmd", work / f"{stem}.cmd")
     source_par = (fixture.parent / "source" / f"{stem}.par").read_text(encoding="utf-8")
     poly_par = (fixture / "polysilicon.par").read_text(encoding="utf-8")
     (work / f"{stem}.par").write_text(source_par + "\n" + poly_par, encoding="utf-8")

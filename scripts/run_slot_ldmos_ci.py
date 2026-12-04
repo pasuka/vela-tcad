@@ -179,8 +179,18 @@ def main():
     parser.add_argument("--launcher", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--default-par", type=Path)
+    parser.add_argument("--slot-reference-deck", type=Path)
+    parser.add_argument("--slot-dfise-grid", type=Path)
+    parser.add_argument("--slot-parameter-sha256")
+    parser.add_argument("--slot-poly-parameters", nargs=2)
+    parser.add_argument("--slot-load-state", nargs=2, action="append", default=[])
     parser.add_argument("--tdr-format", choices=("hdf5",))
     args = parser.parse_args()
+    binding = (args.slot_reference_deck, args.slot_dfise_grid, args.slot_parameter_sha256)
+    if (any(binding) or args.slot_poly_parameters or args.slot_load_state) and not all(binding):
+        parser.error("A SLOT binding requires a reference deck, a DF-ISE grid and a PAR hash")
+    if args.case in {"bvds", "idvg"} and not all(binding):
+        parser.error("This SLOT case requires explicit IALMob reference inputs")
     cmd = args.cmd.resolve(strict=True)
     launcher = args.launcher.resolve(strict=True)
     output = args.output.resolve()
@@ -189,16 +199,27 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=args.case + "-", dir=output))
     print(f"SLOT LDMOS {args.case} artifacts: {work}", flush=True)
-    shutil.copytree(cmd.parent, work, dirs_exist_ok=True, ignore=shutil.ignore_patterns(cmd.stem + "_vela"))
+    shutil.copytree(cmd.parent, work, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns(cmd.stem + "_vela", cmd.with_suffix(".vela.json").name))
+
+    def staged_path(source):
+        source = Path(source).resolve(strict=True)
+        return work / source.relative_to(cmd.parent) if source.is_relative_to(cmd.parent) else source
     env = dict(os.environ, VELA_PYTHON=sys.executable, VELA_BIN=str(launcher.parent))
     command = [str(launcher), "--exit-on-failure", "--keep-intermediate", "--threads", "1"]
     if args.tdr_format:
         command.extend(("--tdr-format", args.tdr_format))
     if args.default_par:
-        defaults = args.default_par.resolve(strict=True)
-        if defaults.is_relative_to(cmd.parent):
-            defaults = work / defaults.relative_to(cmd.parent)
-        command.extend(["--default-par", str(defaults)])
+        command.extend(["--default-par", str(staged_path(args.default_par))])
+    if args.slot_reference_deck:
+        command.extend(("--slot-reference-deck", str(staged_path(args.slot_reference_deck)),
+                        "--slot-dfise-grid", str(staged_path(args.slot_dfise_grid)),
+                        "--slot-parameter-sha256", args.slot_parameter_sha256))
+        if args.slot_poly_parameters:
+            path, digest = args.slot_poly_parameters
+            command.extend(("--slot-poly-parameters", str(staged_path(path)), digest))
+        for prefix, path in args.slot_load_state:
+            command.extend(("--slot-load-state", prefix, str(staged_path(path))))
     with (work / "ctest-sd-sim.log").open("w", encoding="utf-8") as log:
         result = subprocess.run(
             [*command, cmd.name],

@@ -1,0 +1,83 @@
+"""Resolve explicit frontend controls once, before stage emission."""
+from hashlib import sha256
+import json
+import math
+
+from ..cmd_parser.syntax import SourceNumber
+from ..numerical_profiles import PROFILES
+
+
+SCHEMA = "vela.sdevice_sidecar.v1"
+
+
+def _fingerprint_value(value):
+    if isinstance(value, SourceNumber):
+        return {"decimal": value.literal}
+    if isinstance(value, dict):
+        return {key: _fingerprint_value(child) for key, child in value.items()}
+    if isinstance(value, list):
+        return [_fingerprint_value(child) for child in value]
+    return value
+
+
+def resolve_configuration(options):
+    profile = getattr(options, "numerics_profile", None)
+    path = getattr(options, "vela_config", None)
+    source = {}
+    if path is not None:
+        path = path.resolve(strict=True)
+        data = path.read_bytes()
+        source.update(path=str(path), source_sha256=sha256(data).hexdigest())
+        overrides = json.loads(data.decode("utf-8"), parse_float=SourceNumber)
+        if not isinstance(overrides, dict):
+            raise ValueError("--vela-config must be a JSON object")
+    elif profile is not None:
+        source["profile"] = profile
+        overrides = json.loads(PROFILES[profile], parse_float=SourceNumber)
+    else:
+        overrides = {}
+
+    if reference := getattr(options, "slot_reference_deck", None):
+        if profile or path or getattr(options, "pn2d_population", False):
+            raise ValueError("SLOT binding cannot be combined with numerical overrides or PN2D")
+        slot = {"reference_deck": str(reference), "dfise_grid": str(options.slot_dfise_grid),
+                "parameter_sha256": options.slot_parameter_sha256}
+        if poly := options.slot_poly_parameters:
+            slot["poly_material_parameters"] = {"file": poly[0], "sha256": poly[1]}
+        if states := getattr(options, "slot_load_state", ()):
+            slot["load_states"] = dict(states)
+            if len(slot["load_states"]) != len(states):
+                raise ValueError("Duplicate --slot-load-state prefix")
+        overrides.update(schema=SCHEMA, slot_ialmob=slot)
+
+    snapshots = {}
+    for spec in getattr(options, "field_snapshot", ()):
+        stage, sep, voltages = spec.partition(":")
+        if not sep or not stage.isascii() or not stage.isdecimal():
+            raise ValueError(f"Invalid --field-snapshot {spec!r}; expected STAGE:VOLTAGES")
+        stage = str(int(stage))
+        if stage in snapshots:
+            raise ValueError(f"Duplicate --field-snapshot for stage {stage}")
+        values = [SourceNumber(value) for value in voltages.split(",")] if voltages else []
+        if not all(map(math.isfinite, values)):
+            raise ValueError("--field-snapshot values must be finite")
+        snapshots[stage] = values
+    if snapshots:
+        if "stage_vtk_bias_points" in overrides or "slot_ialmob" in overrides:
+            raise ValueError("--field-snapshot conflicts with configured snapshot or SLOT controls")
+        overrides.update(schema=overrides.get("schema", SCHEMA), stage_vtk_bias_points=snapshots)
+
+    if coupling := getattr(options, "dg_coupling", None):
+        solver = overrides.get("solver")
+        dg = solver.get("electron_quantum_potential") if isinstance(solver, dict) else None
+        if not isinstance(dg, dict):
+            raise ValueError("--dg-coupling requires a density-gradient numerical profile")
+        if coupling == "monolithic_box" or "coupling_mode" in dg:
+            dg["coupling_mode"] = coupling
+
+    if not overrides and path is None:
+        return None, None, None
+    payload = json.dumps(_fingerprint_value(overrides), sort_keys=True, separators=(",", ":"), allow_nan=False)
+    source.update(fingerprint="vela.sdevice_configuration.v1",
+                  effective_sha256=sha256(payload.encode("utf-8")).hexdigest())
+    return overrides, source, path
