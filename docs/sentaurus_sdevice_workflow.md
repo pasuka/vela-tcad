@@ -346,15 +346,17 @@ preparation under `input_files`. The existing top-level `sha256` remains the
 normalized CMD hash used by stage output metadata.
 
 `sd-sim --tdr-format=hdf5 device.cmd` writes one additional Sentaurus HDF5
-TDR v16 next to the final VTU, using the same basename. It exports the
+TDR v16 next to the final VTU, using the same basename. Use
+`--tdr-format=ogawa` to select Ogawa v17 with Zstandard compression. It exports the
 final accepted field snapshot after the run, including materials, contacts
 and available input interfaces. Nodal scalars and in-plane vectors use
 Float64 display precision and carry TDR unit metadata. The existing PLT,
 VTU, PVD and restart archives retain their roles. No Sentaurus installation
 is required to write the file. This option requires a build with
-`sentaurus_import` and HDF5 enabled; a `--check` run writes no TDR.
-The manifest records the TDR path, stage, accepted point and electrode
-voltages under `tdr_output`. A failed writer reports E602 and leaves the
+`sentaurus_import` and HDF5 enabled. Ogawa also requires the Zstandard
+development package when building the importer. A `--check` run writes no TDR.
+The manifest records the TDR format, version, path, SHA-256, stage, accepted
+point and electrode voltages under `tdr_output`. A failed writer reports E602 and leaves the
 other published results available.
 
 PN2D voltage-sweep CI uses repeatable `--field-snapshot STAGE:VOLTAGES` arguments to limit

@@ -627,8 +627,11 @@ if(VELA_HDF5_TARGET AND VELA_ENABLE_HDF5)
         else()
             target_link_libraries(vela_sentaurus PRIVATE zstd::libzstd_shared)
         endif()
-        target_sources(vela_sentaurus PRIVATE src/io/SentaurusOgawaReader.cpp)
-        target_compile_definitions(vela_sentaurus PRIVATE VELA_ENABLE_OGAWA_TDR=1)
+        target_sources(vela_sentaurus PRIVATE
+            src/io/SentaurusOgawaReader.cpp
+            src/io/SentaurusOgawaWriter.cpp
+        )
+        target_compile_definitions(vela_sentaurus PUBLIC VELA_ENABLE_OGAWA_TDR=1)
         set(VELA_HAS_OGAWA_TDR ON)
         message(STATUS "Sentaurus Ogawa TDR import enabled")
     else()

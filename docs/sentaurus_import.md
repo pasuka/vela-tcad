@@ -1,10 +1,10 @@
-# Sentaurus TDR/HDF5 Import
+# Sentaurus TDR import and export
 
 This document describes the optional Sentaurus import path used to convert
-Sentaurus TDR/HDF5 and related text outputs into Vela-friendly neutral fixtures.
+Sentaurus HDF5 v16 and unencrypted Ogawa v17 TDR, plus related text
+outputs, into Vela-friendly neutral fixtures.
 
-TDR and the optional `vela.ddstate/1` HDF5 restart files share the HDF5 container,
-but use different schemas. They are not interchangeable by renaming files.
+HDF5 TDR and the optional `vela.ddstate/1` restart files use separate schemas.
 See the [implementation and sample compatibility audit](validation/templates_ldmos_tdr_hdf5_compatibility_2026-09-22.md)
 for supported geometry/state layouts, units, node mapping, and conversion limits.
 
@@ -24,8 +24,11 @@ Use both when building reference fixture chains under `reference_tcad/`.
 For a preprocessed single-device SDevice `.cmd`, use the native `vela device`
 entry point. It converts the grid, imports the explicitly declared parameter
 file, validates/ emits stage decks and orchestrates the solver without an SDE
-input. `--check` stops before solving. TDR input requires the detected HDF5
-importer; the DF-ISE `.grd`/`.dat` path is also supported.
+input. `--check` stops before solving. The native importer identifies HDF5 and
+Ogawa from the file signature. HDF5 support is required to build it, and
+Zstandard support enables Ogawa decoding and encoding. Files with missing or
+unknown doping units still need corrected input metadata for solver import.
+The DF-ISE `.grd`/`.dat` path is also supported.
 
 The [current workflow](sentaurus_sdevice_workflow.md) contains the supported
 subset, gates, exit codes, output units and an executable

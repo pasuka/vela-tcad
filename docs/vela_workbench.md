@@ -152,6 +152,23 @@ Linux 命令行运行包可按 [SDevice 运行包指南](sdevice_packaging.md) �
 Windows ZIP 使用 PE 可执行文件和 DLL。Linux 图形发行包需要单独打包并验证
 ELF 程序、共享库及 Tk 图形依赖。
 
+## RHEL 8 x86_64 archive
+
+Build and extract the RHEL 8 runtime using the
+[SDevice packaging guide](sdevice_packaging.md). In the RHEL 8 build environment,
+use Python 3.12 with Tkinter, Pillow, Matplotlib and Nuitka, with the C compiler
+and `patchelf` on PATH. The package includes the two compiled frontends, the
+native solver, the bundled oneMKL libraries and the prepared case catalog.
+
+```bash
+python scripts/package_vela_workbench_linux.py \
+  --runtime /path/to/extracted/vela --output build/sds-rhel8
+```
+
+Extract the resulting `SDS-rhel8-x86_64.tar.gz` and run `./SDS` from the extracted
+directory in an X11 desktop session. The application uses `~/VelaTCAD` for
+preferences and run outputs by default.
+
 ## Windows ZIP
 
 求解器使用 MSYS2 UCRT64 Release 构建。GUI 和 SDevice 前端用独立的

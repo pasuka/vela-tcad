@@ -170,18 +170,28 @@ SentaurusTdrRegionType regionTypeFromInt(int value)
     return SentaurusTdrRegionType::Other;
 }
 
+std::size_t vectorDatasetSize(hid_t dataset, const std::string& name)
+{
+    const H5Object space(H5Dget_space(dataset), H5Sclose);
+    hsize_t count = 0;
+    if (!space || H5Sget_simple_extent_ndims(space.id) != 1 ||
+        H5Sget_simple_extent_dims(space.id, &count, nullptr) != 1 ||
+        count > std::numeric_limits<std::size_t>::max()) {
+        throw std::runtime_error("TDR dataset '" + name + "' must be a one-dimensional array");
+    }
+    return static_cast<std::size_t>(count);
+}
+
 std::vector<int> readIntVector(hid_t group, const std::string& name)
 {
     H5Object dataset(H5Dopen2(group, name.c_str(), H5P_DEFAULT), H5Dclose);
     if (!dataset) {
         return {};
     }
-    H5Object space(H5Dget_space(dataset.id), H5Sclose);
-    hsize_t dims[1] = {0};
-    H5Sget_simple_extent_dims(space.id, dims, nullptr);
-    std::vector<int> values(static_cast<std::size_t>(dims[0]));
-    if (!values.empty()) {
-        H5Dread(dataset.id, H5T_NATIVE_INT, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data());
+    std::vector<int> values(vectorDatasetSize(dataset.id, name));
+    if (!values.empty() &&
+        H5Dread(dataset.id, H5T_NATIVE_INT, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()) < 0) {
+        throw std::runtime_error("Cannot read TDR dataset '" + name + "'");
     }
     return values;
 }
@@ -192,12 +202,10 @@ std::vector<double> readDoubleVector(hid_t groupOrDataset, const std::string& na
     if (!dataset) {
         return {};
     }
-    H5Object space(H5Dget_space(dataset.id), H5Sclose);
-    hsize_t dims[1] = {0};
-    H5Sget_simple_extent_dims(space.id, dims, nullptr);
-    std::vector<double> values(static_cast<std::size_t>(dims[0]));
-    if (!values.empty()) {
-        H5Dread(dataset.id, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data());
+    std::vector<double> values(vectorDatasetSize(dataset.id, name));
+    if (!values.empty() &&
+        H5Dread(dataset.id, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()) < 0) {
+        throw std::runtime_error("Cannot read TDR dataset '" + name + "'");
     }
     return values;
 }
@@ -208,17 +216,17 @@ std::vector<SentaurusTdrVertex> readVertices(hid_t geometry)
     if (!dataset) {
         throw std::runtime_error("TDR geometry is missing vertex dataset");
     }
-    H5Object space(H5Dget_space(dataset.id), H5Sclose);
-    hsize_t dims[1] = {0};
-    H5Sget_simple_extent_dims(space.id, dims, nullptr);
-
+    const auto count = vectorDatasetSize(dataset.id, "vertex");
     H5Object type(H5Tcreate(H5T_COMPOUND, sizeof(VertexRecord)), H5Tclose);
-    H5Tinsert(type.id, "x", HOFFSET(VertexRecord, x), H5T_NATIVE_DOUBLE);
-    H5Tinsert(type.id, "y", HOFFSET(VertexRecord, y), H5T_NATIVE_DOUBLE);
+    if (!type || H5Tinsert(type.id, "x", HOFFSET(VertexRecord, x), H5T_NATIVE_DOUBLE) < 0 ||
+        H5Tinsert(type.id, "y", HOFFSET(VertexRecord, y), H5T_NATIVE_DOUBLE) < 0) {
+        throw std::runtime_error("Cannot define TDR vertex type");
+    }
 
-    std::vector<VertexRecord> raw(static_cast<std::size_t>(dims[0]));
-    if (!raw.empty()) {
-        H5Dread(dataset.id, type.id, H5S_ALL, H5S_ALL, H5P_DEFAULT, raw.data());
+    std::vector<VertexRecord> raw(count);
+    if (!raw.empty() &&
+        H5Dread(dataset.id, type.id, H5S_ALL, H5S_ALL, H5P_DEFAULT, raw.data()) < 0) {
+        throw std::runtime_error("Cannot read TDR vertex dataset");
     }
 
     std::vector<SentaurusTdrVertex> vertices;

@@ -65,7 +65,7 @@ def project_template(directory, cases, template, root, group, python):
     (directory / "sd_sim_bsh.cmd").write_text(script, encoding="ascii")
 
 
-def prepare(root, archive, template, runtime_archive, source, gsub, pilot):
+def prepare(root, archive, template, runtime_archive, source, gsub, pilot, tdr_format):
     root.mkdir(parents=True, exist_ok=True)
     project_root = root / "projects"
     project_root.mkdir()
@@ -79,12 +79,12 @@ def prepare(root, archive, template, runtime_archive, source, gsub, pilot):
     python = runtime / "bin/python/bin/python3"
     help_result = subprocess.run([runtime / "run-sd-sim", "--help"],
                                  text=True, capture_output=True, check=True)
-    if "--tdr-format" not in help_result.stdout:
-        raise ValueError("The candidate runtime does not advertise HDF5 TDR export")
+    if "--tdr-format" not in help_result.stdout or tdr_format not in help_result.stdout:
+        raise ValueError(f"The candidate runtime does not advertise {tdr_format} TDR export")
     metadata = {"archive": str(archive), "python": str(python), "source": str(source),
                 "runtime": str(runtime), "runtime_archive": str(runtime_archive),
                 "package_sha256": sha256(runtime_archive), "gsub": str(gsub), "pilot": str(pilot),
-                "projects": {}}
+                "tdr_format": tdr_format, "projects": {}}
     for group, expected_count in GROUP_COUNTS.items():
         cases = [entry.name for entry in sorted((archive / "cases" / group).iterdir()) if entry.is_dir()]
         if len(cases) != expected_count:
@@ -99,10 +99,10 @@ def prepare(root, archive, template, runtime_archive, source, gsub, pilot):
         "Each CaseId selects one archived device verification case. "
         "Node logs are n*_bsh.out and n*_bsh.err. Result locations are recorded in "
         "n*_sd_sim_results.txt. Each run has a comparison.json and keeps the solver logs, "
-        "PLT curves, VTU fields and final HDF5 TDR alongside the solver manifest.\n\n"
+        f"PLT curves, VTU fields and final {tdr_format} TDR alongside the solver manifest.\n\n"
         "The candidate is the bundled Vela runtime. The comparison reference is the earlier "
         "qualified sd-sim archive, with identical captured input files and solver arguments "
-        "apart from the added HDF5 TDR output request.\n", encoding="ascii")
+        "apart from the final TDR output request.\n", encoding="ascii")
 
 
 def files_named(directory, extension):
@@ -194,16 +194,27 @@ def solver_environment(environment, runtime):
     return env
 
 
-def run_attempt(record, dest, runtime):
+def replay_arguments(metadata, inputs):
+    from migrate_sdevice_replay import replay_options
+
+    args = list(metadata["replay_argv"])
+    archived_config = inputs / Path(args[-1]).with_suffix(".vela.json")
+    controls = {"--vela-config", "--numerics-profile", "--slot-reference-deck"}
+    if archived_config.is_file() and not any(arg.split("=", 1)[0] in controls for arg in args):
+        args[-1:-1] = replay_options(archived_config)
+    return args
+
+
+def run_attempt(record, dest, runtime, tdr_format):
     from sdevice_regression_outputs import require_final_tdr
 
     metadata = read_json(record)
     old = record.parent / "results"
     shutil.copytree(record.parent / "inputs", dest)
-    args = list(metadata["replay_argv"])
+    args = replay_arguments(metadata, dest)
     expected = metadata["exit_code"]
     if expected == 0 and not metadata["check_only"]:
-        args.append("--tdr-format=hdf5")
+        args.append(f"--tdr-format={tdr_format}")
     env = solver_environment(metadata["environment"], runtime)
     started = time.monotonic()
     with (dest / "workbench-sd-sim.log").open("wb") as log:
@@ -223,7 +234,7 @@ def run_attempt(record, dest, runtime):
     if len(manifests) != 1:
         raise ValueError(f"{dest}: expected one sd-sim run manifest, found {len(manifests)}")
     manifest = read_json(manifests[0])
-    tdr = require_final_tdr(manifest)
+    tdr = require_final_tdr(manifest, expected_format=tdr_format)
     inventory_path = dest / "final-tdr-inventory.json"
     with (dest / "final-tdr-readback.log").open("wb") as log:
         subprocess.run([runtime / "bin/sentaurus_import", "--tdr", tdr["path"], "--inventory-json", inventory_path],
@@ -263,7 +274,8 @@ def worker(root, group, case, node):
     try:
         for record in records:
             print(f"Replaying {record.parent.name}", flush=True)
-            result = run_attempt(record, run / record.parent.name, Path(metadata["runtime"]))
+            result = run_attempt(record, run / record.parent.name, Path(metadata["runtime"]),
+                                 metadata.get("tdr_format", "hdf5"))
             report["attempts"].append(result)
             write_json(run / "comparison.json", report)
         report["status"] = "done"
@@ -359,6 +371,7 @@ def main():
         commands.add_parser(action).add_argument("root", type=Path)
     for name in ("archive", "template", "runtime_archive", "source", "gsub", "pilot"):
         commands.choices["prepare"].add_argument(name, type=Path)
+    commands.choices["prepare"].add_argument("--tdr-format", choices=("hdf5", "ogawa"), default="hdf5")
     for name in ("group", "case", "node"):
         commands.choices["worker"].add_argument(name)
     commands.choices["submit"].add_argument("--wait-for-pilot", action="store_true")

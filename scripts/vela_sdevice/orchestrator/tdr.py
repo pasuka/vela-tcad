@@ -1,5 +1,6 @@
 """Build a regional TDR snapshot from Vela's accepted field output."""
 from collections import defaultdict
+import hashlib
 import json
 import math
 import os
@@ -109,7 +110,7 @@ def _snapshot(path, work, qualification):
     return {**geometry, "fields": fields}
 
 
-def write_final_tdr(path, work, qualification, exporter, target, interrupted):
+def write_final_tdr(path, work, qualification, exporter, target, interrupted, format_name):
     """Write beside the destination, then publish only after the native writer closes."""
     try:
         data = _snapshot(path, work, qualification)
@@ -117,13 +118,19 @@ def write_final_tdr(path, work, qualification, exporter, target, interrupted):
         with tempfile.TemporaryDirectory(prefix=".tdr-", dir=target.parent) as folder:
             temporary = Path(folder)
             (temporary / "snapshot.json").write_text(json.dumps(data, allow_nan=False), encoding="utf-8")
-            proc = subprocess.run([*exporter, "--write-hdf5-tdr", "snapshot.json", "result.tdr"],
+            proc = subprocess.run([*exporter, f"--write-{format_name}-tdr", "snapshot.json", "result.tdr"],
                                   cwd=temporary, capture_output=True, encoding="utf-8", errors="replace")
             if proc.returncode:
                 raise ValueError(proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else
                                  f"native writer exited with {proc.returncode}")
             if interrupted():
                 raise RunError("E801", "Interrupted while writing TDR; partial outputs kept")
-            os.replace(temporary / "result.tdr", target)
+            result = temporary / "result.tdr"
+            digest = hashlib.sha256()
+            with result.open("rb") as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(block)
+            os.replace(result, target)
+            return digest.hexdigest()
     except (OSError, ET.ParseError, ValueError, TypeError, KeyError) as error:
         raise RunError("E602", f"Cannot publish final TDR '{target.name}': {error}") from error

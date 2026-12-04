@@ -177,10 +177,11 @@ void usage()
            "[--qualification-contract FILE --qualification-report FILE] "
            "[--coordinate-unit um|cm] "
            "[--compensated-doping-policy reported|dominant_signed_region]\n"
-           "       sentaurus_import --write-hdf5-tdr SNAPSHOT.json OUTPUT.tdr\n";
+           "       sentaurus_import --write-hdf5-tdr SNAPSHOT.json OUTPUT.tdr\n"
+           "       sentaurus_import --write-ogawa-tdr SNAPSHOT.json OUTPUT.tdr\n";
 }
 
-void writeTdr(const char* inputPath, const char* outputPath)
+void writeTdr(const char* inputPath, const char* outputPath, bool ogawa)
 {
     std::ifstream input(inputPath);
     if (!input) {
@@ -218,7 +219,15 @@ void writeTdr(const char* inputPath, const char* outputPath)
         field.values = item.at("values").get<std::vector<double>>();
         snapshot.fields.push_back(std::move(field));
     }
-    writeSentaurusHdf5Tdr(outputPath, snapshot);
+    if (ogawa) {
+#ifdef VELA_ENABLE_OGAWA_TDR
+        writeSentaurusOgawaTdr(outputPath, snapshot);
+#else
+        throw std::runtime_error("Ogawa TDR writer requires Zstandard support in sentaurus_import");
+#endif
+    } else {
+        writeSentaurusHdf5Tdr(outputPath, snapshot);
+    }
 }
 
 } // namespace
@@ -226,12 +235,13 @@ void writeTdr(const char* inputPath, const char* outputPath)
 int main(int argc, char** argv)
 {
     try {
-        if (argc > 1 && std::string_view(argv[1]) == "--write-hdf5-tdr") {
+        const auto mode = argc > 1 ? std::string_view(argv[1]) : std::string_view{};
+        if (mode == "--write-hdf5-tdr" || mode == "--write-ogawa-tdr") {
             if (argc != 4) {
                 usage();
                 return 2;
             }
-            writeTdr(argv[2], argv[3]);
+            writeTdr(argv[2], argv[3], mode == "--write-ogawa-tdr");
             return 0;
         }
         std::string tdrPath;

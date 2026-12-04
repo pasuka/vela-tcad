@@ -1,13 +1,10 @@
-#include "vela/io/SentaurusTdrWriter.h"
+#include "SentaurusTdrSnapshot.h"
 
 #include <hdf5.h>
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstdint>
-#include <limits>
-#include <set>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -65,13 +62,7 @@ void attribute(hid_t object, const char* name, hid_t fileType, hid_t memType,
     check(H5Awrite(entry, memType, data), name);
 }
 
-std::int32_t count32(std::size_t value)
-{
-    if (value > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
-        throw std::runtime_error("HDF5 TDR: index or count exceeds v16 range");
-    }
-    return static_cast<std::int32_t>(value);
-}
+using tdr::count32;
 
 void integer(hid_t object, const char* name, std::int32_t value)
 {
@@ -115,41 +106,10 @@ void dataset(hid_t parent, const char* name, hid_t fileType, hid_t memType,
     check(H5Dwrite(entry, memType, H5S_ALL, H5S_ALL, H5P_DEFAULT, data), name);
 }
 
-struct Unit {
-    std::string_view input;
-    const char* name;
-    const char* longName;
-    int decimalScale;
-    std::array<int, 5> powers; // m, s, kg, A, K
-    double significand = 1.0;
-};
-
-constexpr Unit units[] = {
-    {"um", "um", "micrometer", -6, {1}},
-    {"V", "V", "volt", 0, {2, -3, 1, -1}},
-    {"cm^-3", "cm^-3", "cm^-3", 6, {-3}},
-    {"V/cm", "V*cm^-1", "V*cm^-1", 2, {1, -3, 1, -1}},
-    {"A/cm^2", "A*cm^-2", "A*cm^-2", 4, {-2, 0, 0, 1}},
-    {"cm^2/(V*s)", "cm^2*V^-1*s^-1", "cm^2*V^-1*s^-1", -4, {0, 2, -1, 1}},
-    {"cm/s", "cm*s^-1", "cm*s^-1", -2, {1, -1}},
-    {"cm^-3*s^-1", "cm^-3*s^-1", "cm^-3*s^-1", 6, {-3, -1}},
-    {"cm^-1", "cm^-1", "cm^-1", 2, {-1}},
-    {"1", "1", "dimensionless", 0, {}},
-    {"eV", "eV", "electron volt", -19, {2, -2, 1}, 1.6021892},
-};
-
 void writeUnit(hid_t object, std::string_view name)
 {
-    const auto found = std::ranges::find(units, name, &Unit::input);
-    if (found == std::end(units)) {
-        throw std::runtime_error("HDF5 TDR: unsupported unit '" + std::string(name) + "'");
-    }
-    const auto& unit = *found;
-    std::array<std::int32_t, 15> exponents{unit.decimalScale, 0, 1, 0, 1, 0, 1,
-                                         0, 1, 0, 1, 0, 1, 0, 1};
-    for (std::size_t i = 0; i < unit.powers.size(); ++i) {
-        exponents[1 + 2 * i] = unit.powers[i];
-    }
+    const auto& unit = tdr::findUnit(name);
+    const auto exponents = unit.exponents();
     text(object, "unit:name", unit.name);
     text(object, "unit:long name", unit.longName);
     number(object, "unit:significand", unit.significand);
@@ -159,11 +119,6 @@ void writeUnit(hid_t object, std::string_view name)
 
 void writeVertices(hid_t geometry, const std::vector<SentaurusTdrVertex>& vertices)
 {
-    for (const auto& vertex : vertices) {
-        if (!std::isfinite(vertex.x) || !std::isfinite(vertex.y)) {
-            throw std::runtime_error("HDF5 TDR: non-finite vertex coordinate");
-        }
-    }
     const Handle fileType(H5Tcreate(H5T_COMPOUND, 2 * sizeof(double)), H5Tclose, "vertex dtype");
     const Handle memType(H5Tcreate(H5T_COMPOUND, sizeof(SentaurusTdrVertex)), H5Tclose, "vertex dtype");
     check(H5Tinsert(fileType, "x", 0, H5T_IEEE_F64LE), "vertex x");
@@ -173,8 +128,8 @@ void writeVertices(hid_t geometry, const std::vector<SentaurusTdrVertex>& vertic
     dataset(geometry, "vertex", fileType, memType, vertices.data(), vertices.size());
 }
 
-std::size_t writeRegion(hid_t geometry, const SentaurusTdrRegion& region, std::size_t vertices,
-                        std::span<const SentaurusTdrRegion> regions)
+void writeRegion(hid_t geometry, const SentaurusTdrRegion& region,
+                 std::span<const std::int32_t> elements)
 {
     const auto output = group(geometry, "region_" + std::to_string(region.index));
     text(output, "name", region.name);
@@ -188,46 +143,16 @@ std::size_t writeRegion(hid_t geometry, const SentaurusTdrRegion& region, std::s
         integer(output, "is atomistic", 0);
         integer(output, "is multi_lattice", 0);
     } else {
-        const std::size_t expected = region.type == SentaurusTdrRegionType::Contact ? 1 : 2;
-        if (region.adjacent_regions.size() != expected) {
-            throw std::runtime_error("HDF5 TDR: invalid adjacent regions for " + region.name);
-        }
-        for (std::size_t i = 0; i < expected; ++i) {
-            const auto adjacent = region.adjacent_regions[i];
-            if (adjacent < 0 || static_cast<std::size_t>(adjacent) >= regions.size() ||
-                regions[adjacent].type != SentaurusTdrRegionType::Material) {
-                throw std::runtime_error("HDF5 TDR: invalid bulk region for " + region.name);
-            }
-            integer(output, i == 0 ? "bulk 0" : "bulk 1", adjacent);
+        for (std::size_t i = 0; i < region.adjacent_regions.size(); ++i) {
+            integer(output, i == 0 ? "bulk 0" : "bulk 1", region.adjacent_regions[i]);
         }
     }
-
-    if (region.type == SentaurusTdrRegionType::Material ? region.triangles.empty()
-        || !region.edges.empty() || !region.points.empty() : !region.triangles.empty()) {
-        throw std::runtime_error("HDF5 TDR: unexpected elements in " + region.name);
-    }
-    std::vector<std::int32_t> elements;
-    std::set<std::size_t> nodes;
-    const auto append = [&](std::span<const std::size_t> ids) {
-        elements.push_back(count32(ids.size() - 1));
-        for (const auto id : ids) {
-            if (id >= vertices) {
-                throw std::runtime_error("HDF5 TDR: invalid vertex index in " + region.name);
-            }
-            elements.push_back(count32(id));
-            nodes.insert(id);
-        }
-    };
-    for (const auto& triangle : region.triangles) append(triangle);
-    for (const auto& edge : region.edges) append(edge);
-    for (const auto point : region.points) append(std::span{&point, 1});
     dataset(output, "elements_0", H5T_STD_I32LE, H5T_NATIVE_INT32,
             elements.data(), elements.size());
     const Handle data(H5Dopen2(output, "elements_0", H5P_DEFAULT), H5Dclose, "elements_0");
     text(data, "name", "part_0");
     integer(data, "number of elements",
-            count32(region.triangles.size() + region.edges.size() + region.points.size()));
-    return nodes.size();
+            count32(tdr::elementCount(region)));
 }
 
 void writeField(hid_t state, const SentaurusTdrField& field)
@@ -253,10 +178,7 @@ void writeField(hid_t state, const SentaurusTdrField& field)
 
 void writeSentaurusHdf5Tdr(const std::string& filename, const SentaurusTdrInventory& snapshot)
 {
-    if (snapshot.coordinate_unit != "um" || snapshot.vertices.empty() || snapshot.regions.empty() ||
-        snapshot.fields.empty()) {
-        throw std::runtime_error("HDF5 TDR: expected micrometre vertices, regions and nodal fields");
-    }
+    const auto elements = tdr::prepareSnapshot(snapshot);
     Handle file(H5Fcreate(filename.c_str(), H5F_ACC_EXCL, H5P_DEFAULT, H5P_DEFAULT),
                 H5Fclose, "cannot create '" + filename + "'");
     {
@@ -304,17 +226,8 @@ void writeSentaurusHdf5Tdr(const std::string& filename, const SentaurusTdrInvent
         dataset(transformation, "b", H5T_IEEE_F64LE, H5T_NATIVE_DOUBLE, offset.data(), offset.size());
         writeVertices(geometry, snapshot.vertices);
 
-        std::vector<std::size_t> regionNodes;
-        std::set<std::string> names;
         for (const auto& region : snapshot.regions) {
-            if (region.index != count32(regionNodes.size()) || region.name.empty() ||
-                !names.insert(region.name).second ||
-                (region.type != SentaurusTdrRegionType::Material &&
-                 region.type != SentaurusTdrRegionType::Contact &&
-                 region.type != SentaurusTdrRegionType::Interface)) {
-                throw std::runtime_error("HDF5 TDR: invalid region identity");
-            }
-            regionNodes.push_back(writeRegion(geometry, region, snapshot.vertices.size(), snapshot.regions));
+            writeRegion(geometry, region, elements[region.index]);
         }
 
         const auto state = group(geometry, "state_0");
@@ -325,20 +238,7 @@ void writeSentaurusHdf5Tdr(const std::string& filename, const SentaurusTdrInvent
                                 "number of plots", "number of string streams", "number of xy plots"}) {
             integer(state, key, 0);
         }
-        std::set<std::pair<int, std::string>> seen;
-        for (std::size_t i = 0; i < snapshot.fields.size(); ++i) {
-            const auto& field = snapshot.fields[i];
-            if (field.index != count32(i) || field.region_index < 0 ||
-                static_cast<std::size_t>(field.region_index) >= regionNodes.size() ||
-                snapshot.regions[field.region_index].type != SentaurusTdrRegionType::Material ||
-                field.location_type != 0 || field.name.empty() ||
-                !seen.emplace(field.region_index, field.name).second ||
-                field.value_count != regionNodes[field.region_index] ||
-                (field.component_count != 1 && field.component_count != 2) ||
-                field.values.size() != field.value_count * field.component_count ||
-                !std::ranges::all_of(field.values, [](double value) { return std::isfinite(value); })) {
-                throw std::runtime_error("HDF5 TDR: invalid nodal dataset " + field.name);
-            }
+        for (const auto& field : snapshot.fields) {
             writeField(state, field);
         }
     }

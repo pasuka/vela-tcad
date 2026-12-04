@@ -261,7 +261,7 @@ class DeviceRun:
             grid_path = self.cmd.parent / self.ir["files"]["grid"]["resolved"]
             export_tdr = bool(getattr(self.options, "tdr_format", None)) and not self.options.check
             if export_tdr and importer is None:
-                raise RunError("E202", "--tdr-format=hdf5 requires the native sentaurus_import executable")
+                raise RunError("E202", f"--tdr-format={self.options.tdr_format} requires the native sentaurus_import executable")
             if doping_file := self.ir["files"].get("doping"):
                 declared = self.cmd.parent / doping_file["resolved"]
                 sources = {grid_path.resolve(), grid_path.with_suffix(".dat").resolve()} if grid_path.suffix.lower() == ".grd" else {grid_path.resolve()}
@@ -468,12 +468,15 @@ class DeviceRun:
                     metadata = vtu_metadata(snapshot) or {}
                     if metadata.get("PointIndex") != len(records) - 1:
                         raise RunError("E602", "Cannot export TDR: field snapshot is older than the final accepted point")
-                    write_final_tdr(snapshot, self.work, mesh, importer, target, lambda: self.interrupted)
+                    format_name = self.options.tdr_format
+                    digest = write_final_tdr(snapshot, self.work, mesh, importer, target,
+                                             lambda: self.interrupted, format_name)
                     self.publisher.outputs.add(str(target))
-                    self.manifest["tdr_output"] = {"format": "hdf5", "version": 16, "path": str(target),
+                    self.manifest["tdr_output"] = {"format": format_name, "version": {"hdf5": 16, "ogawa": 17}[format_name],
+                                                   "path": str(target), "sha256": digest,
                                                    "stage": index, "accepted_point_index": len(records) - 1,
                                                    "electrode_voltages_V": voltages}
-                    self.log("INFO", f"Final HDF5 TDR: {target}")
+                    self.log("INFO", f"Final {format_name.upper()} TDR: {target}")
         except (DeckEmitError, MaterialsError, MeshImportError) as error:
             exit_code = self._failure(RunError(error.message_id, getattr(error, "message", str(error))))
         except RunError as error:

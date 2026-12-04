@@ -147,7 +147,7 @@ def match_builtin(run, cases):
     if key not in cases or not run.arguments or run.check_only:
         return None
     case = cases[key]
-    output_flags = {"--plot-final-only", "--vtu-ascii", "--vtu-binary", "--tdr-format=hdf5", "-q"}
+    output_flags = {"--plot-final-only", "--vtu-ascii", "--vtu-binary", "--tdr-format=hdf5", "--tdr-format=ogawa", "-q"}
     if [arg for arg in case.arguments if arg not in output_flags] != [
             arg for arg in run.arguments if arg not in output_flags]:
         return None

@@ -234,16 +234,18 @@ Layout discoverLayout(const fs::path& exePath)
         }
         return layout;
     }
-#ifdef _WIN32
     for (const auto& bin : {nestedBin, layout.exeDir}) {
+#ifdef _WIN32
         const auto candidate = bin / L"frontend" / L"vela-sdevice.exe";
+#else
+        const auto candidate = bin / "frontend" / "vela-sdevice";
+#endif
         if (isRegularFile(candidate)) {
             layout.frontend = candidate;
             layout.binDir = bin;
             return layout;
         }
     }
-#endif
     for (const fs::path& candidate : {nestedBin / VELA_T("vela_sdevice.pyz"),
                                       layout.exeDir / VELA_T("vela_sdevice.pyz")}) {
         layout.searched.push_back(candidate);

@@ -131,6 +131,48 @@ class SDeviceOgawaTdrTest(unittest.TestCase):
         self.assertEqual({contact["name"] for contact in mesh["contacts"]}, {"anode", "cathode"})
         self.assertTrue((output / "doping.csv").is_file())
 
+    def test_native_export_matches_hdf5(self):
+        snapshot = self.directory / "snapshot.json"
+        snapshot.write_text(json.dumps({
+            "vertices": [[0, 0], [1, 0], [1, 1], [0, 1]],
+            "regions": [
+                {"index": 0, "name": "R.Si", "type": 0, "material": "Silicon",
+                 "adjacent_regions": [], "triangles": [[0, 1, 2], [0, 2, 3]],
+                 "edges": [], "points": []},
+                {"index": 1, "name": "anode", "type": 1, "adjacent_regions": [0],
+                 "triangles": [], "edges": [[0, 1]], "points": []},
+            ],
+            "fields": [
+                {"name": "ElectrostaticPotential", "region": 0, "unit": "V",
+                 "components": 1, "count": 4, "values": [0, 0.25, 0.5, 1]},
+                {"name": "ElectricField", "region": 0, "unit": "V/cm",
+                 "components": 2, "count": 4, "values": list(range(8))},
+            ],
+        }), encoding="ascii")
+        inventories = []
+        for fmt, signature in (("hdf5", b"\x89HDF"), ("ogawa", b"Ogawa")):
+            result = self.directory / (fmt + ".tdr")
+            decoded = result.with_suffix(".json")
+            subprocess.run([self.importer, f"--write-{fmt}-tdr", snapshot, result],
+                           capture_output=True, text=True, check=True)
+            data = result.read_bytes()
+            self.assertTrue(data.startswith(signature))
+            if fmt == "ogawa":
+                index, = struct.unpack_from("<Q", data, 16)
+                size, = struct.unpack_from("<Q", data, index)
+                directory = data[index + 8:]
+                self.assertEqual(size, len(directory))
+                self.assertTrue(directory.startswith(b"22 serialization::archive "))
+                self.assertIn(b"region_1", directory)
+                self.assertIn(b"dataset_1", directory)
+            subprocess.run([self.importer, "--tdr", result, "--field-values-json", decoded],
+                           capture_output=True, text=True, check=True)
+            inventory = json.loads(decoded.read_text(encoding="utf-8"))
+            inventories.append((inventory["geometry"], inventory["fields"]))
+        self.assertEqual(*inventories)
+        self.assertEqual(inventories[0][1][1]["unit"], "V*cm^-1")
+        self.assertEqual(inventories[0][1][1]["raw_values"], list(range(8)))
+
     def test_rejects_truncated_archive(self):
         self.tdr.write_bytes(self.tdr.read_bytes()[:-1])
         with self.assertRaisesRegex(MeshImportError, r"Ogawa TDR: group exceeds file") as error:
