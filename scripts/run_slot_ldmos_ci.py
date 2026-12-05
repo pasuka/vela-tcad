@@ -1,7 +1,9 @@
 """Run an opt-in SLOT LDMOS CMD package and qualify the sd-sim sweep."""
 
 import argparse
+from array import array
 import csv
+from hashlib import sha256
 import json
 import math
 import os
@@ -10,9 +12,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 
-from sdevice_regression_outputs import require_final_tdr
+from sdevice_regression_outputs import TDR_FORMATS, require_final_tdr
 from vela_sdevice.cmd_parser import parse_cmd_file
+from vela_sdevice.orchestrator import executable
+from vela_sdevice.output_metadata import vtu_metadata
+from vela_sdevice.vtu import read_numeric_array
 
 
 def read_json(path):
@@ -39,6 +45,70 @@ def check_precision(precision, manifest):
                 capabilities["significand_bits"], capabilities["max_exponent"])
             != ("extended80", 2, 64, 16384)):
         raise ValueError("The runtime did not qualify the requested float80 solve")
+
+
+def qualify_idsat_restart(work, drain_state, reload_state):
+    for record in (drain_state, reload_state):
+        archive = work / record["archive"]
+        with archive.open("rb") as stream:
+            if stream.read(8) != TDR_FORMATS["hdf5"][1]:
+                raise ValueError(f"Expected an HDF5 restart state: {archive}")
+        if sha256(archive.read_bytes()).hexdigest() != record["archive_sha256"]:
+            raise ValueError(f"Accepted restart state changed: {archive}")
+    if (reload_state["accepted_points"] != 1
+            or any(reload_state[key] != drain_state[key] for key in
+                   ("mesh_sha256", "node_count", "voltages_V", "outer_voltage_V", "currents_A_per_um"))):
+        raise ValueError("IDSAT Load did not preserve the exact accepted drain endpoint")
+
+
+def qualify_idsat_tdr(vtu, export, bin_dir):
+    path = Path(export["path"])
+    if sha256(path.read_bytes()).hexdigest() != export["sha256"]:
+        raise ValueError(f"Final TDR digest differs from the run manifest: {path}")
+    exporter = executable("sentaurus_import", bin_dir)
+    if exporter is None:
+        raise ValueError("Vela's sentaurus_import is required for IDSAT TDR readback")
+    with tempfile.TemporaryDirectory(prefix="tdr-readback-", dir=path.parent) as directory:
+        inventory = Path(directory) / "inventory.json"
+        result = subprocess.run(
+            [*exporter, "--tdr", path.name, "--field-values-json", str(inventory.relative_to(path.parent))],
+            cwd=path.parent, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        if result.returncode:
+            raise ValueError(f"Cannot read final TDR: {result.stderr.strip()}")
+        decoded = read_json(inventory)
+
+    metadata = vtu_metadata(vtu)
+    if (metadata is None or metadata.get("Stage") != export["stage"]
+            or metadata.get("PointIndex") != export["accepted_point_index"]
+            or any(metadata.get(f"{name}_InnerVoltage_V") != bias
+                   for name, bias in export["electrode_voltages_V"].items())):
+        raise ValueError("The final VTU and TDR do not identify the same accepted bias point")
+    if decoded["coordinate_unit"] != "um":
+        raise ValueError("Expected micrometre coordinates in the IDSAT TDR")
+    geometry = decoded["geometry"]
+    regions = {region["index"]: sorted({node for triangle in region["triangles"] for node in triangle})
+               for region in geometry["regions"] if region["type"] == 0}
+    if len(regions) < 2 or not all(regions.values()):
+        raise ValueError("Expected IDSAT material regions in the TDR")
+    vtu_document = ET.parse(vtu).getroot()
+    for name, unit in (("ElectrostaticPotential", "V"), ("eDensity", "cm^-3"), ("hDensity", "cm^-3")):
+        element = vtu_document.find(f".//PointData/DataArray[@Name='{name}']")
+        if element is None or element.get("type") != "Float64" or metadata.get(f"Unit:{name}") != unit:
+            raise ValueError(f"Missing Float64 VTU field with unit {unit}: {name}")
+        values = read_numeric_array(element, vtu_document)
+        if len(values) != len(geometry["vertices"]) or not all(map(math.isfinite, values)):
+            raise ValueError(f"Invalid VTU field data: {name}")
+        if all(value == rounded for value, rounded in zip(values, array("f", values), strict=True)):
+            raise ValueError(f"No IDSAT sample can distinguish Float64 field output from Float32: {name}")
+        fields = [field for field in decoded["fields"] if field["name"] == name]
+        if sorted(field["region"] for field in fields) != sorted(regions):
+            raise ValueError(f"Missing or duplicate IDSAT TDR regions for {name}")
+        for field in fields:
+            nodes = regions[field["region"]]
+            if ((field["unit"], field["components"], field["values"]) != (unit, 1, len(nodes))
+                    or field["raw_values"] != [values[index] for index in nodes]):
+                raise ValueError(f"IDSAT TDR differs from the Float64 VTU for {name} in region {field['region']}")
+    print(f"IDSAT {export['format']} readback matches Float64 VTU potential and carrier densities")
 
 
 def qualify(case, cmd):
@@ -135,6 +205,12 @@ def qualify(case, cmd):
                 or gate_start["gate"] != 0 or gate_start["drain"] != drain_bias
                 or gate_run["reached_voltages_V"]["drain"] != drain_bias):
             raise ValueError("IDSAT must save and reload the zero-gate drain endpoint before sweeping the gate")
+        for stage in (load, gate_stage):
+            if read_json(work / stage["deck"])["sweep"].get("initial_state_file") != stage["input_state"]:
+                raise ValueError(f"IDSAT stage {stage['index']} does not load the planned state")
+        if precision == "extended80":
+            qualify_idsat_restart(work, drain_run["accepted_extended80_state"],
+                                  stages[load["index"]]["accepted_extended80_state"])
     for stage, run, sweep in sweeps:
         contact = sweep["contact"]
         with (work / stage["csv"]).open(newline="", encoding="utf-8") as stream:
@@ -170,6 +246,7 @@ def qualify(case, cmd):
         raise ValueError("sd-sim did not publish its runtime log")
     if not (cmd.parent / plan["outputs"]["final_vtu"]).is_file():
         raise ValueError("sd-sim did not publish its final physical fields")
+    return manifest, plan
 
 
 def main():
@@ -184,7 +261,7 @@ def main():
     parser.add_argument("--slot-parameter-sha256")
     parser.add_argument("--slot-poly-parameters", nargs=2)
     parser.add_argument("--slot-load-state", nargs=2, action="append", default=[])
-    parser.add_argument("--tdr-format", choices=("hdf5",))
+    parser.add_argument("--tdr-format", choices=tuple(TDR_FORMATS))
     args = parser.parse_args()
     binding = (args.slot_reference_deck, args.slot_dfise_grid, args.slot_parameter_sha256)
     if (any(binding) or args.slot_poly_parameters or args.slot_load_state) and not all(binding):
@@ -228,9 +305,11 @@ def main():
         print((work / "ctest-sd-sim.log").read_text(encoding="utf-8", errors="replace")[-6000:],
               file=sys.stderr)
         return 1
-    qualify(args.case, work / cmd.name)
+    manifest, plan = qualify(args.case, work / cmd.name)
     if args.tdr_format:
-        export = require_final_tdr(read_json(work / (cmd.stem + "_vela") / "run_manifest.json"))
+        export = require_final_tdr(manifest, expected_format=args.tdr_format)
+        if args.case == "idsat":
+            qualify_idsat_tdr(work / plan["outputs"]["final_vtu"], export, launcher.parent)
         print(f"SLOT LDMOS {args.case} final TDR: {export['path']}")
     return 0
 

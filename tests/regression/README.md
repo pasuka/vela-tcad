@@ -508,5 +508,13 @@ The tests check the CMD voltage endpoint or the BVDS current stop, as well
 as the current curve, final VTU and run log. IdVd must first complete the
 gate sweep at zero drain bias before sweeping the drain. IDSAT checks both
 voltage endpoints and verifies that the drain endpoint at zero gate bias
-is saved and reloaded before sweeping the gate at fixed drain bias. Each test keeps
-its run directory and logs under `slot-ldmos-reports/` in the build tree.
+is saved and reloaded before sweeping the gate at fixed drain bias. For
+extended80 IDSAT inputs, the regression checks the accepted HDF5 restart
+archive hashes and the exact voltage and current controls across the Load
+stage. Vela's `sentaurus_import` also reads the final TDR back and compares
+potential and carrier densities by region with the Float64 VTU for the
+same accepted bias. IDSAT exports HDF5 v16 by default. Configure
+`-DVELA_SLOT_LDMOS_IDSAT_TDR_FORMAT=ogawa` to run the same regression with
+Ogawa v17 on an Ogawa-enabled build. This check uses Vela executables and
+does not require any Sentaurus software. Each test keeps its run directory
+and logs under `slot-ldmos-reports/` in the build tree.
