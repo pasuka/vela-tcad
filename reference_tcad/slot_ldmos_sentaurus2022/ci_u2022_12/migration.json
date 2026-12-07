@@ -1,0 +1,59 @@
+{
+  "source_tdr_sha256": "e75b9a626c771e3ca834ab92c146ed8eba892c3d2e7334b51d14319393ecaafe",
+  "case_args": {
+    "bvds": [
+      "--slot-reference-deck",
+      "binding/bvds-reference.json",
+      "--slot-dfise-grid",
+      "mesh/slot_msh.grd",
+      "--slot-parameter-sha256",
+      "8f3c94fbca5ac9cd462dadee00549e032466a72bfb02fa092e4d3bac9d2e2919",
+      "--slot-poly-parameters",
+      "binding/poly_band_dos_only.par",
+      "3a42dd401d1bab9019a55a8cc2f0e78cfe31bbe6b3c0512824270f13b3cfae97"
+    ],
+    "idvg": [
+      "--slot-reference-deck",
+      "binding/idvg-reference.json",
+      "--slot-dfise-grid",
+      "mesh/slot_msh.grd",
+      "--slot-parameter-sha256",
+      "1c161bbff2ba9d7e0998da00971e64811a7002a07b343a4ee3cad65fc7b1e4c7",
+      "--slot-poly-parameters",
+      "binding/poly_band_dos_only.par",
+      "3a42dd401d1bab9019a55a8cc2f0e78cfe31bbe6b3c0512824270f13b3cfae97"
+    ],
+    "idvd": [
+      "--default-par",
+      "defaults.par"
+    ],
+    "idsat": [
+      "--default-par",
+      "defaults.par"
+    ]
+  },
+  "check_codes": {
+    "bvds": 0,
+    "idvg": 0,
+    "idvd": 0,
+    "idsat": 0
+  },
+  "rebuilt_geometry_audit": {
+    "maximum_relative_source_area_closure": 2.0224637322270308e-19,
+    "near_angle_ties": 111,
+    "nodes": 13881,
+    "si_triangles": 24272,
+    "transport_edges": 37579,
+    "triangles": 27275,
+    "zero_couples": 10780
+  },
+  "shared_inputs": {
+    "slot_msh.dat": "e8155f0c5fd80f49b0c8b30b4bbc06c9edcf7e8dd76b92dffd53f8e691435d90",
+    "slot_msh.grd": "6f62b9e35d73f69830e337d246c98ae273fe12f39ef67046bf0efc6e30df687f"
+  },
+  "reconstructed_inputs": {
+    "native_geometry.json": "ffb2e926e2e3fa04863f78712845d8acef1eab1ca1e0609409413fb690084ea1",
+    "native_avalanche_geometry.json": "31ad4ed9e5a64accc41147ec9a27679ee7ff56ad44e5d3de564a23039d4d6f83",
+    "transport_poly.csv": "c2a8574f5342bc4d3d867b813e96b14911576e9c54d249c195ae933a52def99f"
+  }
+}

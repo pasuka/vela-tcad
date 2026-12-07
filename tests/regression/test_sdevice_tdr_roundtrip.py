@@ -17,7 +17,7 @@ from scripts.compare_sentaurus_tdr_tdx import iter_dat_datasets
 from scripts.sdevice_regression_outputs import TDR_FORMATS, require_final_tdr
 from scripts.sentaurus_mesh_exporters import write_dfise
 from scripts.vela_sdevice.mesh_import import import_grid
-from scripts.vela_sdevice.orchestrator.tdr import _mesh_geometry
+from scripts.vela_sdevice.orchestrator.tdr import _mesh_geometry, write_final_tdr
 from scripts.vela_sdevice.output_metadata import vtu_metadata
 from scripts.vela_sdevice.plt import read_plt_document
 from scripts.vela_sdevice.vtu import read_numeric_array
@@ -263,6 +263,22 @@ class TdrFixtures:
 
 
 class TdrFormatSolves(TdrFixtures, unittest.TestCase):
+    def test_dfise_export_preserves_contacts_after_solver_mesh_binding(self):
+        directory = self.work / "bound-solve"
+        self.solve(self.source / GRID, directory)
+        work, = directory.glob("*_vela")
+        qualification = read_json(work / "mesh_qualification.json")
+        mesh, geometry = _mesh_geometry(work, qualification)
+        for contact in mesh["contacts"]:
+            del contact["edge_node_ids"]
+        (work / "mesh.json").write_text(json.dumps(mesh), encoding="utf-8")
+
+        final_vtu = directory / read_json(work / "stage_plan.json")["outputs"]["final_vtu"]
+        output = directory / "bound.tdr"
+        write_final_tdr(final_vtu, work, qualification, [self.importer], output, lambda: False,
+                        "hdf5", imported_geometry=geometry)
+        self.assert_geometry(geometry, self.inventory(output)["geometry"])
+
     def test_pn2d_dfise_and_both_tdr_inputs_solve_and_export(self):
         grid = self.source / GRID
         geometry, datasets = self.import_dfise(grid, self.work / "neutral")

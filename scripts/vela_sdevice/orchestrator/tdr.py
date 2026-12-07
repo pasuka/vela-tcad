@@ -57,8 +57,12 @@ def _mesh_geometry(work, qualification):
                   "regions": regions}
 
 
-def _snapshot(path, work, qualification):
-    mesh, geometry = _mesh_geometry(work, qualification)
+def _snapshot(path, work, qualification, *, imported_geometry=None):
+    if imported_geometry is None:
+        mesh, geometry = _mesh_geometry(work, qualification)
+    else:
+        mesh = json.loads((work / "mesh.json").read_text(encoding="utf-8"))
+        geometry = imported_geometry
     document = ET.parse(path).getroot()
     piece, = document.findall("./UnstructuredGrid/Piece")
     vertices = geometry["vertices"]
@@ -110,10 +114,10 @@ def _snapshot(path, work, qualification):
     return {**geometry, "fields": fields}
 
 
-def write_final_tdr(path, work, qualification, exporter, target, interrupted, format_name):
+def write_final_tdr(path, work, qualification, exporter, target, interrupted, format_name, *, imported_geometry=None):
     """Write beside the destination, then publish only after the native writer closes."""
     try:
-        data = _snapshot(path, work, qualification)
+        data = _snapshot(path, work, qualification, imported_geometry=imported_geometry)
         target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".tdr-", dir=target.parent) as folder:
             temporary = Path(folder)

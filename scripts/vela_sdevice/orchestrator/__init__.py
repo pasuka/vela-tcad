@@ -27,7 +27,7 @@ from ..mesh_import.doping import DopingPolicy
 from ..resources import resource_root
 from .. import schema_validator as sv
 from .outputs import OutputPublisher, accepted_records
-from .tdr import write_final_tdr
+from .tdr import _mesh_geometry, write_final_tdr
 from ..output_metadata import vtu_metadata
 from .extended_stage import control_decimal, read_accepted_extended_stage, verify_extended_stage_parent
 from .arithmetic_input import collect_effective_doping, collect_input, collect_slot_input
@@ -286,6 +286,7 @@ class DeviceRun:
                                doping_policy=policy, capture_geometry=export_tdr)
             inputs = self.manifest["input_files"]
             source = mesh["source"]
+            imported_geometry = None
             inputs["grid"] = {"path": source["grid_file"], "sha256": source["sha256"]}
             if "companion_file" in source:
                 inputs["grid_data"] = {"path": source["companion_file"], "sha256": source["companion_sha256"]}
@@ -312,6 +313,9 @@ class DeviceRun:
             if slot_context:
                 if default_par is not None:
                     raise RunError("E407", "--default-par applies to the generic material importer")
+                if export_tdr and source["format"] == "dfise":
+                    # The bound solver mesh can omit DF-ISE boundary metadata.
+                    _, imported_geometry = _mesh_geometry(self.work, mesh)
                 constants_profile = slot_context["reference"].get("physical_constants_profile", "codata2018")
                 slot_report["effective_doping"] = check_slot_effective_doping(
                     self.work / "doping.csv", Path(slot_report["inputs"]["doping"]["path"]))
@@ -470,7 +474,8 @@ class DeviceRun:
                         raise RunError("E602", "Cannot export TDR: field snapshot is older than the final accepted point")
                     format_name = self.options.tdr_format
                     digest = write_final_tdr(snapshot, self.work, mesh, importer, target,
-                                             lambda: self.interrupted, format_name)
+                                             lambda: self.interrupted, format_name,
+                                             imported_geometry=imported_geometry)
                     self.publisher.outputs.add(str(target))
                     self.manifest["tdr_output"] = {"format": format_name, "version": {"hdf5": 16, "ogawa": 17}[format_name],
                                                    "path": str(target), "sha256": digest,

@@ -459,14 +459,18 @@ BJT M0 regression. Select the two SLOT LDMOS tests with `slot-ldmos`.
 
 ## SLOT LDMOS device regressions
 
+The [SLOT DF-ISE fixture](../../reference_tcad/slot_ldmos_sentaurus2022/ci_u2022_12/README.md)
+provides the four case inputs with a shared GRD/DAT mesh. Load its CMake
+cache initializer to enable all four existing tests on a fresh build.
+
 Configure with `VELA_ENABLE_SLOT_LDMOS_CI=ON` to register
 `slot_ldmos_bvds_sdevice`, `slot_ldmos_idvg_sdevice` and
 `slot_ldmos_idvd_sdevice`. The option defaults to `OFF`. Set
 `VELA_SLOT_LDMOS_BVDS_CMD`, `VELA_SLOT_LDMOS_IDVG_CMD` and
 `VELA_SLOT_LDMOS_IDVD_CMD` to preprocessed original CMD files in
-self-contained input directories. Include the TDR or GRD/DAT mesh and
+self-contained input directories when using external fixtures. Include the TDR or GRD/DAT mesh and
 doping data and PAR files. Use paths relative to the CMD for deck inputs
-and outputs. The device inputs are supplied separately from the repository.
+and outputs.
 
 For the qualified BVDS and IdVg IALMob runs, set the following cache entries
 for each prefix `VELA_SLOT_LDMOS_BVDS` and `VELA_SLOT_LDMOS_IDVG`:
