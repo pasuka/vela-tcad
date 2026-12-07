@@ -88,6 +88,8 @@ struct ExtendedSeriesResistorNewtonConfig {
     std::size_t contactAliases;
     int direction;
     bool enforceLoadLine;
+    // Eliminate fixed contact potentials and fold driven contact potentials into the circuit voltage.
+    bool eliminateContactPotentials = false;
 };
 
 struct ExtendedSeriesResistorFrame {

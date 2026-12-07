@@ -876,9 +876,14 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
         if (rawDirection != 1. && rawDirection != -1.)
             throw std::invalid_argument("Invalid extended SLOT current direction");
         const ExtendedSeriesResistorNewtonConfig series{
-            stageControl(deck, "sweep", "resistance_ohm_um", circuit.at("resistance_ohm_um").get<double>()),
-            rawCircuit.at("residual_tolerance_V").get<long double>(), update.at("contact_reference_V").get<long double>(),
-            port->node_ids.size(), static_cast<int>(rawDirection), loadMode == "enforce"};
+            .resistance_ohm_um = stageControl(deck, "sweep", "resistance_ohm_um",
+                                             circuit.at("resistance_ohm_um").get<double>()),
+            .tolerance_V = rawCircuit.at("residual_tolerance_V").get<long double>(),
+            .contactReference_V = update.at("contact_reference_V").get<long double>(),
+            .contactAliases = port->node_ids.size(),
+            .direction = static_cast<int>(rawDirection),
+            .enforceLoadLine = loadMode == "enforce",
+            .eliminateContactPotentials = true};
         out["population_derivative_recovery"] = recoverAfterProtection ? "after_protection" : "full";
         const auto circuitFrame = [&](const ExtendedPopulationState& point, bool recover) {
             return withUnitPopulations(point, [&](const auto& physical) {

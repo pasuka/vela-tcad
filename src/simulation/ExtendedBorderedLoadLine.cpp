@@ -18,9 +18,11 @@ ExtendedBorderedDirection solveExtendedBorderedSystem(
     std::optional<ExtendedLinearAccuracyGoal> goal,
     ExtendedLinearDefectMethod defectMethod)
 {
-    const auto size = system.augmented.rows();
-    if (size <= 0 || system.augmented.cols() != size ||
-        system.rawAugmented.rows() != size || system.rawAugmented.cols() != size ||
+    const auto size = system.rawAugmented.rows();
+    const bool directAssembly = !system.hasExplicitScaledMatrix();
+    if (size <= 0 || (!directAssembly &&
+            (system.augmented.rows() != size || system.augmented.cols() != size)) ||
+        system.rawAugmented.cols() != size ||
         system.rawRhs.size() != size || system.rhs.size() != size ||
         system.rowScale.size() != size || system.columnScale.size() != size ||
         !system.rowScale.allFinite() || !system.columnScale.allFinite() ||
@@ -28,7 +30,10 @@ ExtendedBorderedDirection solveExtendedBorderedSystem(
         refinementCorrections < 0)
         throw std::invalid_argument("Invalid extended bordered system");
 
-    const auto reduced = reduceLinearConstraints(system.augmented, system.rhs, eliminatedRows);
+    auto reduced = directAssembly
+        ? assembleScaledConstraintSystem(system.rawAugmented, system.rhs, system.rowScale,
+                                         system.columnScale, eliminatedRows)
+        : reduceLinearConstraints(system.augmented, system.rhs, eliminatedRows);
     const auto dimension = reduced.matrix.rows();
     std::optional<ExtendedSparseLu> factors;
     if (dimension > 0)
@@ -69,8 +74,13 @@ ExtendedBorderedDirection solveExtendedBorderedSystem(
              defect.values.cwiseProduct(system.rowScale).cwiseAbs().maxCoeff() <= goal->scaledDefect))
             break;
         const ExtendedVector correctionRhs = -defect.values.cwiseProduct(system.rowScale);
-        const auto correction = reduceLinearConstraints(system.augmented, correctionRhs, eliminatedRows);
-        direction += recoverDirection(correction);
+        if (directAssembly) {
+            reduced.replaceRhs(correctionRhs);
+            direction += recoverDirection(reduced);
+        } else {
+            const auto correction = reduceLinearConstraints(system.augmented, correctionRhs, eliminatedRows);
+            direction += recoverDirection(correction);
+        }
         defect = evaluateDefect();
     }
     const auto maximum = defect.values.cwiseProduct(system.rowScale).cwiseAbs().maxCoeff();

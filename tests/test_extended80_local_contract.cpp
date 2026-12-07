@@ -31,6 +31,7 @@
 #include "vela/simulation/BorderedLoadLineSystem.h"
 #include "vela/simulation/ExtendedBorderedLoadLine.h"
 #include "vela/simulation/CoupledLoadLine.h"
+#include "vela/solver/ConstraintElimination.h"
 #include <boost/math/quadrature/gauss_kronrod.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -1316,6 +1317,59 @@ TEST_CASE("The scaled bordered matrix preserves a voltage increment below double
     const auto eliminated = solveExtendedBorderedSystem(*system, prescribed, {}, 2);
     REQUIRE(eliminated.factoredDimension == 1);
     CHECK(eliminated.update == retained.update);
+}
+
+TEST_CASE("Direct bordered assembly preserves affine substitution and refinement", "[extended80]") {
+    // Fixed potential, driven potential, constrained density and a free row.
+    ExtendedSparseMatrix device(4, 4);
+    const std::vector<Eigen::Triplet<long double>> entries{
+        {0, 0, 1.L}, {1, 1, 1.L}, {2, 1, -3.L}, {2, 2, 1.L},
+        {3, 0, 2.L}, {3, 1, -1.L}, {3, 2, 0.5L}, {3, 3, 3.L},
+    };
+    device.setFromTriplets(entries.begin(), entries.end());
+    ExtendedVector residual(4), voltageColumn(4), currentDerivative(4), physicalColumns(5);
+    residual << -1.L/8, 1.L/16, -1.L/4, -2.L;
+    voltageColumn << 0.L, -2.L, 0.L, 1.L/32;
+    currentDerivative << 0.L, 1.L/8, 1.L/16, -1.L/32;
+    physicalColumns << 1.L/2, 2.L, 8.L, 1.L/4, 1.L/16;
+    const auto selected = GENERATE(std::vector<int>{2}, std::vector<int>{0, 2},
+                                   std::vector<int>{0, 1, 2});
+    auto legacyRows = selected;
+    auto directRows = selected;
+    std::string failure;
+    const auto legacy = detail::buildBorderedLoadLineSystem(device, residual,
+        voltageColumn, currentDerivative, 1.L, -low, physicalColumns, legacyRows, failure);
+    const auto direct = detail::buildBorderedLoadLineSystem(device, residual,
+        voltageColumn, currentDerivative, 1.L, -low, physicalColumns, directRows, failure, true);
+    REQUIRE(legacy);
+    REQUIRE(direct);
+    REQUIRE(direct->augmented.size() == 0);
+    REQUIRE(direct->rowScaledAugmented.size() == 0);
+    auto actual = assembleScaledConstraintSystem(direct->rawAugmented, direct->rhs,
+        direct->rowScale, direct->columnScale, directRows);
+    const auto expected = reduceLinearConstraints(legacy->augmented, legacy->rhs, legacyRows);
+    CHECK(actual.kept == expected.kept);
+    CHECK(actual.matrix.nonZeros() == expected.matrix.nonZeros());
+    CHECK((actual.matrix - expected.matrix).norm() == 0.L);
+    CHECK(actual.rhs == expected.rhs);
+    CHECK(actual.recoveryOffset == expected.recoveryOffset);
+    CHECK((actual.recoveryMatrix - expected.recoveryMatrix).norm() == 0.L);
+
+    const ExtendedVector nextRhs = direct->rhs.reverse() / 4.L;
+    actual.replaceRhs(nextRhs);
+    const auto reference = reduceLinearConstraints(legacy->augmented, nextRhs, legacyRows);
+    CHECK(actual.rhs == reference.rhs);
+    CHECK(actual.recoveryOffset == reference.recoveryOffset);
+    const ExtendedVector probe = ExtendedVector::Ones(actual.rhs.size());
+    CHECK(actual.recover(probe) == reference.recover(probe));
+
+    const auto oldDirection = solveExtendedBorderedSystem(*legacy, legacyRows, {}, 2);
+    const auto newDirection = solveExtendedBorderedSystem(*direct, directRows, {}, 2);
+    REQUIRE(newDirection.factoredDimension == 5 - selected.size());
+    CHECK(newDirection.update == oldDirection.update);
+    CHECK(newDirection.backwardError == oldDirection.backwardError);
+    CHECK(newDirection.scaledResidualInfinityNorm == oldDirection.scaledResidualInfinityNorm);
+    CHECK((direct->rawAugmented * newDirection.update - direct->rawRhs).norm() < 1e-17L);
 }
 
 TEST_CASE("The native update metric retains the side of the strict E threshold", "[extended80]") {

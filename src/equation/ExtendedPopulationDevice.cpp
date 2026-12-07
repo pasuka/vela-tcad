@@ -54,6 +54,7 @@ ExtendedPopulationDeviceSystem assembleExtendedPopulationDevice(
                 const auto biasedTarget = *target + state.deviceBias_V / state.potentialScale_V;
                 result.residual[node] = state.coordinates[node] - biasedTarget;
                 result.voltageDerivative[node] = -1 / state.potentialScale_V;
+                result.drivenPotentialRows.push_back(static_cast<int>(node));
             } else {
                 result.residual[node] = state.coordinates[node] - *target;
                 result.retainedIndependentPotentialRows.push_back(static_cast<int>(node));

@@ -4773,6 +4773,11 @@ reports `linear_defect_method`. Set `solver.extended80_linear_defect` to
 `"mp100"` to reproduce the previous accumulation. EFT uses exact dyadic
 arithmetic on rows with unsafe product range or unresolved cancellation.
 The SparseLU factorization and linear accuracy limits are shared by both modes.
+The `slot_population_bvds_v1` extended80 series-resistor stage eliminates
+contact potentials by default. It substitutes fixed contact potentials and
+folds driven contact potentials into the circuit voltage before factorization.
+The solver recovers the full Newton direction and audits it against the
+original augmented system.
 
 For example, to migrate a coupled deck:
 

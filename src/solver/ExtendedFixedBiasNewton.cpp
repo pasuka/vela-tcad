@@ -95,13 +95,19 @@ ExtendedFixedBiasNewtonResult solveExtendedPopulationNewton(
                 columns[i] = result.state.coordinates[i];
         columns[count] = seed.potentialScale_V;
         auto eliminate = frame.device.prescribedPopulationRows;
+        if (circuit && circuit->eliminateContactPotentials) {
+            const auto& fixed = frame.device.retainedIndependentPotentialRows;
+            const auto& driven = frame.device.drivenPotentialRows;
+            eliminate.insert(eliminate.end(), fixed.begin(), fixed.end());
+            eliminate.insert(eliminate.end(), driven.begin(), driven.end());
+        }
         const auto load = loadResidual(result.state, frame.current_A_per_um);
         ExtendedVector circuitRow = circuit
             ? ExtendedVector((circuit->direction * circuit->resistance_ohm_um) * frame.portDerivative)
             : zero;
         auto system = detail::buildBorderedLoadLineSystem(frame.device.jacobian, frame.device.residual,
             circuit ? frame.device.voltageDerivative : zero, circuitRow, 1.L, load,
-            columns, eliminate, result.failure);
+            columns, eliminate, result.failure, circuit != nullptr);
         if (!system)
             return result;
         if (config.rhsGrowth && !result.rhsGrowth) {

@@ -1,4 +1,5 @@
 #include "vela/solver/ConstraintElimination.h"
+#include "vela/numerics/ScaledProduct.h"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -32,6 +33,25 @@ BasicConstraintReduction<Scalar>::recover(const Vector& direction) const {
     Vector full = recoveryOffset + recoveryMatrix * direction;
     if (!full.allFinite()) throw std::runtime_error("nonfinite constraint recovery");
     return full;
+}
+
+template<class Scalar>
+void BasicConstraintReduction<Scalar>::replaceRhs(const Vector& fullRhs) {
+    if (fullRhs.size() != recoveryOffset.size() || !fullRhs.allFinite() ||
+        rhsConstraints.size() != eliminated.size())
+        throw std::invalid_argument("invalid RHS for prepared constraint substitution");
+    for (const auto& constraint : rhsConstraints) {
+        Scalar offset = fullRhs[constraint.row] / constraint.pivot;
+        for (const auto& [column, weight] : constraint.dependencies)
+            offset += weight * recoveryOffset[column];
+        recoveryOffset[constraint.row] = offset;
+    }
+    for (Eigen::Index row = 0; row < rhs.size(); ++row)
+        rhs[row] = fullRhs[kept[row]];
+    for (const auto& term : rhsCouplings)
+        rhs[term.reducedRow] -= term.coefficient * recoveryOffset[term.constraintRow];
+    if (!rhs.allFinite() || !recoveryOffset.allFinite())
+        throw std::runtime_error("nonfinite constraint substitution");
 }
 
 ConstraintReduction detail::eliminateDiagonalLinearConstraints(
@@ -90,11 +110,12 @@ ConstraintReduction detail::eliminateDiagonalLinearConstraints(
     return out;
 }
 
-template<class Scalar>
-BasicConstraintReduction<Scalar> reduceLinearConstraints(
+namespace {
+template<class Scalar, class ScaleEntry>
+BasicConstraintReduction<Scalar> assembleConstraintSystem(
     const Eigen::SparseMatrix<Scalar>& a,
     const Eigen::Matrix<Scalar, Eigen::Dynamic, 1>& b,
-    const std::vector<int>& selected) {
+    const std::vector<int>& selected, ScaleEntry scaleEntry, bool prepareRhs = false) {
     using Vector = Eigen::Matrix<Scalar, Eigen::Dynamic, 1>;
     if (a.rows() != a.cols() || a.rows() != b.size() || !b.allFinite())
         throw std::invalid_argument("square finite constraint system required");
@@ -117,11 +138,13 @@ BasicConstraintReduction<Scalar> reduceLinearConstraints(
     std::vector<std::vector<int>> dependents(n);
     std::queue<int> ready;
     for (int i : out.eliminated) {
-        if (rows.coeff(i,i) == 0. || !std::isfinite(rows.coeff(i,i)))
+        const auto pivot = scaleEntry(i, i, rows.coeff(i,i));
+        if (pivot == 0 || !std::isfinite(pivot))
             throw std::invalid_argument("constraint requires a finite nonzero pivot");
         for (typename decltype(rows)::InnerIterator v(rows,i); v; ++v) {
-            if (!std::isfinite(v.value())) throw std::invalid_argument("nonfinite constraint coefficient");
-            if (v.col() != i && slot[v.col()] >= 0 && v.value() != 0.) {
+            const auto value = scaleEntry(i, v.col(), v.value());
+            if (!std::isfinite(value)) throw std::invalid_argument("nonfinite constraint coefficient");
+            if (v.col() != i && slot[v.col()] >= 0 && value != 0) {
                 ++dependencies[i]; dependents[v.col()].push_back(i);
             }
         }
@@ -134,13 +157,17 @@ BasicConstraintReduction<Scalar> reduceLinearConstraints(
     std::size_t visited = 0;
     while (!ready.empty()) {
         const int i = ready.front(); ready.pop(); ++visited;
-        const Scalar pivot = rows.coeff(i,i);
+        const Scalar pivot = scaleEntry(i, i, rows.coeff(i,i));
+        if (prepareRhs) out.rhsConstraints.push_back({i, pivot, {}});
         Scalar offset = b[i] / pivot;
         for (typename decltype(rows)::InnerIterator v(rows,i); v; ++v) {
-            if (v.col() == i || v.value() == 0.) continue;
-            const Scalar scale = -v.value() / pivot;
+            if (v.col() == i) continue;
+            const auto value = scaleEntry(i, v.col(), v.value());
+            if (value == 0) continue;
+            const Scalar scale = -value / pivot;
             if (slot[v.col()] < 0) expressions[i][freeSlot[v.col()]] += scale;
             else {
+                if (prepareRhs) out.rhsConstraints.back().dependencies.emplace_back(v.col(), scale);
                 offset += scale * out.recoveryOffset[v.col()];
                 for (const auto& [k,value] : expressions[v.col()]) expressions[i][k] += scale * value;
             }
@@ -159,12 +186,14 @@ BasicConstraintReduction<Scalar> reduceLinearConstraints(
         const int r = freeSlot[i]; out.rhs[r] = b[i];
         recovery.emplace_back(i,r,1.);
         for (typename decltype(rows)::InnerIterator v(rows,i); v; ++v) {
-            if (!std::isfinite(v.value())) throw std::invalid_argument("nonfinite free coefficient");
-            if (slot[v.col()] < 0) entries.emplace_back(r,freeSlot[v.col()],v.value());
-            else if (v.value() != 0.) {
-                out.rhs[r] -= v.value() * out.recoveryOffset[v.col()];
-                for (const auto& [k,value] : expressions[v.col()])
-                    if (value != 0.) entries.emplace_back(r,k,v.value()*value);
+            const auto coefficient = scaleEntry(i, v.col(), v.value());
+            if (!std::isfinite(coefficient)) throw std::invalid_argument("nonfinite free coefficient");
+            if (slot[v.col()] < 0) entries.emplace_back(r,freeSlot[v.col()],coefficient);
+            else if (coefficient != 0) {
+                if (prepareRhs) out.rhsCouplings.push_back({r, static_cast<int>(v.col()), coefficient});
+                out.rhs[r] -= coefficient * out.recoveryOffset[v.col()];
+                for (const auto& [k,weight] : expressions[v.col()])
+                    if (weight != 0) entries.emplace_back(r,k,coefficient*weight);
             }
         }
     }
@@ -176,6 +205,32 @@ BasicConstraintReduction<Scalar> reduceLinearConstraints(
         !Eigen::Map<const Vector>(out.recoveryMatrix.valuePtr(),out.recoveryMatrix.nonZeros()).allFinite())
         throw std::runtime_error("nonfinite constraint substitution");
     return out;
+}
+} // namespace
+
+template<class Scalar>
+BasicConstraintReduction<Scalar> reduceLinearConstraints(
+    const Eigen::SparseMatrix<Scalar>& a,
+    const Eigen::Matrix<Scalar, Eigen::Dynamic, 1>& b,
+    const std::vector<int>& selected) {
+    return assembleConstraintSystem(a, b, selected,
+        [](Eigen::Index, Eigen::Index, Scalar value) { return value; });
+}
+
+BasicConstraintReduction<long double> assembleScaledConstraintSystem(
+    const Eigen::SparseMatrix<long double>& matrix,
+    const Eigen::Matrix<long double, Eigen::Dynamic, 1>& scaledRhs,
+    const Eigen::Matrix<long double, Eigen::Dynamic, 1>& rowScale,
+    const Eigen::Matrix<long double, Eigen::Dynamic, 1>& columnScale,
+    const std::vector<int>& constraintRows) {
+    if (rowScale.size() != matrix.rows() || columnScale.size() != matrix.cols() ||
+        !rowScale.allFinite() || !columnScale.allFinite() ||
+        (rowScale.array() <= 0).any() || (columnScale.array() <= 0).any())
+        throw std::invalid_argument("invalid constraint system scales");
+    return assembleConstraintSystem(matrix, scaledRhs, constraintRows,
+        [&](Eigen::Index row, Eigen::Index col, long double value) {
+            return scaledProduct(rowScale[row], value, columnScale[col]);
+        }, true);
 }
 
 ConstraintReduction eliminateLinearConstraints(

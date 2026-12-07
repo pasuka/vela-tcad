@@ -2,6 +2,7 @@
 
 #include "vela/core/Types.h"
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace vela {
@@ -24,6 +25,21 @@ struct BasicConstraintReduction {
     Vector recoveryOffset;
 
     Vector recover(const Vector& reducedDirection) const;
+
+    struct RhsConstraint {
+        int row;
+        Scalar pivot;
+        std::vector<std::pair<int, Scalar>> dependencies;
+    };
+    struct RhsCoupling {
+        int reducedRow, constraintRow;
+        Scalar coefficient;
+    };
+    std::vector<RhsConstraint> rhsConstraints;
+    std::vector<RhsCoupling> rhsCouplings;
+
+    /// Apply the same substitution to another RHS without assembling A again.
+    void replaceRhs(const Vector& fullRhs);
 };
 using ConstraintReduction = BasicConstraintReduction<Real>;
 
@@ -31,6 +47,15 @@ template<class Scalar>
 BasicConstraintReduction<Scalar> reduceLinearConstraints(
     const Eigen::SparseMatrix<Scalar>& matrix,
     const Eigen::Matrix<Scalar, Eigen::Dynamic, 1>& rhs,
+    const std::vector<int>& constraintRows);
+
+/// Assemble the reduced, equilibrated system directly from the original
+/// matrix. The RHS is already row-scaled and may be a refinement residual.
+BasicConstraintReduction<long double> assembleScaledConstraintSystem(
+    const Eigen::SparseMatrix<long double>& matrix,
+    const Eigen::Matrix<long double, Eigen::Dynamic, 1>& scaledRhs,
+    const Eigen::Matrix<long double, Eigen::Dynamic, 1>& rowScale,
+    const Eigen::Matrix<long double, Eigen::Dynamic, 1>& columnScale,
     const std::vector<int>& constraintRows);
 
 /// Restore explicitly prescribed independent rows after unscaling the

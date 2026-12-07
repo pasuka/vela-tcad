@@ -13,6 +13,7 @@ struct ExtendedPopulationDeviceSystem {
     std::vector<int> prescribedPopulationRows;
     std::vector<int> retainedIndependentPotentialRows;
     std::vector<bool> electronFree, holeFree;
+    std::vector<int> drivenPotentialRows;
 };
 
 struct ExtendedPopulationNormalization {

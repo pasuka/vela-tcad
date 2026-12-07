@@ -16,6 +16,7 @@ struct BorderedLoadLineSystem {
     using Vector = Eigen::Matrix<Scalar,Eigen::Dynamic,1>;
     Matrix rawAugmented, rowScaledAugmented, augmented;
     Vector rawRhs, rhs, rowScale, columnScale;
+    bool hasExplicitScaledMatrix() const noexcept { return augmented.rows() != 0; }
 };
 
 /// Build both scalings in the same arithmetic as the original bordered system.
@@ -28,7 +29,8 @@ std::optional<BorderedLoadLineSystem<Scalar>> buildBorderedLoadLineSystem(
     const std::type_identity_t<Eigen::Matrix<Scalar,Eigen::Dynamic,1>>& circuitStateDerivative,
     std::type_identity_t<Scalar> circuitVoltageDerivative, std::type_identity_t<Scalar> loadResidual,
     const std::type_identity_t<Eigen::Matrix<Scalar,Eigen::Dynamic,1>>& physicalColumns,
-    std::vector<int>& prescribed, std::string& failureReason)
+    std::vector<int>& prescribed, std::string& failureReason,
+    bool assembleReducedDirectly = false)
 {
     using Matrix = Eigen::SparseMatrix<Scalar>;
     using Vector = Eigen::Matrix<Scalar,Eigen::Dynamic,1>;
@@ -129,6 +131,11 @@ std::optional<BorderedLoadLineSystem<Scalar>> buildBorderedLoadLineSystem(
         columnScale(column) = physicalColumns[column] / columnScale(column);
     }
 
+    Vector rhs = Vector(rawRhs.array() * rowScale.array());
+    if (assembleReducedDirectly)
+        return BorderedLoadLineSystem<Scalar>{std::move(rawAugmented), {}, {},
+            std::move(rawRhs), std::move(rhs), std::move(rowScale), std::move(columnScale)};
+
     std::vector<Eigen::Triplet<Scalar>> rowScaledTriplets;
     std::vector<Eigen::Triplet<Scalar>> scaledTriplets;
     rowScaledTriplets.reserve(
@@ -154,7 +161,6 @@ std::optional<BorderedLoadLineSystem<Scalar>> buildBorderedLoadLineSystem(
     augmented.setFromTriplets(
         scaledTriplets.begin(), scaledTriplets.end());
     augmented.makeCompressed();
-    Vector rhs = Vector(rawRhs.array() * rowScale.array());
     return BorderedLoadLineSystem<Scalar>{std::move(rawAugmented), std::move(rowScaledAugmented),
         std::move(augmented), std::move(rawRhs), std::move(rhs), std::move(rowScale), std::move(columnScale)};
 }
