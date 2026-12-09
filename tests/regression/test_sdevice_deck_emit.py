@@ -439,6 +439,34 @@ Material="Silicon" {
                              if d.get("stage") == 4 and d["keyword"] == "LineSearchDamping/NotDamped"]
                 self.assertEqual(decisions, [effective])
 
+    def test_igbt_bv_cmd_selects_coupled_load_line_and_current_stop(self):
+        from run_trenchgate_igbt_ci import stage_inputs
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            cmd = folder / stage_inputs("bv", folder)
+            ir = parse_cmd_text(cmd.read_text(encoding="utf-8"), path_name=cmd.name)
+            self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+            materials = ("Si", "SiO2", "Gas")
+            result = emit_materials(folder / "control.par", active_models=active_models_from_ir(ir),
+                                    temperature_K=300, mesh_materials=list(materials),
+                                    allow_lossy=True, effective_models=ir["physics"]["effective"])
+            plan = emit(ir, mesh_qualification=qualification(ir, materials), materials_report=result.report)
+        self.assertIsNone(plan.stage_plan["inputs"]["sidecar"])
+        initialization, bv = plan.decks
+        self.assertEqual(initialization["sweep"]["initialization"]["mode"], "poisson_block")
+        self.assertEqual(initialization["solver"]["state_variables"], "potential_density")
+        sweep = bv["sweep"]
+        self.assertEqual(sweep["initial_state_file"], initialization["sweep"]["write_state_file"])
+        self.assertTrue(sweep["doping_well_current"])
+        self.assertEqual(sweep["breakdown"], {"current_contact": "collector", "current_abs_A_per_um": 1e-9})
+        circuit = sweep["external_circuit"]
+        self.assertEqual(circuit["solver"], "coupled_newton")
+        self.assertEqual(circuit["resistance_ohm_um"], 1e12)
+        self.assertEqual(circuit["coupled_line_search_mode"], "full_step")
+        self.assertEqual(circuit["load_line_convergence_mode"], "report")
+        self.assertEqual(bv["solver"]["impact_ionization"]["sg_bernoulli_reference_density_cm3"], "material_ni")
+
     def test_pn2d_population_uses_original_physics_and_quasistationary_controls(self):
         root = REPO / "reference_tcad/pn2d_sentaurus2018"
         paths = sorted(root.rglob("*_sdevice.cmd"))

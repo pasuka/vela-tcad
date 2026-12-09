@@ -716,18 +716,34 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         and not math_cfg.get("compute_ionization_integrals")
     )
     population_strategy = None
-    split_electron_initialization = (
-        electron_initialization is not None and not slot_context and not options.pn2d_population
-        and interface_parallel_hfs and solver["impact_ionization"]["model"] == "none"
+    classical_igbt = (
+        not slot_context and not options.pn2d_population
+        and interface_parallel_hfs
         and solver.get("band_to_band", {}).get("model", "none") == "none"
         and solver.get("carrier_statistics", {}).get("model", "boltzmann") == "boltzmann"
         and sorted(c["type"] for c in contacts) == ["metal_gate", "ohmic", "ohmic"]
+    )
+    split_electron_initialization = (
+        classical_igbt and electron_initialization is not None
+        and solver["impact_ionization"]["model"] == "none"
+    )
+    igbt_breakdown = (
+        classical_igbt and classical_voltage_stages and len(series_contacts) == 1
+        and all(stage["goal"]["contact"] in series_contacts for stage in voltage_sweeps)
+        and all(contact["type"] == "ohmic" for contact in contacts if contact["name"] in series_contacts)
+        and solver["impact_ionization"]["model"] == "van_overstraeten"
+        and solver.get("bandgap_narrowing", {}).get("model") == "old_slotboom"
+        and math_cfg["aval_derivatives"] and not math_cfg.get("aval_postprocessing")
+        and not math_cfg.get("compute_ionization_integrals")
+        and len(math_cfg["break_criteria"]) == 1
+        and math_cfg["break_criteria"][0]["contact"] in series_contacts
+        and math_cfg["break_criteria"][0].get("abs_val_A_per_um") is not None
     )
     if (electron_initialization is not None and not split_electron_initialization
             and active_bank_rose_threshold(electron_initialization, math_cfg) is not None):
         raise DeckEmitError("E120", detail="The independent Poisson+Electron initialization requires "
                             "classical Boltzmann Si/SiO2 interface-parallel PhuMob without avalanche or BTBT")
-    if split_electron_initialization:
+    if split_electron_initialization or igbt_breakdown:
         solver["contact_boundary_reconstruction"] = "legacy_node_local"
         _decision(decisions, "Ohmic contacts", "local signed doping",
                   "solver.contact_boundary_reconstruction", "legacy_node_local",
@@ -742,6 +758,9 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             _decision(decisions, "OldSlotboom", "temperature-adjusted Silicon Bandgap.Chi0",
                       "solver.bandgap_narrowing.sentaurus_sg_affinity_eV", affinity,
                       "Use separate band offsets in the classical SG flux")
+    if igbt_breakdown:
+        solver["impact_ionization"].update(sg_bernoulli_reference_density_cm3="material_ni",
+                                          sg_vertex_reference_length_um=1.0)
     if (not slot_context and set(mesh["materials"]) == {"Si"}
             and solver.get("arithmetic_precision", "double") == "double"
             and solver["impact_ionization"]["model"] == "none"
@@ -763,7 +782,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             population_strategy = "Fermi silicon bipolar voltage sweep"
     for keyword in ("digits", "rel_err_control", "err_ref_poisson_V", "err_ref_electron_cm3", "err_ref_hole_cm3"):
         if (math_cfg.get(keyword) is not None and not options.pn2d_population
-                and not population_strategy and not split_electron_initialization):
+                and not population_strategy and not split_electron_initialization and not igbt_breakdown):
             _decision(decisions, keyword, math_cfg[keyword], None, None,
                       "Recorded without loosening Vela convergence tolerances", "W201")
     for ignored in math_cfg["ignored"]:
@@ -771,7 +790,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                   "Recorded and ignored", ignored["finding_id"])
     bank_rose_requested = any(active_bank_rose_threshold(stage, math_cfg) is not None
                               for stage in ir["stages"])
-    if (not split_electron_initialization and not slot_idvd_population
+    if (not split_electron_initialization and not igbt_breakdown and not slot_idvd_population
             and not options.pn2d_population and not bvmethods_strategy
             and not (sidecar or {}).get("bvmethods_operator_profile")):
         for key in ("line_search_damping", "not_damped"):
@@ -832,7 +851,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     for group in groups:
         source = group[-1]
         electron_stage = split_electron_initialization and source["index"] == electron_initialization["index"]
-        igbt_voltage_stage = (split_electron_initialization
+        igbt_voltage_stage = ((split_electron_initialization or igbt_breakdown)
                               and not source.get("current_mode_contacts")
                               and (source["kind"] == "initial" or "voltage_V" in source.get("goal", {})))
         bank_rose_threshold = active_bank_rose_threshold(source, math_cfg)
@@ -1177,6 +1196,19 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                         if line_search else "Use full Newton updates for this CMD stage")
                 _decision(decisions, "LineSearchDamping/NotDamped", [line_damping, not_damped],
                           "solver.line_search", line_search, note, "W201" if line_search else None, index)
+        if igbt_breakdown and "external_circuit" in sweep:
+            circuit = sweep["external_circuit"]
+            circuit.update(solver="coupled_newton", max_iterations=cmd_iterations,
+                           coupled_linear_solver="direct_bordered",
+                           coupled_preserve_contact_potential=True,
+                           coupled_step_control="quasistationary",
+                           coupled_line_search_mode="merit" if deck["solver"]["line_search"] else "full_step",
+                           physical_acceptance_mode="report", load_line_convergence_mode="report",
+                           coupled_update_convergence=dict(deck["solver"]["population_update_convergence"],
+                                                           mode="report"))
+            sweep["doping_well_current"] = True
+            _decision(decisions, "Resist", circuit["resistance_ohm_um"], "sweep.external_circuit", circuit,
+                      "Use coupled collector load-line Newton for the isothermal IGBT breakdown", stage=index)
         if use_sidecar:
             overrides = {key: deepcopy(value) for key, value in sidecar.items()
                          if key not in reserved_sidecar_keys}

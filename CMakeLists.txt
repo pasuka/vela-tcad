@@ -2497,6 +2497,25 @@ if(_slot_cases)
         vela_set_windows_msys2_test_path(${_slot_test})
     endforeach()
 endif()
+option(VELA_ENABLE_TRENCHGATE_IGBT_CI "Register TrenchGateIGBT BVoff and IV sd-sim regressions" OFF)
+if(VELA_ENABLE_TRENCHGATE_IGBT_CI)
+    if(NOT TARGET PkgConfig::UMFPACK)
+        message(FATAL_ERROR "TrenchGateIGBT regressions require SuiteSparse UMFPACK")
+    endif()
+    if(NOT VELA_PHYSICAL_CONSTANTS_PROFILE STREQUAL "sentaurus_u2022_12")
+        message(FATAL_ERROR "TrenchGateIGBT regressions require VELA_PHYSICAL_CONSTANTS_PROFILE=sentaurus_u2022_12")
+    endif()
+    foreach(_igbt_case IN ITEMS bv iv)
+        set(_igbt_test trenchgate_igbt_${_igbt_case}_sdevice)
+        add_test(NAME ${_igbt_test}
+            COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_trenchgate_igbt_ci.py"
+                ${_igbt_case} --launcher $<TARGET_FILE:sd-sim>
+                --output "${CMAKE_CURRENT_BINARY_DIR}/trenchgate-igbt-reports")
+        set_tests_properties(${_igbt_test} PROPERTIES LABELS "trenchgate-igbt;sdevice;reference" TIMEOUT 14400)
+        vela_set_windows_msys2_test_path(${_igbt_test})
+    endforeach()
+endif()
+
 add_test(NAME sdevice_gate_contact_mapping
     COMMAND ${Python3_EXECUTABLE} -m unittest
             tests.regression.test_sdevice_gate_contact_mapping)
