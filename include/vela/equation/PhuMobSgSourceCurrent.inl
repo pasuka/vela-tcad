@@ -28,10 +28,46 @@ inline S phumobSourceSgDrop(S left,S right,S dq,Real vt)
 }
 
 template<class S>
+inline S phumobPairedDropFromArgument(const S& left, const S& right,
+    const S& argument, Real vt, Real referenceDensity)
+{
+    const auto weights = sgBernoulliPair(argument, localAdValue(argument), [](const S& x) {
+        return localAdExp(x);
+    });
+    return sgWeightedPopulationDifference(S(vt * referenceDensity), left, right,
+                                          weights[1], weights[0]);
+}
+
+template<class S>
+inline S phumobNormalizedPairedSourceSgDrop(const S& left, const S& right, const S& dq,
+                                            Real vt, Real referenceDensity)
+{
+    // Form the log ratio before the final sum. Its analytic derivative is the
+    // difference of the endpoint log derivatives, also when the ratio rounds to one.
+    const S logDifference = phumobSourceLog(right) - phumobSourceLog(left);
+    const Real ratio = localAdValue(right) / localAdValue(left);
+    const Real logRatio = ratio > 0. && std::isfinite(ratio)
+        ? std::log(ratio) : localAdValue(logDifference);
+    const S argument = dq + S(logRatio) + (logDifference - S(localAdValue(logDifference)));
+    return phumobPairedDropFromArgument(left, right, argument, vt, referenceDensity);
+}
+
+template<class S>
+inline S phumobPairedSourceSgDrop(const S& left, const S& right, const S& dq,
+                                Real vt, Real referenceDensity)
+{
+    return phumobNormalizedPairedSourceSgDrop(left / S(referenceDensity),
+        right / S(referenceDensity), dq, vt, referenceDensity);
+}
+
+template<class S>
 inline std::array<S,2> phumobSourceSgVector(
     const DeviceMesh& mesh,const Cell& cell,std::size_t vertex,
     const std::array<S,3>& density,const std::array<S,3>& qf,
-    Real vt,bool electron)
+    Real vt,bool electron,Real referenceDensity=0.,
+    const std::array<S,3>* normalizedDensity=nullptr,
+    const std::array<S,3>* electrostaticPotential=nullptr,
+    const std::vector<SgBandOffset>* sgBands=nullptr)
 {
     const std::size_t a=vertex,b=(a+1)%3,c=(a+2)%3;
     const auto& pa=mesh.getNode(cell.node_ids[a]);
@@ -43,6 +79,31 @@ inline std::array<S,2> phumobSourceSgVector(
         throw std::invalid_argument("SG source requires a nondegenerate Tri3 and positive thermal voltage");
     const Real carrierSign=electron?1.:-1.;
     const auto edge=[&](std::size_t j) {
+        if (referenceDensity > 0.) {
+            // Evaluate each shared edge in one order, then apply its local orientation.
+            const bool reverse = cell.node_ids[j] < cell.node_ids[a];
+            const auto first = reverse ? j : a;
+            const auto second = reverse ? a : j;
+            if (sgBands) {
+                const S inverseVt(1.0 / vt);
+                const S argument = sgSeparateBandArgument(
+                    (*electrostaticPotential)[first] * inverseVt,
+                    (*electrostaticPotential)[second] * inverseVt,
+                    (*sgBands)[cell.node_ids[first]], (*sgBands)[cell.node_ids[second]], electron);
+                const S left = normalizedDensity ? (*normalizedDensity)[first] :
+                    density[first] / S(referenceDensity);
+                const S right = normalizedDensity ? (*normalizedDensity)[second] :
+                    density[second] / S(referenceDensity);
+                const S drop = phumobPairedDropFromArgument(left, right, argument, vt, referenceDensity);
+                return S(reverse ? carrierSign : -carrierSign) * drop;
+            }
+            const S dq = (qf[second] - qf[first]) * S(carrierSign / vt);
+            const S drop = normalizedDensity
+                ? phumobNormalizedPairedSourceSgDrop((*normalizedDensity)[first],
+                      (*normalizedDensity)[second], dq, vt, referenceDensity)
+                : phumobPairedSourceSgDrop(density[first], density[second], dq, vt, referenceDensity);
+            return S(reverse ? carrierSign : -carrierSign) * drop;
+        }
         return S(-carrierSign)*phumobSourceSgDrop(density[a],density[j],
             (qf[j]-qf[a])*S(carrierSign/vt),vt);
     };

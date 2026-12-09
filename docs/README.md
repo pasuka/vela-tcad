@@ -24,6 +24,8 @@
 The dated reports below record evidence for specific revisions and cases.
 See the topic links above for current configuration and validation scope.
 
+- [TrenchGateIGBT 2D 三角形 7354 顶点顺序差异，2026-12-07](validation/trench_gate_igbt_7354_vertex_order_2026-12-07.md)
+
 - [SLOT 5740/1759源项与保护后更新验证，2026-11-10](validation/slot_ldmos_critical_source_derivatives_2026-11-10.md)：局部导数45组配对、17份保存态更新回放，以及大方向和窄线性区间的区分。
 
 - [SLOT权威人口状态残差方向核查，2026-11-10](validation/slot_ldmos_authoritative_population_direction_audit_2026-11-10.md)：冻结态多幅度差分、生产残差与端口反力、局部偏导及全局人口可行域。

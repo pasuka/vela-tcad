@@ -1,5 +1,7 @@
 #pragma once
 
+#include <span>
+
 #include "vela/core/Types.h"
 #include "vela/material/MaterialDatabase.h"
 #include "vela/mesh/DeviceMesh.h"
@@ -86,6 +88,12 @@ std::string bvProcessConfigurationFingerprint(
     const MobilityModelConfig& mobility,
     const ImpactIonizationModelConfig& impact);
 
+struct BVProbePopulationCoordinates {
+    std::span<const Real> electrons;
+    std::span<const Real> holes;
+    Real concentrationScale_m3;
+};
+
 BVProcessProbeResult evaluateBVProcessProbe(
     const DeviceMesh& mesh,
     const DopingModel& doping,
@@ -95,6 +103,7 @@ BVProcessProbeResult evaluateBVProcessProbe(
     const BandgapNarrowingConfig& bandgapNarrowing,
     const MaterialDatabase& materials,
     Real temperature_K,
-    Real fieldFromCoordinateDeltaFactor = 1.0);
+    Real fieldFromCoordinateDeltaFactor = 1.0,
+    const BVProbePopulationCoordinates* normalizedPopulation = nullptr);
 
 } // namespace vela

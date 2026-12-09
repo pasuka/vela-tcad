@@ -89,6 +89,7 @@ override `Math`. An explicit non-unit `LineSearchDamping` on that same
 carrier stage conflicts with this selection and returns E120. The original
 Poisson initialization retains its own policy. Request
 `--diagnostic solver-history` to record accepted damping and trial counts.
+
 At 300 K, Schottky contacts specified by a work function in homogeneous
 Boltzmann silicon use the temperature-adjusted affinity and the intrinsic
 reference derived from the densities of states. The same reference applies
@@ -100,6 +101,15 @@ three Ohmic contacts, Fermi statistics, OldSlotboom, Masetti mobility,
 doping-dependent SRH, and ordinary Auger recombination. For this combination
 the emitted Auger source uses the classical excess product. Current targets,
 series circuits, density gradient and impact ionization use their own paths.
+
+For the staged classical Si/SiO2 IGBT voltage path, `sd-sim` resolves
+`LineSearchDamping` and `NotDamped` from the current `Coupled` statement,
+then `Math`, then the Sentaurus defaults. An undamped voltage stage emits
+`solver.line_search=false`. The reduced Poisson + Electron initialization
+retains its own damping controls. A non-unit `LineSearchDamping` on a stage
+outside the Bank–Rose path selects Vela merit backtracking and records W201
+for the difference in damping rules. Use `--check` to inspect the stage decks
+and `decisions.json` without solving.
 
 PN2D's explicit compensated population path derives the existing atomic
 avalanche bundle for its qualified OldSlotboom, Masetti and Van Overstraeten
@@ -394,7 +404,8 @@ TDX 从 DF-ISE 生成的 TDR 可能会将掺杂单位标为 `?`。自动掺杂�
 | ABA/外接电阻/电流目标/Schottky | 解析、校验、deck 发射已有覆盖；门控成功可生成计划 | `sdevice_deck_emit` + WP12 中性网格 `--check`；除具名验收外，原生数值资格未建立 |
 | Plot | 第 3.3 节数据名、`/Vector`、VTU/PVD、ASCII 或 inline base64 binary | 不能提供的已识别字段 W202；坐标采样/积分/极值 CurrentPlot 请求 W105/W106 |
 | sidecar | 数值/诊断白名单，数组/标量替换，对象递归合并 | 不允许改模型、电极、目标、材料或输出名；每个覆盖键 W207；第 2.7 节 |
-| Workbench/Tcl/多器件 | 预处理指令、`@...@`、Tcl、Device/System/Thermode 拒绝 | E101/E102/E103/E105；先用源工具生成预处理完成的单器件命令 |
+| Workbench/Tcl/多器件 | 预处理指令、`@...@`、Tcl、Device/System 拒绝 | E101/E102/E103/E105；先用源工具生成预处理完成的单器件命令 |
+| 等温 IV | 接受标准温度和表面热阻形式的 `Thermode` 并记录 W116。二维定压时，全局 `Physics{AreaFactor}` 将 PLT 端口电流从 A/µm 换成 A | 有源热输运仍需相应热方程支持。非单位面积因子暂不支持串联电阻、电流控制或电流停止条件 |
 
 PN2D 的已绑定原生数值资格见第 3.3 节。Windows/Ubuntu 26.04 分发包的合成网格
 与并发验证不替代原生 PN2D 在两个包中的数值验收；从解包入口运行的当前结果见
@@ -628,6 +639,7 @@ Vela 替换：器件 plot `.tdr` → `.vtu`；`.sav` → `.h5`；另生成 `<plo
 | W113 | warning | — | `Electrode attribute '{kw}={value}' equals the default and is dropped` | `Poisson=Dirichlet`、`AreaFactor=1` |
 | W114 | warning | — | `Physics model '{key}' is recorded as metadata only` | 有效集中 `status=metadata_only` 的模型 |
 | W115 | warning | — | `Math RhsMin is recorded but the native RHS stopping test is not mapped` | Vela 的残差范数及接受规则仍按当前求解路径执行 |
+| W116 | warning | — | `Thermode boundaries are inactive for an isothermal calculation` | 等温求解不装配热边界 |
 | W201 | warning | — | `Math '{kw}={value}' mapped heuristically to '{vela}'` | Iterations 映射 `solver.max_iter`；Digits/RelErrControl/ErrRef 仅记录，目标为空，不声明原生收敛等价 |
 | W202 | warning | — | `Plot field '{data_name}' is not available in Vela; skipped` | 如 `eTemperature` |
 | W203 | warning | — | `Implicit plot fields appended: {list}` | 无 `PlotExplicit` 时 |
@@ -644,7 +656,7 @@ Vela 替换：器件 plot `.tdr` → `.vtu`；`.sav` → `.h5`；另生成 `<plo
 | E102 | fatal | 1 | `Workbench placeholder '{text}' is not expanded` | `@…@` |
 | E103 | fatal | 1 | `Tcl block '!( ... )!' is not supported` | `!(` … `)!` |
 | E104 | fatal | 1 | `Syntax error: {detail}` | 括号不匹配、未知段名、非法赋值 |
-| E105 | fatal | 1 | `Section '{name}' is not supported` | `System{}`、`Thermode{}`、`Device{}`、`Optics{}`、`Transient`（段级） |
+| E105 | fatal | 1 | `Section '{name}' is not supported` | `System{}`、`Device{}`、`Optics{}`、`Transient`（段级） |
 | E106 | fatal | 1 | `Physics model '{key}' is not supported` | `IALMob`、`Thermodynamic`、`Hydrodynamic`、`eTemperature`、`hQuantumPotential`、非均匀 `FixedCharge` 以外的 `Trap(s)`、`Okuto/Lackner/UniBo` |
 | E107 | fatal | 1 | `Physics token '{text}' is not recognised` | 未知模型名/占位符 |
 | E108 | fatal | 1 | `Electrode attribute '{kw}' is not supported` | Table 206 中未映射属性（`Charge= Current= DistResist EqOhmic Neumann AreaFactor≠1 Material=…(N=|P=)`） |
@@ -785,8 +797,6 @@ schema 之外、golden 夹具所依赖的确定性规则：
   最高栅压约 0.096695 V，未到 0.2 V，已单独归档并核验。
 - A-5 C++ `MaterialDatabase` 内置 Si/SiO2 与本文第 2.4 节默认库的对齐及重新基线化：
   见 [WP13 材料对齐记录](validation/builtin_material_alignment_2026-10-05.md)。
-- 惰性 `Thermode{}`（未求解温度方程）是否从 E105 降级为警告：transportmodels DD deck 的唯一阻塞项之一，
-  阶段 1 维持拒绝。
 - C5 新增键已由 WP6 回填第 2.6 节；C6 的 `time` 语义与符号因子由 WP10 回填第 3.3 节（C3 见第 2.4 节）。
 
 

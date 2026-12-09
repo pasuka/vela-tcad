@@ -156,7 +156,7 @@ class OrchestratorTests(unittest.TestCase):
             "electrode_voltages_goal_V": {"anode": 1.},
             "plt_write": "all_accepted_steps", "vtu_write": {"series": []},
         }
-        result = SimpleNamespace(stage_plan={"stages": [stage], "electrodes": [{"name": "anode"}]},
+        result = SimpleNamespace(stage_plan={"stages": [stage], "electrodes": [{"name": "anode"}], "outputs": {}},
                                  decks=[{"sweep": {"contact": "anode"}}])
         publisher = OutputPublisher(self.root, self.root, result)
         path = self.root / stage["csv"]
@@ -801,7 +801,7 @@ raise SystemExit(code)
 
     def test_zipapp_preserves_numbered_nonzero_exit_codes(self):
         archive = build_archive(self.root / "exit_codes.pyz")
-        self.cmd.write_text(self.cmd.read_text() + '\nThermode {{Name="anode" Temperature=300}}\n')
+        self.cmd.write_text(self.cmd.read_text() + '\nSystem {}\n')
         for arguments, expected, message in (([str(self.cmd),"--check"],1,"E105"),
                                             (["-d"],2,"not implemented yet"),
                                             (["--unsupported-option"],2,"E202"),
@@ -814,7 +814,7 @@ raise SystemExit(code)
     def test_native_launcher_preserves_rejection_exit_code(self):
         launcher=os.environ.get("VELA_LAUNCHER")
         if not launcher or not Path(launcher).is_file():self.skipTest("VELA_LAUNCHER unavailable")
-        self.cmd.write_text(self.cmd.read_text() + '\nThermode {{Name="anode" Temperature=300}}\n')
+        self.cmd.write_text(self.cmd.read_text() + '\nSystem {}\n')
         env=dict(self.env,VELA_PYTHON=sys.executable);env.pop("VELA_SDEVICE_PYZ",None)
         done=subprocess.run([launcher,"device",str(self.cmd),"--check"],cwd=self.root,
             env=env,capture_output=True,text=True,encoding="utf-8",timeout=30)

@@ -113,7 +113,7 @@
       "golden": "transportmodels_sentaurus2022/pp6_des.findings.json",
       "compare": "findings",
       "expected_exit_code": 1,
-      "coverage": ["Thermode{} -> E105", "System(...) -> E109", "Method/SubMethod ignored"],
+      "coverage": ["inactive Thermode{} -> W116", "System(...) -> E109", "Method/SubMethod ignored"],
       "reference_artifacts": "VM run02 results usable (deck differs from the VM copy only by trailing whitespace); fixture only while Thermode/System are fail-closed"
     }
   ],

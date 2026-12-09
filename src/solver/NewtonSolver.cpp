@@ -2196,6 +2196,17 @@ void validatePopulationNumerics(const NewtonConfig& c)
             c.impactIonization.model != "none" || c.bandToBand.model != "none")
             throw std::invalid_argument("monolithic_box requires legacy DD with the global fitted DG box, no avalanche/BTBT or enforced DD block diagnostics, and Unit scaling for population coordinates");
     }
+    if (c.poissonElectronInitialization &&
+        (c.stateVariables != "potential_density" || c.coupledOperator != "legacy" ||
+         c.primaryVariableCoordinates != "unit" || !c.inputScaling.isUnitScaling() ||
+         c.carrierStatistics.model != "boltzmann" || c.compensatedPopulationState ||
+         c.splitDDState || c.electronQuantumPotential.enabled ||
+         c.impactIonization.model != "none" || c.bandToBand.model != "none" ||
+         c.populationWriteback != "independent" || c.populationStoppingRule != "native_approx" ||
+         c.blockAbsoluteConvergence.mode == "enforce" || c.carrierRowConvergence.mode == "enforce" ||
+         c.globalContinuityClosure.mode == "enforce"))
+        throw std::invalid_argument("poisson_electron_initialization requires classical legacy Boltzmann "
+            "Unit population Newton without avalanche, BTBT or enforced continuity gates");
     if (c.stateVariables != "potential_density")
         return;
     for(double v:{c.populationMinimumDensity_cm3,c.populationPredictorLowDensity_cm3})
@@ -2553,6 +2564,7 @@ NewtonConfig newtonConfigFromJson(const nlohmann::json& json, UnitScalingConfig 
     cfg.stateVariables = json.value("state_variables",cfg.stateVariables);
     cfg.primaryVariableCoordinates=json.value("primary_variable_coordinates",cfg.primaryVariableCoordinates);
     cfg.populationStoppingRule=json.value("population_stopping_rule",cfg.populationStoppingRule);
+    cfg.poissonElectronInitialization=json.value("poisson_electron_initialization", false);
     cfg.compensatedPopulationState = json.value("compensated_population_state", false);
     resolvePopulationDefaults(cfg);
     if (json.contains("population_update_convergence")) {
@@ -3177,6 +3189,10 @@ NewtonConfig newtonConfigFromJson(const nlohmann::json& json, UnitScalingConfig 
             cfg.bandgapNarrowing.fermiStatisticsCorrection = value.value(
                 "fermi_statistics_correction",
                 cfg.bandgapNarrowing.fermiStatisticsCorrection);
+            if (value.contains("sentaurus_sg_affinity_eV")) {
+                cfg.bandgapNarrowing.sentaurusSgAffinity_eV =
+                    value.at("sentaurus_sg_affinity_eV").get<Real>();
+            }
             cfg.bandgapNarrowing.equalNiFluxEvaluation = value.value(
                 "equal_ni_flux_evaluation",
                 cfg.bandgapNarrowing.equalNiFluxEvaluation);
@@ -3230,6 +3246,15 @@ NewtonConfig newtonConfigFromJson(const nlohmann::json& json, UnitScalingConfig 
                 "generation", cfg.impactIonization.generation);
             cfg.impactIonization.currentApproximation = value.value(
                 "current_approximation", cfg.impactIonization.currentApproximation);
+            if (value.contains("sg_vertex_reference_length_um"))
+                cfg.impactIonization.sgVertexReferenceLengthUm = value.at("sg_vertex_reference_length_um").get<Real>();
+            if (value.contains("sg_bernoulli_reference_density_cm3")) {
+                const auto& reference = value.at("sg_bernoulli_reference_density_cm3");
+                if (reference == "material_ni")
+                    cfg.impactIonization.sgBernoulliUseMaterialNi = true;
+                else
+                    cfg.impactIonization.sgBernoulliReferenceDensityCm3 = reference.get<Real>();
+            }
             cfg.impactIonization.currentMagnitudeMode = value.value(
                 "current_magnitude_mode", cfg.impactIonization.currentMagnitudeMode);
             cfg.impactIonization.eparallelFieldRecovery = value.value(
@@ -4974,7 +4999,8 @@ DensityUpdateErrorEvaluator NewtonSolver::makeArclengthUpdateErrorEvaluator(
                 valid = valid && n(i)>0.;
                 metric.add(1, n(i)*densityToCm3, dn(i)*densityToCm3, config.electronReference_cm3);
             }
-            if (assembler->intrinsicDensity()[i] > 0. && holeFree[i]) {
+            if (!cfg_.poissonElectronInitialization &&
+                assembler->intrinsicDensity()[i] > 0. && holeFree[i]) {
                 valid = valid && p(i)>0.;
                 metric.add(2, p(i)*densityToCm3, dp(i)*densityToCm3, config.holeReference_cm3);
             }
@@ -5056,6 +5082,94 @@ ArclengthScalarFunctional NewtonSolver::makeArclengthContactCurrentFunctional(
         };
     }
     return functional;
+}
+
+NewtonSolver::DopingWellCurrent NewtonSolver::makeDopingWellCurrent(
+    const std::string& contactName, Real currentScale, const DDSolution* referenceState) const
+{
+    if (!std::isfinite(currentScale) || cfg_.splitDDState ||
+        cfg_.compensatedPopulationState || cfg_.coupledOperator != "legacy" ||
+        cfg_.mobility.carrierCurrentDiscretization == "element_qf_gradient")
+        throw std::invalid_argument("Doping-well current requires legacy edge SG and an ordinary packed state");
+    const auto contact = std::find_if(mesh_.contacts().begin(), mesh_.contacts().end(),
+        [&](const Contact& candidate) { return candidate.name == contactName; });
+    const auto spec = contactSpecs_.find(contactName);
+    if (contact == mesh_.contacts().end() || contact->node_ids.empty() ||
+        !contactBiases_.contains(contactName) ||
+        (spec != contactSpecs_.end() && spec->second.type != ContactType::Ohmic))
+        throw std::invalid_argument("Doping-well current requires a biased ohmic contact");
+
+    const auto polarity = [&](Index node) {
+        const Real net = doping_.netDoping(node);
+        return (net > 0.0) - (net < 0.0);
+    };
+    const int selectedPolarity = polarity(contact->node_ids.front());
+    std::vector<std::vector<Index>> neighbors(mesh_.numNodes());
+    for (const Cell& cell : mesh_.cells()) {
+        const auto& material = matdb_.getMaterial(mesh_.getRegion(cell.region_id).material);
+        if (!detail::isTransportMaterial(material))
+            continue;
+        for (std::size_t i = 0; i < cell.node_ids.size(); ++i) {
+            const auto a = cell.node_ids[i];
+            const auto b = cell.node_ids[(i + 1) % cell.node_ids.size()];
+            if (selectedPolarity && polarity(a) == selectedPolarity &&
+                polarity(b) == selectedPolarity) {
+                neighbors[a].push_back(b);
+                neighbors[b].push_back(a);
+            }
+        }
+    }
+    std::vector<bool> well(mesh_.numNodes());
+    std::vector<Index> pending{contact->node_ids.front()};
+    well[pending.front()] = true;
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+        for (const Index neighbor : neighbors[pending[i]]) {
+            if (!well[neighbor]) {
+                well[neighbor] = true;
+                pending.push_back(neighbor);
+            }
+        }
+    }
+    if (pending.size() <= contact->node_ids.size() ||
+        !std::all_of(contact->node_ids.begin(), contact->node_ids.end(),
+            [&](Index node) { return well[node]; }))
+        throw std::invalid_argument("Doping-well current requires one connected, single-polarity well");
+    for (const auto& other : mesh_.contacts()) {
+        if (other.name != contactName &&
+            std::any_of(other.node_ids.begin(), other.node_ids.end(),
+                [&](Index node) { return well[node]; }))
+            throw std::invalid_argument("Doping well touches another contact: " + other.name);
+    }
+
+    auto assembler = makeArclengthAssembler(referenceState);
+    const int count = static_cast<int>(mesh_.numNodes());
+    VectorXd weights = VectorXd::Zero(3 * count);
+    for (const Index node : pending) {
+        weights(count + node) = -1.0;
+        weights(2 * count + node) = 1.0;
+    }
+    const Real factor = constants::q * currentScale;
+    DopingWellCurrent current;
+    current.nodeCount = pending.size();
+    current.components = [assembler, well = std::move(well), factor](const VectorXd& x) {
+        const auto terms = assembler->dopingWellContinuity(x, well);
+        return std::array<Real, 3>{-factor * terms[0], -factor * terms[1], factor * terms[2]};
+    };
+    current.functional.value = [components = current.components](const VectorXd& x, Real) {
+        return components(x)[2];
+    };
+    current.functional.linearize = [assembler, weights = std::move(weights), factor,
+        value = current.functional.value](const VectorXd& x, Real bias) {
+        ArclengthScalarLinearization linearization;
+        linearization.value = value(x, bias);
+        // Internal flux pairs and pair sources cancel in the weighted row sum.
+        // The packed state carries the voltage dependence at the ohmic rows.
+        linearization.stateDerivative = (factor * assembler->continuityResidualScale()) *
+            weightedSparseRows(assembler->assembleJacobian(x, {}), weights);
+        linearization.parameterDerivative = 0.0;
+        return linearization;
+    };
+    return current;
 }
 
 std::unordered_map<std::string, Real> NewtonSolver::evaluatePackedContactCurrents(

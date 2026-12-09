@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 
 from .. import schema_validator as sv
-from ..cmd_parser.solve import active_bank_rose_threshold
+from ..cmd_parser.solve import active_bank_rose_threshold, electron_initialization_stage
 from ..cmd_parser.syntax import SourceNumber
 from ..resources import resource_root
 from .bvmethods import apply_bvmethods_profile
@@ -628,6 +628,40 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         solver["arithmetic_precision"] = ir["math"]["arithmetic_precision"]
         if solver["arithmetic_precision"] == "extended80" and not options.pn2d_population:
             solver["require_end_to_end_precision"] = True
+    interface_parallel_hfs = (
+        solver["mobility"].get("high_field_driving_force") == "electric_field_parallel_to_interface"
+    )
+    interface_reference = ir["math"].get("grad_qf_interface_hfs_reference_cm3", {})
+    if any(interface_reference.values()) and not interface_parallel_hfs:
+        raise DeckEmitError("E106", detail="GradQuasiFermi interpolation to the interface electric field")
+    if interface_reference:
+        _decision(decisions, "RefDens_*GradQuasiFermi_EparallelToInterface",
+                  interface_reference, None, None,
+                  "This interpolation applies to GradQuasiFermi high-field mobility")
+    if interface_parallel_hfs:
+        mobility = solver["mobility"]
+        if (mobility["model"] != "phumob_field_lombardi"
+                or solver["temperature_K"] != 300
+                or not {"Si", "SiO2"}.issubset(mesh["materials"])
+                or solver.get("arithmetic_precision", "double") != "double"
+                or solver.get("electron_quantum_potential", {}).get("enabled", False)):
+            raise DeckEmitError("E407", detail="EparallelToInterface requires 300 K classical Si/SiO2 PhuMob/Enormal")
+        mobility.update(edge_averaging="element_box_phumob",
+                        high_field_gradient_discretization="element_vertex_partial_layer",
+                        jacobian_field_derivatives=True,
+                        surface={"discretization": "element_distance_gradient"})
+        solver.setdefault("region_resolved_interface_assembly", {})["transport_edge_geometry"] = "element_box"
+        avalanche = solver["impact_ionization"]
+        if avalanche["model"] != "none":
+            if (avalanche["model"] != "van_overstraeten"
+                    or avalanche["driving_force"] != "quasi_fermi_gradient"):
+                raise DeckEmitError("E407", detail="EparallelToInterface element transport supports VanOverstraeten GradQuasiFermi avalanche")
+            avalanche.update(current_approximation="phumob_element_sg_best_vertex",
+                             quasi_fermi_gradient_discretization="cell_gradient",
+                             source_jacobian="local_ad", source_mapping_mode="element_vertex_box_measure")
+        _decision(decisions, "EparallelToInterface", "nearest Si/SiO2 interface",
+                  "solver.mobility.high_field_driving_force", mobility["high_field_driving_force"],
+                  "Use the electric field tangent to the interface in the element mobility calculation")
     contacts, electrodes = _contacts(ir, mesh, report, decisions)
     if mesh["angles"]["obtuse_element_count"]:
         _decision(decisions, "mesh.angles", mesh["angles"], "mesh_geometry.node_volume_policy",
@@ -643,8 +677,17 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     math_cfg = ir["math"]
     series_contacts = {e["name"] for e in electrodes if e.get("series_resistance_ohm_um", 0) > 0}
     source_stages = ir["stages"]
+    area_factor = ir["physics"].get("area_factor", 1.0)
+    if area_factor != 1.0:
+        if (mesh.get("dimension") != 2 or series_contacts or math_cfg["break_criteria"]
+                or any(stage.get("current_mode_contacts") or "current_A_per_um" in (stage.get("goal") or {})
+                       for stage in source_stages)):
+            raise DeckEmitError("E407", detail="AreaFactor requires 2-D voltage control without a series resistor or current stop")
+        _decision(decisions, "AreaFactor", area_factor, "outputs.area_factor", area_factor,
+                  "Convert terminal PLT currents from A/um to A using the specified width in micrometers")
     voltage_sweeps = [stage for stage in source_stages if stage["kind"] == "sweep"]
     coupled_dd = {"Poisson", "Electron", "Hole"}
+    electron_initialization = electron_initialization_stage(source_stages, ir["electrodes"])
     classical_voltage_stages = bool(voltage_sweeps) and all(
         not stage.get("current_mode_contacts")
         and ((stage["kind"] == "initial" and set(stage["equations"]) in ({"Poisson"}, coupled_dd))
@@ -673,6 +716,32 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         and not math_cfg.get("compute_ionization_integrals")
     )
     population_strategy = None
+    split_electron_initialization = (
+        electron_initialization is not None and not slot_context and not options.pn2d_population
+        and interface_parallel_hfs and solver["impact_ionization"]["model"] == "none"
+        and solver.get("band_to_band", {}).get("model", "none") == "none"
+        and solver.get("carrier_statistics", {}).get("model", "boltzmann") == "boltzmann"
+        and sorted(c["type"] for c in contacts) == ["metal_gate", "ohmic", "ohmic"]
+    )
+    if (electron_initialization is not None and not split_electron_initialization
+            and active_bank_rose_threshold(electron_initialization, math_cfg) is not None):
+        raise DeckEmitError("E120", detail="The independent Poisson+Electron initialization requires "
+                            "classical Boltzmann Si/SiO2 interface-parallel PhuMob without avalanche or BTBT")
+    if split_electron_initialization:
+        solver["contact_boundary_reconstruction"] = "legacy_node_local"
+        _decision(decisions, "Ohmic contacts", "local signed doping",
+                  "solver.contact_boundary_reconstruction", "legacy_node_local",
+                  "Preserve the local neutrality condition across mixed-polarity contacts")
+        if solver.get("bandgap_narrowing", {}).get("model") == "old_slotboom":
+            silicon = next(row for row in report["materials"] if row["name"] == "Si")
+            bandgap = {row["parameter"]: float(row["values"][0]) for row in silicon["parameters"]
+                       if row["section"] == "Bandgap" and row["parameter"] in ("Chi0", "Eg0")}
+            affinity = bandgap["Chi0"] + 0.5 * (
+                bandgap["Eg0"] - silicon["derivation"]["Eg_T_eV"])
+            solver["bandgap_narrowing"]["sentaurus_sg_affinity_eV"] = affinity
+            _decision(decisions, "OldSlotboom", "temperature-adjusted Silicon Bandgap.Chi0",
+                      "solver.bandgap_narrowing.sentaurus_sg_affinity_eV", affinity,
+                      "Use separate band offsets in the classical SG flux")
     if (not slot_context and set(mesh["materials"]) == {"Si"}
             and solver.get("arithmetic_precision", "double") == "double"
             and solver["impact_ionization"]["model"] == "none"
@@ -693,7 +762,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
               and not solver.get("auger_with_generation")):
             population_strategy = "Fermi silicon bipolar voltage sweep"
     for keyword in ("digits", "rel_err_control", "err_ref_poisson_V", "err_ref_electron_cm3", "err_ref_hole_cm3"):
-        if math_cfg.get(keyword) is not None and not options.pn2d_population and not population_strategy:
+        if (math_cfg.get(keyword) is not None and not options.pn2d_population
+                and not population_strategy and not split_electron_initialization):
             _decision(decisions, keyword, math_cfg[keyword], None, None,
                       "Recorded without loosening Vela convergence tolerances", "W201")
     for ignored in math_cfg["ignored"]:
@@ -701,7 +771,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                   "Recorded and ignored", ignored["finding_id"])
     bank_rose_requested = any(active_bank_rose_threshold(stage, math_cfg) is not None
                               for stage in ir["stages"])
-    if (not slot_idvd_population and not options.pn2d_population and not bvmethods_strategy
+    if (not split_electron_initialization and not slot_idvd_population
+            and not options.pn2d_population and not bvmethods_strategy
             and not (sidecar or {}).get("bvmethods_operator_profile")):
         for key in ("line_search_damping", "not_damped"):
             if key in math_cfg and not (key == "not_damped" and bank_rose_requested):
@@ -723,7 +794,9 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             "node_doping_file": "doping.csv", "materials_file": "materials.json", "doping": [],
             "mesh_geometry": {"node_volume_policy": "barycentric", "require_non_obtuse": False},
             "solver": solver, **_charges(ir, mesh)}
-    if slot_idvd_population:
+    if area_factor != 1.0:
+        plan["outputs"]["area_factor"] = area_factor
+    if slot_idvd_population or interface_parallel_hfs:
         base["mesh_geometry"].update(cell_box_policy="average_intersection",
                                      poisson_permittivity_policy="cell_material")
         base["discretization"] = {"poisson_charge_volume_policy": "material_local_box"}
@@ -746,7 +819,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     sources = deepcopy(ir["stages"])
     groups = []
     for source in sources:
-        if source["kind"] == "initial" and groups and groups[-1][-1]["kind"] == "initial":
+        if (source["kind"] == "initial" and groups and groups[-1][-1]["kind"] == "initial"
+                and not (split_electron_initialization and source["index"] in (1, 2))):
             groups[-1].append(source)
         else:
             groups.append([source])
@@ -757,6 +831,10 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     global_plot = 0
     for group in groups:
         source = group[-1]
+        electron_stage = split_electron_initialization and source["index"] == electron_initialization["index"]
+        igbt_voltage_stage = (split_electron_initialization
+                              and not source.get("current_mode_contacts")
+                              and (source["kind"] == "initial" or "voltage_V" in source.get("goal", {})))
         bank_rose_threshold = active_bank_rose_threshold(source, math_cfg)
         if any(active_bank_rose_threshold(stage, math_cfg) is not None for stage in group[:-1]):
             raise DeckEmitError("E120", detail="Bank-Rose requires an independently emitted carrier stage")
@@ -862,6 +940,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         elif source["equations"] == ["Poisson"]:
             method = "poisson_only"
         cmd_iterations = source["iterations"] or math_cfg["iterations"] or 100
+        line_damping = source.get("line_search_damping", math_cfg.get("line_search_damping", 1.0))
+        not_damped = source.get("not_damped", math_cfg.get("not_damped", 1000))
         deck["solver"].update(method=method, max_iter=cmd_iterations)
         if (slot_idvd_population and kind == "sweep" and method == "newton"
                 and solver["impact_ionization"]["model"] == "none"):
@@ -948,6 +1028,11 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                       update, "Use the CMD update metric for the bound SLOT stage", stage=index)
         if entry["kind"] in ("equilibrium", "load") or current:
             sweep["bias_points"] = [v0]
+        if split_electron_initialization and source["index"] == 0:
+            sweep["initialization"] = {"mode": "poisson_block", "poisson_max_iter": cmd_iterations}
+            _decision(decisions, "Coupled", source["equations"], "sweep.initialization",
+                      sweep["initialization"], "Build the electron stage seed with nonlinear Poisson",
+                      stage=index)
         if kind == "sweep":
             control = source["t_control"]
             controls = {key: control[key] if control[key] is not None else SourceNumber(default)
@@ -1015,7 +1100,6 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                         sweep["boundary_control"] = deepcopy(reference["sweep"]["boundary_control"])
                 else:
                     sweep["external_circuit"] = {"mode": "series_resistor", "resistance_ohm_um": resistance}
-                    sweep.setdefault("boundary_control", {})["adaptive_outer_continuation"] = True
         if current:
             entry["sweep"] = {"contact": contact, "mode": "current", "start_V": v0, "stop_V": v0,
                 "stop_current_A_per_um": goal["current_A_per_um"], "step_V": 1.0,
@@ -1057,7 +1141,9 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             _decision(decisions, "Set(mode current)", fixed_current, "sweep.fixed_contact_current",
                       fixed_current, "Hold the previously reached current while sweeping another terminal", stage=index)
         deck["sweep"] = sweep
-        if population_strategy and method != "poisson_only":
+        if split_electron_initialization and kind == "load":
+            deck["solver"].update(state_variables="potential_density", primary_variable_coordinates="unit")
+        if (population_strategy or igbt_voltage_stage) and method != "poisson_only":
             update = {"digits": math_cfg["digits"]}
             for key, target in (("err_ref_poisson_V", "potential_reference_V"),
                                 ("err_ref_electron_cm3", "electron_reference_cm3"),
@@ -1069,15 +1155,28 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                                 primary_variable_coordinates="unit", quasi_fermi_reference="none",
                                 quasi_fermi_update_limit_V=0.0, line_search=False,
                                 population_stopping_rule="native_approx", population_update_convergence=update)
+            if igbt_voltage_stage:
+                stage_solver["population_linear_defect"] = "eft"
             stage_solver.setdefault("continuity_row_scaling", {})["enabled"] = False
             stage_solver.setdefault("carrier_row_convergence", {})["mode"] = "report"
             stage_solver.setdefault("global_continuity_closure", {}).update(
                 mode="report", tolerance=0.01, source_floor=1e-14)
             if population_strategy == "Fermi silicon bipolar voltage sweep":
                 stage_solver["auger_excess_product"] = "classical_np"
-            _decision(decisions, "Voltage sweep", population_strategy,
+            _decision(decisions, "Voltage sweep", population_strategy or "classical Si/SiO2 MOS voltage stage",
                       "solver.population_update_convergence", update,
                       "Use the CMD update metric and Unit population coordinates for coupled Newton", stage=index)
+        if igbt_voltage_stage:
+            if method != "poisson_only" and not_damped < cmd_iterations:
+                bank_rose_threshold = not_damped
+            if bank_rose_threshold is None:
+                line_search = line_damping < 1.0
+                deck["solver"]["line_search"] = line_search
+                note = ("Use Vela merit backtracking for the requested damping; "
+                        "the Sentaurus minimum damping factor is not reproduced"
+                        if line_search else "Use full Newton updates for this CMD stage")
+                _decision(decisions, "LineSearchDamping/NotDamped", [line_damping, not_damped],
+                          "solver.line_search", line_search, note, "W201" if line_search else None, index)
         if use_sidecar:
             overrides = {key: deepcopy(value) for key, value in sidecar.items()
                          if key not in reserved_sidecar_keys}
@@ -1163,11 +1262,9 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                 population_solver.update(method="newton", warm_start=True,
                                          population_stopping_rule="native_approx",
                                          population_update_convergence=update)
-                damping = source.get("line_search_damping", math_cfg.get("line_search_damping", 1.0))
-                not_damped = source.get("not_damped", math_cfg.get("not_damped", 1000))
-                if damping == 1.0 and not_damped >= population_solver["max_iter"]:
+                if line_damping == 1.0 and not_damped >= population_solver["max_iter"]:
                     population_solver["line_search"] = False
-                    _decision(decisions, "LineSearchDamping/NotDamped", [damping, not_damped],
+                    _decision(decisions, "LineSearchDamping/NotDamped", [line_damping, not_damped],
                               "solver.line_search", False, "Use undamped Newton for this CMD stage", stage=index)
                 for gate in ("carrier_row_convergence", "global_continuity_closure"):
                     population_solver.setdefault(gate, {})["mode"] = "report"
@@ -1211,7 +1308,10 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         if solver.get("state_variables") == "potential_density":
             solver.setdefault("coupled_operator", "legacy")
             solver.setdefault("carrier_statistics", {"model": "boltzmann"})
-        sentaurus_steps = (options.pn2d_population or population_strategy
+        circuit = sweep.get("external_circuit")
+        if circuit and not slot_context and circuit.get("solver", "nested_scalar") == "nested_scalar":
+            sweep.setdefault("boundary_control", {})["adaptive_outer_continuation"] = True
+        sentaurus_steps = (options.pn2d_population or population_strategy or igbt_voltage_stage
                            or (use_sidecar and sidecar.get("sentaurus_step_control")))
         if sentaurus_steps and entry.get("sweep", {}).get("mode") == "voltage":
             # Use the CMD Goal and requested output biases as the only
@@ -1259,14 +1359,24 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                     settings.setdefault("contacts", [c["name"] for c in deck["contacts"]])
                 _decision(decisions, "--diagnostic", name, f"sweep.diagnostics.{key}",
                           settings, "Requested diagnostic report", stage=index)
+        if electron_stage:
+            if use_sidecar and set(sidecar) & {"solver", "sweep", "bvmethods_operator_profile"}:
+                raise DeckEmitError("E409", file="sidecar", detail="Poisson+Electron initialization "
+                                    "requires its emitted solver and fixed-bias sweep settings")
+            deck["solver"]["poisson_electron_initialization"] = True
+            _decision(decisions, "Coupled", source["equations"], "solver.poisson_electron_initialization",
+                      True, "Solve population Newton with the hole quasi-Fermi potential held fixed",
+                      stage=index)
         if bank_rose_threshold is not None:
-            line_damping = source.get("line_search_damping", math_cfg.get("line_search_damping", 1))
-            if (population_strategy != "thermionic silicon diode" or line_damping != 1
-                    or options.pn2d_population or (use_sidecar and set(sidecar) & {
-                        "solver", "sweep", "bvmethods_operator_profile"})):
+            schottky_bank_rose = (population_strategy == "thermionic silicon diode" and line_damping == 1
+                                  and not options.pn2d_population and not (use_sidecar and set(sidecar) & {
+                                      "solver", "sweep", "bvmethods_operator_profile"}))
+            if not electron_stage and not schottky_bank_rose:
                 raise DeckEmitError("E120", detail="Bank-Rose requires the classical fixed-voltage Schottky "
                                     "population solver and LineSearchDamping=1 on the carrier stage")
             bank_rose = {"enabled": True, "not_damped": bank_rose_threshold}
+            if electron_stage and line_damping != 1:
+                bank_rose["min_damping"] = line_damping
             deck["solver"].update(bank_rose=bank_rose, line_search=False, line_search_mode="merit",
                                   damping_factor=1.0, stable_merit_comparison=False)
             if "solver-history" in options.diagnostics:

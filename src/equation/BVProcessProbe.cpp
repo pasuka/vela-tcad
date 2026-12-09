@@ -306,6 +306,13 @@ std::string bvProcessConfigurationFingerprint(
     };
     recordContactField("mobility", mobility.gradQfContactField);
     recordContactField("impact", impact.gradQfContactField);
+    if (impact.sgVertexReferenceLengthUm)
+        canonical << ";impact.sg_vertex_reference_length_um=" << *impact.sgVertexReferenceLengthUm;
+    if (impact.sgBernoulliReferenceDensityCm3)
+        canonical << ";impact.sg_bernoulli_reference_density_cm3="
+                  << *impact.sgBernoulliReferenceDensityCm3;
+    if (impact.sgBernoulliUseMaterialNi)
+        canonical << ";impact.sg_bernoulli_reference_density_cm3=material_ni";
     for (const std::string& selector : mobility.surface.surfaceInterface)
         canonical << ";mobility.surface_interface=" << selector;
     if (mobility.model=="ialmob" && mobility.ialmob) {
@@ -357,13 +364,23 @@ BVProcessProbeResult evaluateBVProcessProbe(
     const BandgapNarrowingConfig& bandgapNarrowing,
     const MaterialDatabase& materials,
     Real temperature_K,
-    Real fieldFactor)
+    Real fieldFactor,
+    const BVProbePopulationCoordinates* normalizedPopulation)
 {
     ScopedPerformanceTimer timer("bv.process_probe");
     incrementPerformanceCounter("bv.process_probe_calls");
     requireState(state, mesh.numNodes());
     if (doping.numNodes() != mesh.numNodes())
         throw std::invalid_argument("BV process probe doping size mismatch");
+
+    if (normalizedPopulation &&
+        (!detail::usesPhuMobElementAvalancheSource(impactConfig) ||
+         impactConfig.currentApproximation != "phumob_element_sg_best_vertex" ||
+         normalizedPopulation->electrons.size() != static_cast<std::size_t>(mesh.numNodes()) ||
+         normalizedPopulation->holes.size() != static_cast<std::size_t>(mesh.numNodes()) ||
+         !(normalizedPopulation->concentrationScale_m3 > 0.) ||
+         !std::isfinite(normalizedPopulation->concentrationScale_m3)))
+        throw std::invalid_argument("Invalid archived population coordinates for the PhuMob SG source probe");
 
     auto mobilityConfig=inputMobilityConfig;
     if (detail::usesIalElementAvalancheSource(impactConfig) && mobilityConfig.model!="ialmob")
@@ -406,7 +423,6 @@ BVProcessProbeResult evaluateBVProcessProbe(
         // A standalone diagnostic receives configuration, not the assembler's
         // populated geometry cache. Build the same material/contact support
         // before evaluating HFS and recording contact adjacency.
-        detail::updateElementHighFieldGeometry(mobilityConfig, mesh, edgeCells, cellMaterials);
         detail::updateSurfaceMobilityCellGeometry(mobilityConfig,mesh,edgeCells,state.psi,fieldFactor,&cellMaterials);
         for(const auto& cell:mesh.cells()) {
             if(mesh.getRegion(cell.region_id).material!="Si") continue;
@@ -415,9 +431,22 @@ BVProcessProbeResult evaluateBVProcessProbe(
                 const auto node=cell.node_ids[k];psi[k]=state.psi[node];fn[k]=state.phin[node];fp[k]=state.phip[node];
                 n[k]=state.n[node];p[k]=state.p[node];
             }
+            std::array<Real, 3> normalizedN, normalizedP;
+            if (normalizedPopulation) {
+                const Real scale = detail::phumobSgReferenceDensity(
+                    impactConfig, mobilityConfig, cellMaterials.at(cell.id));
+                if (scale * mobilityConfig.internalConcentrationToM3 != normalizedPopulation->concentrationScale_m3)
+                    throw std::invalid_argument("Archived population scale differs from the PhuMob SG reference density");
+                for (int k = 0; k < 3; ++k) {
+                    const auto node = cell.node_ids[k];
+                    normalizedN[k] = normalizedPopulation->electrons[node];
+                    normalizedP[k] = normalizedPopulation->holes[node];
+                }
+            }
             detail::PhuMobElementAvalancheDiagnostics diagnostic;
             const auto evaluated=detail::phumobElementAvalancheSourceIntegralsLocal(
-                impactConfig,mobilityConfig,mesh,doping,cellMaterials,cell.id,psi,fn,fp,n,p,&diagnostic);
+                impactConfig,mobilityConfig,mesh,doping,cellMaterials,cell.id,psi,fn,fp,n,p,&diagnostic,false,
+                normalizedPopulation ? &normalizedN : nullptr, normalizedPopulation ? &normalizedP : nullptr);
             const auto measures=detail::cellBoxNodeMeasures(mesh,cell.id);
             for(int carrier=0;carrier<2;++carrier) for(int k=0;k<3;++k) {
                 const bool electron=carrier==0;
@@ -438,7 +467,9 @@ BVProcessProbeResult evaluateBVProcessProbe(
                 if(impactConfig.currentApproximation=="phumob_element_sg_best_vertex") {
                     const auto& j=electron?diagnostic.electronSgCurrent:diagnostic.holeSgCurrent;
                     record.currentVector=Point2(j[0],j[1]);
-                    record.currentVectorProvenance="sg_best_vertex_effective_band";
+                    record.currentVectorProvenance = normalizedPopulation
+                        ? "sg_best_vertex_effective_band_archived_population"
+                        : "sg_best_vertex_effective_band";
                     record.productionBranchDetails="source_vertex="+std::to_string(cell.node_ids[diagnostic.sourceVertex]);
                 }
                 record.selectedFluxMagnitude=record.currentVector.norm();

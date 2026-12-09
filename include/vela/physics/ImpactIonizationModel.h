@@ -4,6 +4,8 @@
 #include <optional>
 
 #include "vela/core/Types.h"
+#include "vela/discretization/SgFluxArithmetic.h"
+#include <vector>
 #include "vela/core/UnitScaling.h"
 #include <memory>
 #include <string>
@@ -18,6 +20,10 @@ struct ImpactIonizationModelConfig {
     std::string drivingForce = "electric_field";
     std::string generation = "carrier_density";
     std::string currentApproximation = "mobility_density_gradient";
+    std::optional<Real> sgVertexReferenceLengthUm; ///< Enables strict maximum-angle selection in normalized coordinates.
+    std::optional<Real> sgBernoulliReferenceDensityCm3; ///< Paired PhuMob SG source arithmetic concentration reference.
+    std::shared_ptr<const std::vector<detail::SgBandOffset>> sgBandOffsets; ///< Resolved by the coupled assembler.
+    bool sgBernoulliUseMaterialNi = false; ///< Use the source material's base intrinsic density.
     std::string currentMagnitudeMode = "edge_scalar_abs"; ///< SG avalanche current magnitude: edge_scalar_abs or dual_face_vector_mag.
     std::string eparallelFieldRecovery = "edge_adjacent_cells"; ///< Eparallel electric-field recovery: edge_adjacent_cells or nodal_vertex_star.
     std::string cellReconstructedMidpointDensity = "bernoulli"; ///< cell_reconstructed carrier midpoint: bernoulli or arithmetic.

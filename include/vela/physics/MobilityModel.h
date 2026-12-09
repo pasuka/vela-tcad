@@ -208,7 +208,10 @@ struct MobilityModelConfig {
     /// Explicit element-box material override; skip PhuMob, surface and HFS.
     std::vector<std::string> constantMaterials;
     std::string highFieldDrivingForce = "electric_field";
-    /// Spatial discretization for a quasi-Fermi-gradient high-field drive.
+    bool usesInterfaceParallelHighField() const {
+        return highFieldDrivingForce == "electric_field_parallel_to_interface";
+    }
+    /// Spatial discretization for an element or quasi-Fermi-gradient high-field drive.
     /// ``edge_projection`` preserves the historical edge-aligned difference;
     /// ``element_box_cell`` limits mobility on each transport triangle
     /// before applying the model's edge quadrature. The old input spelling
@@ -245,7 +248,11 @@ struct MobilityModelConfig {
     // Omit only transport feedback; preserve values and source AD caches.
     bool ialmobTransportFeedbackDerivatives = true;
     // Geometry only: two independent gradient columns, in active field/V.
-    struct HighFieldCell {bool contact=false; std::array<Real,4> stencil{};};
+    struct HighFieldCell {
+        bool contact = false;
+        std::array<Real, 4> stencil{};
+        std::array<Real, 4> interfaceStencil{};
+    };
     std::vector<HighFieldCell> highFieldCells;
 
     // 300 K silicon defaults converted from common Caughey-Thomas parameter

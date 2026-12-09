@@ -3,6 +3,8 @@
 #include "vela/numerics/ExpansionProductSum.h"
 #include "vela/numerics/SplitCoordinate.h"
 #include "vela/core/PhysicalConstants.h"
+#include "vela/core/PopulationDomainError.h"
+#include "vela/core/UnitScalingSystem.h"
 #include "vela/core/RuntimeLog.h"
 #include "vela/physics/CarrierStatistics.h"
 #include "vela/simulation/PopulationCoordinateNewton.h"
@@ -25,6 +27,78 @@ NewtonResult NewtonSolver::solvePopulation(const DDSolution& initial) const {
     if (cfg_.contactPreprojection && cfg_.maxIter > 0) {
         const auto assembler = makeArclengthAssembler();
         assembler->projectPopulationBoundarySeed(y, buildBoundaryConditions(*assembler));
+    }
+    std::function<VectorXd(const VectorXd&)> physicalState = [](const VectorXd& x) { return x; };
+    if (cfg_.poissonElectronInitialization) {
+        const int n = mesh_.numNodes();
+        const auto assembler = makeArclengthAssembler();
+        const Real potentialScale = assembler->usesScaledState() ? assembler->potentialScale() : 1.;
+        const Real voltageRatio = potentialScale /
+            thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
+        const VectorXd anchor = y;
+        physicalState = [anchor, n, voltageRatio](const VectorXd& x) {
+            VectorXd state = x;
+            // Boltzmann holes follow the trial potential at fixed hole quasi-Fermi potential.
+            for (int i = 0; i < n; ++i) {
+                const Real p0 = anchor[2*n+i];
+                if (p0 == 0.) {
+                    state[2*n+i] = 0.;
+                    continue;
+                }
+                const Real exponent = -(x[i] - anchor[i])*voltageRatio;
+                const Real p = p0*std::exp(exponent);
+                state[2*n+i] = std::isfinite(p) && p > 0. ? p : std::exp(std::log(p0) + exponent);
+                if (!std::isfinite(state[2*n+i]) || state[2*n+i] <= 0.)
+                    throw PopulationDomainError("Fixed-hole quasi-Fermi projection is outside the population domain");
+            }
+            return state;
+        };
+        const VectorXd fixedRows = anchor.tail(n);
+        system.residual = [residual = system.residual, physicalState, fixedRows, n](
+            const VectorXd& x, Real voltage) {
+            VectorXd f = residual(physicalState(x), voltage);
+            f.tail(n) = x.tail(n) - fixedRows;
+            return f;
+        };
+        system.jacobian = [jacobian = system.jacobian, physicalState, n, voltageRatio](
+            const VectorXd& x, Real voltage) {
+            const VectorXd state = physicalState(x);
+            const SparseMatrixd full = jacobian(state, voltage);
+            std::vector<Eigen::Triplet<Real>> entries;
+            entries.reserve(full.nonZeros() + n);
+            for (int column = 0; column < full.outerSize(); ++column) {
+                for (SparseMatrixd::InnerIterator it(full, column); it; ++it) {
+                    if (it.row() >= 2*n)
+                        continue;
+                    if (it.col() < 2*n)
+                        entries.emplace_back(it.row(), it.col(), it.value());
+                    else
+                        entries.emplace_back(it.row(), it.col()-2*n,
+                            -it.value()*state[it.col()]*voltageRatio);
+                }
+            }
+            // Retain the state layout used by the population driver. The
+            // prescribed identity rows eliminate the inactive block before LU.
+            for (int i = 2*n; i < 3*n; ++i)
+                entries.emplace_back(i, i, 1.);
+            SparseMatrixd reduced(full.rows(), full.cols());
+            reduced.setFromTriplets(entries.begin(), entries.end());
+            return reduced;
+        };
+        system.parameterDerivative = [derivative = system.parameterDerivative, physicalState, n](
+            const VectorXd& x, Real voltage) {
+            VectorXd d = derivative(physicalState(x), voltage);
+            d.tail(n).setZero();
+            return d;
+        };
+        system.prescribedRows = [prescribed = system.prescribedRows, n](const VectorXd& x, Real voltage) {
+            auto rows = prescribed(x, voltage);
+            std::erase_if(rows, [n](int row) { return row >= 2*n; });
+            for (int i = 2*n; i < 3*n; ++i)
+                rows.push_back(i);
+            return rows;
+        };
+        system.convergenceSatisfied = {};
     }
     const auto initialF=system.residual(y,bias->second);
     const auto blocks=ResidualNorm::computeBlocks(initialF,mesh_.numNodes());
@@ -71,8 +145,9 @@ NewtonResult NewtonSolver::solvePopulation(const DDSolution& initial) const {
     if(cfg_.maxIter==0) {
         // Match the ordinary zero-update audit: evaluate the stored state,
         // without constructing a corrector whose iteration budget is positive.
-        NewtonResult out;out.solution=unpackArclengthState(y);
-        const auto gates=makeArclengthConvergenceEvaluator(contact)(y,bias->second);
+        const VectorXd state = physicalState(y);
+        NewtonResult out;out.solution=unpackArclengthState(state);
+        const auto gates=makeArclengthConvergenceEvaluator(contact)(state,bias->second);
         out.initialResidualNorm=out.finalResidualNorm=first;
         out.finalBlockNorms=gates.blockNorms;
         out.finalCarrierRowConvergence=gates.carrierRows;
@@ -132,7 +207,8 @@ NewtonResult NewtonSolver::solvePopulation(const DDSolution& initial) const {
         }
     }
     NewtonResult out;
-    out.solution=unpackArclengthState(solved.state.x);
+    const VectorXd finalState = physicalState(solved.state.x);
+    out.solution=unpackArclengthState(finalState);
     out.converged=solved.converged;out.iters=solved.iterations;
     out.solution.converged=out.converged;out.solution.iters=out.iters;
     out.initialResidualNorm=first;out.finalResidualNorm=solved.equationResidualNorm;
@@ -142,7 +218,7 @@ NewtonResult NewtonSolver::solvePopulation(const DDSolution& initial) const {
         out.failureDiagnostics.lineSearchFailureReason = solved.failureReason;
         out.failureDiagnostics.lineSearchHistory = solved.trace.back().bankRoseHistory;
     }
-    const auto gates=makeArclengthConvergenceEvaluator(contact)(solved.state.x,solved.state.lambda);
+    const auto gates=makeArclengthConvergenceEvaluator(contact)(finalState,solved.state.lambda);
     out.finalBlockNorms=gates.blockNorms;
     out.finalCarrierRowConvergence=gates.carrierRows;
     out.finalGlobalContinuityClosure=gates.globalContinuity;

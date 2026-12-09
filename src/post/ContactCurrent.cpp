@@ -130,6 +130,10 @@ ContactCurrent::ContactCurrent(const DeviceMesh& mesh,
         (electronQuantumPotentialConfig_.enabled || mobilityConfig_.carrierCurrentDiscretization == "element_qf_gradient"))
         throw std::invalid_argument("effective_band_sg requires classical edge SG transport.");
     detail::validateElementBoxMobilityContext(mesh_,mobilityConfig_,scaling_.regionResolvedInterfaceAssembly);
+    if (bandgapNarrowingConfig.sentaurusSgAffinity_eV)
+        sgBandOffsets_ = detail::buildSeparateSgBandOffsets(mesh_, doping_,
+            detail::buildCellMaterials(mesh_, matdb_, temperature_K),
+            bandgapNarrowingConfig, thermalVoltage_);
     if (bandgapNarrowingConfig.equalNiFluxEvaluation !=
             "legacy_factor_difference" &&
         bandgapNarrowingConfig.equalNiFluxEvaluation !=
@@ -672,6 +676,14 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
                         n_i, n_j, fermiDensityI, fermiDensityJ,
                         etaI, etaJ, driftPotential,
                         electronQfDropLong, thermalVoltage_, coef, carrierStatistics_.effectiveSgFormulation());
+            } else if (!sgBandOffsets_.empty() && solution.stateVariables == "potential_density") {
+                const Real inverseVt = 1.0 / thermalVoltage_;
+                const Real argument = detail::sgSeparateBandArgument(
+                    solution.psi(i) * inverseVt, solution.psi(j) * inverseVt,
+                    sgBandOffsets_[idxI], sgBandOffsets_[idxJ], true);
+                electronContinuityFlux01 = sgBoltzmannPopulationContinuityFluxFromDrift(
+                    n_i, n_j, numerics::SplitCoordinate{argument, 0.0},
+                    thermalVoltage_, coef, 0.0, 0.0, 0.0);
             } else if (ialPopulationSg) {
                 const auto drift = sgPopulationEdgeDrift(sgPotential[i], sgPotential[j],
                     sgPotentialScale, thermalVoltage_, niElectron_[idxI], niElectron_[idxJ], bgnEnabled_);
@@ -725,6 +737,15 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
                     sgHoleFermiDiracContinuityFluxLongDouble(
                         p_i, p_j, etaI, etaJ, driftPotential,
                         holeQfDropForFluxLong, thermalVoltage_, coef, carrierStatistics_.effectiveSgFormulation());
+            } else if (!sgBandOffsets_.empty() && solution.stateVariables == "potential_density" &&
+                       !holeQfDropOverrideApplied) {
+                const Real inverseVt = 1.0 / thermalVoltage_;
+                const Real argument = detail::sgSeparateBandArgument(
+                    solution.psi(i) * inverseVt, solution.psi(j) * inverseVt,
+                    sgBandOffsets_[idxI], sgBandOffsets_[idxJ], false);
+                holeContinuityFlux01 = sgBoltzmannPopulationContinuityFluxFromDrift(
+                    p_i, p_j, numerics::SplitCoordinate{argument, 0.0},
+                    thermalVoltage_, coef, 0.0, 0.0, 0.0);
             } else if (ialPopulationSg && !holeQfDropOverrideApplied) {
                 const auto drift = sgPopulationEdgeDrift(sgPotential[i], sgPotential[j],
                     -sgPotentialScale, thermalVoltage_, niHole_[idxI], niHole_[idxJ], bgnEnabled_);

@@ -210,8 +210,10 @@ constexpr KeyRename kSuffixRenames[] = {
 // `solver.band_to_band` is Class C: it stays SI and keeps its SI key names.
 // `solver.normalization` is spelled in v2 units already.
 // Population convergence references always use physical volts and cm^-3.
+// The paired SG reference also always uses physical cm^-3.
 constexpr std::string_view kUntouchedSubtrees[] = {
-    "band_to_band", "normalization", "population_update_convergence"};
+    "band_to_band", "normalization", "population_update_convergence",
+    "sg_bernoulli_reference_density_cm3"};
 
 bool endsWith(const std::string& text, std::string_view suffix)
 {

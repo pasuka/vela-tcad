@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <nlohmann/json.hpp>
 #include "vela/mesh/DelaunayBox.h"
 #include "vela/mesh/AverageBox.h"
@@ -37,10 +38,12 @@ DDScalingSpec scaling()
 {
     DDScalingSpec s;s.regionResolvedInterfaceAssembly.transportEdgeGeometry="element_box";return s;
 }
-DeviceMesh surfaceMesh() {
-    DeviceMesh mesh;const std::array<std::array<double,2>,5> xy{{{0,0},{1,0},{.5,.8},{.5,-.8},{-.5,.8}}};
+DeviceMesh surfaceMesh(bool firstCellTied = false) {
+    const double top = firstCellTied ? 1. : .8;
+    DeviceMesh mesh;const std::array<std::array<double,2>,5> xy{{{0,0},{1,0},{.5,top},{.5,-.8},{-.5,.8}}};
     for(Index i=0;i<5;++i){Node n;n.id=i;n.x=xy[i][0]*1e-8;n.y=xy[i][1]*1e-8;mesh.addNode(n);}
-    const std::array<std::array<Index,3>,3> triangles{{{0,1,2},{0,2,4},{1,0,3}}};
+    std::array<std::array<Index,3>,3> triangles{{{0,1,2},{0,2,4},{1,0,3}}};
+    if (firstCellTied) triangles[0] = {1,2,0};
     for(Index i=0;i<3;++i){Cell cell;cell.id=i;cell.type=CellType::Tri3;cell.region_id=i==2?1:0;cell.node_ids.assign(triangles[i].begin(),triangles[i].end());mesh.addCell(cell);}
     Region si;si.id=0;si.name="Si";si.material="Si";si.cell_ids={0,1};mesh.addRegion(si);
     Region ox;ox.id=1;ox.name="oxide";ox.material="SiO2";ox.cell_ids={2};mesh.addRegion(ox);
@@ -87,6 +90,68 @@ TEST_CASE("Prepared box Masetti preserves the live-field Fermi residual and Jaco
             REQUIRE_FALSE(rhs);
         }
     }
+}
+
+TEST_CASE("Doping-well terminal current conserves cut flux and linearizes the same value",
+          "[element_box_transport][doping_well_current]")
+{
+    auto mesh = surfaceMesh();
+    Contact drain;
+    drain.name = "drain";
+    drain.node_ids = {4};
+    mesh.addContact(drain);
+    MaterialDatabase db;
+    DopingModel doping(mesh.numNodes());
+    for (Index node : {0, 1})
+        doping.setNodeDoping(node, 0.0, 2e22);
+    for (Index node : {2, 3, 4})
+        doping.setNodeDoping(node, 1e22, 0.0);
+
+    NewtonConfig config;
+    config.mobility = mobilityConfig();
+    config.regionResolvedInterfaceAssembly = scaling().regionResolvedInterfaceAssembly;
+    const bool population = GENERATE(false, true);
+    if (population)
+        config.stateVariables = "potential_density";
+    const NewtonSolver solver(mesh, db, doping, {{"test", 0.0}, {"drain", 0.01}}, config);
+    const auto port = solver.makeDopingWellCurrent("test", 1.0);
+    REQUIRE(port.nodeCount == 2);
+    VectorXd state(15);
+    state << .015, .024, .031, .03, .045, -.01, -.008, .002, 0., .01,
+             .018, .016, .011, 0., .006;
+    if (population) {
+        state.segment(5, 5) = VectorXd::LinSpaced(5, 1e20, 2e20);
+        state.tail(5) = VectorXd::LinSpaced(5, 4e20, 3e20);
+        constexpr Index oxideNode = 3;
+        state[5 + oxideNode] = 0.0;
+        state[10 + oxideNode] = 0.0;
+    }
+    const auto current = port.components(state);
+    REQUIRE(current[2] == Catch::Approx(current[0] - current[1]).epsilon(1e-12));
+
+    const auto opposite = solver.makeDopingWellCurrent("drain", 1.0);
+    REQUIRE(opposite.nodeCount == 2);
+    REQUIRE(opposite.components(state)[2] == Catch::Approx(-current[2]).epsilon(1e-12));
+    REQUIRE(port.functional.value(state, 0.0) == current[2]);
+    const auto jacobian = port.functional.linearize(state, 0.0);
+    REQUIRE(jacobian.value == current[2]);
+    REQUIRE(jacobian.parameterDerivative == 0.0);
+    VectorXd direction = VectorXd::LinSpaced(15, 0.1, 1.0);
+    if (population)
+        direction.tail(10).array() *= state.tail(10).array();
+    const Real step = 1e-7;
+    const Real fd = (port.functional.value(state + step * direction, 0.0) -
+                     port.functional.value(state - step * direction, 0.0)) / (2.0 * step);
+    REQUIRE(jacobian.stateDerivative.dot(direction) == Catch::Approx(fd).epsilon(1e-6));
+
+    Contact shared;
+    shared.name = "shared";
+    shared.node_ids = {0};
+    mesh.addContact(shared);
+    const NewtonSolver ambiguous(mesh, db, doping, {{"test", 0.0}, {"drain", 0.01},
+                                                   {"shared", 0.0}}, config);
+    REQUIRE_THROWS_WITH(ambiguous.makeDopingWellCurrent("test", 1.0),
+                        "Doping well touches another contact: shared");
 }
 
 TEST_CASE("Element Lombardi uses the nonunit gradient of true interface distances", "[element_lombardi]") {
@@ -150,6 +215,98 @@ TEST_CASE("Element HFS applies the cutoff and differentiates the active Canali b
         }
     }
     REQUIRE(elementCanali(.08,99.9999,p,100.)>elementCanali(.08,100.0001,p,100.));
+}
+
+TEST_CASE("Interface-parallel HFS projects the electric field and its Jacobian",
+          "[element_hfs][interface_parallel]")
+{
+    auto mesh = surfaceMesh();
+    MaterialDatabase database;
+    const auto materials = detail::buildCellMaterials(mesh, database, 300.);
+    auto cfg = mobilityModelConfigFromJson(nlohmann::json{
+        {"model", "phumob_field_lombardi"},
+        {"high_field_driving_force", "electric_field_parallel_to_interface"},
+        {"high_field_gradient_discretization", "element_vertex_partial_layer"},
+        {"edge_averaging", "element_box_phumob"},
+        {"doping_concentration_basis", "total_impurity"},
+        {"surface", {{"discretization", "element_distance_gradient"}}}});
+    constexpr double tangentField = 2e6, normalField = 5e6;
+    VectorXd potential(mesh.numNodes());
+    VectorXd qf(mesh.numNodes());
+    for (Index i = 0; i < mesh.numNodes(); ++i) {
+        const auto& node = mesh.getNode(i);
+        potential(i) = tangentField * node.x + normalField * node.y;
+        qf(i) = normalField * node.x;
+    }
+    detail::updateSurfaceMobilityCellGeometry(
+        cfg, mesh, detail::buildEdgeCellMap(mesh), potential, 1., &materials);
+    const auto drive = detail::elementHighFieldDrive(cfg, mesh, 0, potential, &qf);
+    REQUIRE(drive.electric);
+    REQUIRE(drive.field == Catch::Approx(tangentField));
+
+    const double endDistance = std::sqrt(0.89);
+    const Point2 cornerNormal{0.8 - endDistance, (0.8 + endDistance) / 1.6};
+    const Point2 gradient{tangentField, normalField};
+    const double cornerField = (gradient - cornerNormal * cornerNormal.dot(gradient)).norm();
+    REQUIRE(detail::elementHighFieldDrive(cfg, mesh, 1, potential, &qf).field ==
+            Catch::Approx(cornerField));
+
+    for (std::size_t k = 0; k < 3; ++k) {
+        const auto node = mesh.getCell(0).node_ids[k];
+        VectorXd plus = potential, minus = potential;
+        plus(node) += 1e-7;
+        minus(node) -= 1e-7;
+        const auto a = detail::elementHighFieldDrive(cfg, mesh, 0, plus, nullptr).field;
+        const auto b = detail::elementHighFieldDrive(cfg, mesh, 0, minus, nullptr).field;
+        REQUIRE(drive.derivative[k] == Catch::Approx((a - b) / 2e-7).margin(0.02));
+    }
+
+    // The preserved GradQF source stencil must not use the HFS interface projection.
+    DopingModel doping(mesh.numNodes());
+    for (Index i = 0; i < mesh.numNodes(); ++i)
+        doping.setNodeDoping(i, 1e23, 1e22);
+    ImpactIonizationModelConfig impact;
+    impact.model = "van_overstraeten";
+    impact.currentApproximation = "phumob_element_sg_best_vertex";
+    const std::array<Real, 3> psi{potential(0), potential(1), potential(2)};
+    const std::array<Real, 3> fn{qf(0), qf(1), qf(2)};
+    const std::array<Real, 3> density{1e23, 1e23, 1e23};
+    detail::PhuMobElementAvalancheDiagnostics diagnostics;
+    detail::phumobElementAvalancheSourceIntegralsLocal(
+        impact, cfg, mesh, doping, materials, 0, psi, fn, fn, density, density, &diagnostics);
+    REQUIRE(diagnostics.electronHighFieldDrive == Catch::Approx(tangentField));
+    REQUIRE(diagnostics.holeHighFieldDrive == Catch::Approx(tangentField));
+    REQUIRE(diagnostics.electronDrive == Catch::Approx(normalField));
+
+    auto populationScaling = scaling();
+    populationScaling.stateVariables = "potential_density";
+    CoupledDDAssembler assembler(mesh, database, doping, constants::Vt_300, cfg,
+        recombinationModelConfig({"none"}), {}, {}, {}, {}, populationScaling);
+    VectorXd n = VectorXd::LinSpaced(mesh.numNodes(), 1e22, 5e22);
+    VectorXd p = VectorXd::LinSpaced(mesh.numNodes(), 2e21, 3e21);
+    n(3) = 0.;
+    p(3) = 0.;
+    const auto x = assembler.packPopulation(potential, n, p);
+    const auto jacobian = assembler.assembleJacobian(x, {});
+    for (int column = 0; column < x.size(); ++column) {
+        VectorXd perturbation = VectorXd::Zero(x.size());
+        perturbation(column) = column < mesh.numNodes() ? 1e-7 : x(column) * 1e-6;
+        const VectorXd numeric = (assembler.residual(x + perturbation, {}) -
+            assembler.residual(x - perturbation, {})) / 2.;
+        const VectorXd analytic = jacobian * perturbation;
+        for (int block = 1; block < 3; ++block) {
+            const auto expected = numeric.segment(block * mesh.numNodes(), mesh.numNodes());
+            const auto actual = analytic.segment(block * mesh.numNodes(), mesh.numNodes());
+            CAPTURE(column, block);
+            REQUIRE((actual - expected).norm() <= 2e-6 * actual.norm() + 1e-8);
+        }
+    }
+
+    // Node 3 belongs only to oxide. Its carrier exponent does not enter
+    // transport and must not invalidate the Jacobian at a large gate drop.
+    potential(3) = 30.;
+    const auto oxideBias = assembler.packPopulation(potential, n, p);
+    REQUIRE_NOTHROW(assembler.assembleJacobian(oxideBias, {}));
 }
 
 TEST_CASE("Element HFS matrix includes contact, projected and interior cell chains", "[element_hfs]") {
@@ -1033,6 +1190,125 @@ TEST_CASE("SG source reconstruction retains equilibrium response and affine curr
     REQUIRE(std::isfinite(f));REQUIRE(f==-r);
 }
 
+TEST_CASE("Paired SG source subtracts products in the requested concentration unit",
+          "[phumob_avalanche][sg_source]") {
+    using D = detail::Tri3LocalForwardDual;
+    constexpr Real reference = 1.4824351e10;
+    constexpr Real from = 3026486.156106373;
+    constexpr Real to = 447651.0498401759;
+    constexpr Real argument = -1.9111435187928585;
+    constexpr Real vt = constants::Vt_300;
+    const Real dq = argument - std::log(to / from);
+
+    // The rounded signed numerator for the captured edge was three ULPs.
+    const Real expected = -3.4924596548080444e-10 * (vt * reference);
+    const auto result = detail::phumobPairedSourceSgDrop(from * reference, to * reference,
+                                                      dq, vt, reference);
+    CHECK(result == expected);
+    const auto tangent = detail::phumobPairedSourceSgDrop(D(from * reference), D(to * reference),
+                                                        D::variable(dq, 0), vt, reference);
+    REQUIRE(tangent.value == result);
+    const Real step = 1e-5;
+    const auto fluxAt = [&](Real delta) {
+        return detail::phumobPairedSourceSgDrop(from * reference, to * reference,
+                                               dq + delta, vt, reference);
+    };
+    CHECK(tangent.derivative[0] == Catch::Approx((fluxAt(step) - fluxAt(-step)) / (2 * step)).epsilon(1e-8));
+
+    const auto equilibrium = detail::phumobPairedSourceSgDrop(D(reference), D(reference),
+                                                            D::variable(0., 0), vt, reference);
+    CHECK(equilibrium.value == 0.);
+    CHECK(equilibrium.derivative[0] == Catch::Approx(vt * reference));
+    const auto forward = detail::phumobPairedSourceSgDrop(1e10, 1e20, 800., vt, reference);
+    const auto backward = detail::phumobPairedSourceSgDrop(1e20, 1e10, -800., vt, reference);
+    CHECK(std::isfinite(forward));
+    CHECK(forward == -backward);
+}
+
+TEST_CASE("Paired SG source reads the physical concentration reference from a V2 deck",
+          "[phumob_avalanche][sg_source]") {
+    const std::string key = "sg_bernoulli_reference_density_cm3";
+    nlohmann::json source = {
+        {"model", "van_overstraeten"}, {"generation", "current_density"},
+        {"current_approximation", "phumob_element_sg_best_vertex"},
+        {"driving_force", "quasi_fermi_gradient"},
+        {"quasi_fermi_gradient_discretization", "cell_gradient"},
+        {"source_mapping_mode", "element_vertex_box_measure"}, {"source_jacobian", "local_ad"},
+        {key, 1.4824351e10}
+    };
+    const auto parse = [&] {
+        const auto deck = canonicalizeDeck({
+            {"format_version", 2}, {"solver", {{"impact_ionization", source}}}
+        });
+        return newtonConfigFromJson(deck.at("solver")).impactIonization;
+    };
+    const auto cfg = parse();
+    REQUIRE(cfg.sgBernoulliReferenceDensityCm3);
+    CHECK(*cfg.sgBernoulliReferenceDensityCm3 == 1.4824351e10);
+    source[key] = "material_ni";
+    const auto materialReference = parse();
+    CHECK(materialReference.sgBernoulliUseMaterialNi);
+    CHECK_FALSE(materialReference.sgBernoulliReferenceDensityCm3);
+    Material material;
+    material.ni = 1.4638805412559162e10;
+    CHECK(detail::phumobSgReferenceDensity(materialReference, {}, material) == material.ni);
+    source[key] = -1.;
+    REQUIRE_THROWS_WITH(parse(), Catch::Matchers::ContainsSubstring(key));
+}
+
+TEST_CASE("SG source keeps the first local vertex for an exact maximum-angle tie",
+          "[phumob_avalanche][sg_source][sg_vertex_order]") {
+    const std::string key = "sg_vertex_reference_length_um";
+    nlohmann::json source = {
+        {"model", "van_overstraeten"}, {"generation", "current_density"},
+        {"current_approximation", "phumob_element_sg_best_vertex"},
+        {"driving_force", "quasi_fermi_gradient"},
+        {"quasi_fermi_gradient_discretization", "cell_gradient"},
+        {"source_mapping_mode", "element_vertex_box_measure"}, {"source_jacobian", "local_ad"}
+    };
+    const auto parse = [&] {
+        const auto deck = canonicalizeDeck({
+            {"format_version", 2}, {"solver", {{"impact_ionization", source}}}
+        });
+        return newtonConfigFromJson(deck.at("solver")).impactIonization;
+    };
+    const auto legacy = parse();
+    CHECK_FALSE(legacy.sgVertexReferenceLengthUm);
+    source[key] = 0.;
+    REQUIRE_THROWS_WITH(parse(), Catch::Matchers::ContainsSubstring(key));
+    source[key] = 1.;
+    const auto strict = parse();
+    REQUIRE(strict.sgVertexReferenceLengthUm == 1.);
+
+    auto mesh = surfaceMesh(true);
+    MaterialDatabase db;
+    DopingModel doping(mesh.numNodes());
+    auto cfg = elementLombardiConfig();
+    cfg.model = "phumob_field_lombardi";
+    cfg.highFieldDrivingForce = "quasi_fermi_gradient";
+    cfg.highFieldGradientDiscretization = "element_vertex_partial_layer";
+    const auto mats = detail::buildCellMaterials(mesh, db, 300.);
+    const auto edges = detail::buildEdgeCellMap(mesh);
+    detail::updateElementHighFieldGeometry(cfg, mesh, edges, mats);
+    detail::updateSurfaceMobilityCellGeometry(
+        cfg, mesh, edges, VectorXd::Zero(mesh.numNodes()), 1., &mats);
+    const std::array<Real,3> psi{0.,0.,0.}, fn{0.,.2,-.1}, fp{0.,-.1,.2};
+    const std::array<Real,3> n{2e25,2e25,2e25}, p{3e20,3e20,3e20};
+    detail::PhuMobElementAvalancheDiagnostics diag;
+    const auto& triangle = mesh.getCell(0);
+    detail::phumobElementAvalancheSourceIntegralsLocal(
+        legacy, cfg, mesh, doping, mats, 0, psi, fn, fp, n, p, &diag);
+    CHECK(triangle.node_ids[diag.sourceVertex] == 0);
+    detail::phumobElementAvalancheSourceIntegralsLocal(
+        strict, cfg, mesh, doping, mats, 0, psi, fn, fp, n, p, &diag);
+    CHECK(triangle.node_ids[diag.sourceVertex] == 1);
+
+    Cell rotated = triangle;
+    rotated.node_ids = {2, 0, 1};
+    const auto vertex = detail::phumobFirstMaximumAngleVertex(mesh, rotated, 1e6, 1.);
+    CHECK(rotated.node_ids[vertex] == 0);
+}
+
 TEST_CASE("SG source applies partial layer projection to current and force", "[phumob_avalanche][sg_source]") {
     auto mesh=surfaceMesh();MaterialDatabase db;DopingModel doping(5);
     auto cfg=elementLombardiConfig();cfg.model="phumob_field_lombardi";
@@ -1102,5 +1378,61 @@ TEST_CASE("Effective band configuration preserves port and residual consistency"
         DensityGradientQuantumPotentialConfig quantum;quantum.enabled=true;
         REQUIRE_THROWS(ContactCurrent(mesh,db,doping,cfg,300.,scaling(),{},statistics,quantum));
         REQUIRE_THROWS(CoupledDDAssembler(mesh,db,doping,constants::Vt_300,cfg,recombinationModelConfig({"none"}),{},{},{},{},scaling(),{},statistics,quantum));
+    }
+}
+
+TEST_CASE("Separate SG bands retain the native near-equilibrium electron and hole drift",
+          "[element_box_transport][sg_drift]")
+{
+    constexpr Real psi0 = 19.315567324468834;
+    constexpr Real psi1 = 19.290727044502702;
+    constexpr Real holeNarrowingDifference = 0.01634382084731012;
+    const detail::SgBandOffset band0{159.54857279715642, holeNarrowingDifference};
+    const detail::SgBandOffset band1{159.54040088673278, 0.0};
+    const Real electron = detail::sgSeparateBandArgument(psi0, psi1, band0, band1, true);
+    const Real hole = detail::sgSeparateBandArgument(psi0, psi1, band0, band1, false);
+    CHECK(electron == -0.033012190389772655);
+    CHECK(hole == 0.016668369542462536);
+    CHECK(electron == -detail::sgSeparateBandArgument(psi1, psi0, band1, band0, true));
+    CHECK(hole == -detail::sgSeparateBandArgument(psi1, psi0, band1, band0, false));
+}
+
+TEST_CASE("Separate SG bands linearize both PhuMob population equations",
+          "[element_box_transport][sg_drift]")
+{
+    auto mesh = surfaceMesh();
+    MaterialDatabase materials;
+    DopingModel doping(5);
+    for (Index i = 0; i < 5; ++i)
+        doping.setNodeDoping(i, 1e24 * (i + 1), 1e23);
+    auto mobility = elementLombardiConfig();
+    mobility.model = "phumob_field_lombardi";
+    mobility.highFieldDrivingForce = "quasi_fermi_gradient";
+    mobility.highFieldGradientDiscretization = "element_vertex_partial_layer";
+    BandgapNarrowingConfig narrowing;
+    narrowing.model = "old_slotboom";
+    narrowing.sentaurusSgAffinity_eV = 4.0727403846153845;
+    auto coordinates = scaling();
+    coordinates.stateVariables = "potential_density";
+    CoupledDDAssembler assembler(mesh, materials, doping, constants::Vt_300, mobility,
+        recombinationModelConfig({"none"}), narrowing, {}, {}, {}, coordinates);
+    const VectorXd psi = VectorXd::LinSpaced(5, 0.04, 0.10);
+    VectorXd n = VectorXd::LinSpaced(5, 2e22, 5e22);
+    VectorXd p = VectorXd::LinSpaced(5, 5e21, 2e22);
+    n(3) = p(3) = 0.0; // Oxide-only vertex has no carrier slots.
+    const VectorXd x = assembler.packPopulation(psi, n, p);
+    VectorXd direction(15);
+    direction << 0.01, -0.02, 0.03, -0.01, 0.02,
+        1e21, -2e21, 3e21, 0., -4e21, -1e21, 2e21, -1e21, 0., 4e21;
+    constexpr Real h = 1e-5;
+    const VectorXd derivative = assembler.assembleJacobian(x, {}) * direction;
+    const VectorXd finiteDifference =
+        (assembler.residual(x + h * direction, {}) -
+         assembler.residual(x - h * direction, {})) / (2 * h);
+    for (const int offset : {5, 10}) {
+        CAPTURE(offset);
+        const auto expected = finiteDifference.segment<5>(offset);
+        REQUIRE(expected.norm() > 0.);
+        CHECK((derivative.segment<5>(offset) - expected).norm() / expected.norm() < 3e-5);
     }
 }

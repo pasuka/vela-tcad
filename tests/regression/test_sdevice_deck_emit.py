@@ -78,6 +78,21 @@ def emit(ir: dict, **kwargs):
 
 
 class DeckEmitterTests(unittest.TestCase):
+    def test_global_area_factor_scales_only_voltage_controlled_plt(self):
+        base = '''File {Grid="mesh.grd" Parameter="models.par"}
+            Electrode { {Name="a" Voltage=0} {Name="c" Voltage=0} }
+            Physics { AreaFactor=1e5 Recombination(SRH) }
+            Solve {Coupled {Poisson}
+              Quasistationary(Goal {Name="a" Voltage=1}) {Coupled {Poisson Electron Hole}}}'''
+        ir = parse_cmd_text(base, path_name="area.cmd")
+        result = emit(ir)
+        self.assertEqual(result.stage_plan["outputs"]["area_factor"], 1e5)
+        self.assertEqual(result.decks[-1]["sweep"]["stop"], 1)
+        incompatible = parse_cmd_text(base.replace('Name="a" Voltage=1', 'Name="a" Current=1'),
+                                      path_name="area.cmd")
+        with self.assertRaisesRegex(DeckEmitError, "AreaFactor requires"):
+            emit(incompatible)
+
     def test_element_box_vertex_is_an_explicit_masetti_gradqf_profile(self):
         text = '''File {Grid="mesh.grd" Parameter="models.par"}
             Electrode { {Name="a" Voltage=0} {Name="c" Voltage=0} }
@@ -282,6 +297,147 @@ Material="Silicon" {
             "electron": {"enhancement": 3.46667, "reference_density_cm3": 1e18},
             "hole": {"enhancement": 8.25688, "reference_density_cm3": 2e18},
         }, solver["auger_density_dependence"])
+
+    def test_interface_parallel_high_field_emits_element_transport(self):
+        ir = parse_cmd_text("""
+File { Grid="mesh.grd" Parameter="device.par" }
+Electrode { { Name="source" Voltage=0 } { Name="drain" Voltage=0 } }
+Physics (Material="Silicon") {
+    Mobility(PhuMob HighFieldSaturation(EparallelToInterface) Enormal)
+    Recombination(Avalanche(GradQuasiFermi))
+}
+Math { Iterations=20
+    RefDens_eGradQuasiFermi_EParallelToInterface=1e12
+    RefDens_hGradQuasiFermi_EParallelToInterface_HFS=1e12
+}
+Solve { Coupled { Poisson Electron Hole } }
+""", path_name="device_des.cmd")
+        self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+        self.assertEqual(ir["math"]["grad_qf_interface_hfs_reference_cm3"],
+                         {"electron": 1e12, "hole": 1e12})
+        with tempfile.TemporaryDirectory() as directory:
+            par = Path(directory) / "device.par"
+            par.write_text("""
+Material="Silicon" {
+    PhuMob {
+        mumax_As = 1417
+        n_ref_As = 1e17
+    }
+}
+""", encoding="utf-8")
+            report = emit_materials(par, active_models=active_models_from_ir(ir),
+                                    temperature_K=300, mesh_materials=["Si", "SiO2"],
+                                    allow_lossy=True, effective_models=ir["physics"]["effective"]).report
+        deck = emit(ir, mesh_qualification=qualification(ir, ("Si", "SiO2")), materials_report=report).decks[0]
+        solver = deck["solver"]
+        self.assertEqual(solver["mobility"]["high_field_driving_force"],
+                         "electric_field_parallel_to_interface")
+        self.assertEqual(solver["mobility"]["edge_averaging"], "element_box_phumob")
+        self.assertEqual(solver["region_resolved_interface_assembly"]["transport_edge_geometry"],
+                         "element_box")
+        self.assertEqual(deck["mesh_geometry"]["cell_box_policy"], "average_intersection")
+        self.assertEqual(solver["impact_ionization"]["driving_force"], "quasi_fermi_gradient")
+
+    def test_igbt_bank_rose_has_an_independent_electron_initialization(self):
+        cmd = """
+File { Grid="mesh.grd" Parameter="models.par" }
+Electrode {
+    { Name="collector" Voltage=0 }
+    { Name="emitter" Voltage=0 }
+    { Name="gate" Voltage=0 Barrier=-0.5 }
+}
+Physics { EffectiveIntrinsicDensity(OldSlotboom) }
+Physics (Material="Silicon") {
+    Mobility(PhuMob HighFieldSaturation(EparallelToInterface) Enormal)
+}
+Math { Iterations=12 NotDamped=50 Digits=6 }
+Solve {
+    Coupled { Poisson }
+    Coupled(Iterations=100 LineSearchDamping=1e-4) { Poisson Electron }
+    Coupled { Poisson Electron Hole }
+    Save(FilePrefix="zero")
+    Load(FilePrefix="zero")
+    Quasistationary(Goal { Name="collector" Voltage=0.1 }) {
+        Coupled { Poisson Electron Hole }
+    }
+}
+"""
+        ir = parse_cmd_text(cmd, path_name="device_des.cmd")
+        self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+        with tempfile.TemporaryDirectory() as directory:
+            par = Path(directory) / "models.par"
+            par.write_text("""
+Material="Silicon" {
+    Bandgap {
+        Chi0 = 4.05
+        Eg0 = 1.16964
+        alpha = 4.73e-4
+        beta = 636
+        Tpar = 0
+    }
+    PhuMob {
+        mumax_As = 1417
+        n_ref_As = 1e17
+    }
+}
+""", encoding="utf-8")
+            report = emit_materials(par, active_models=active_models_from_ir(ir),
+                                    temperature_K=300, mesh_materials=["Si", "SiO2"],
+                                    allow_lossy=True, effective_models=ir["physics"]["effective"]).report
+        result = emit(ir, mesh_qualification=qualification(ir, ("Si", "SiO2")), materials_report=report)
+        poisson, reduced, full, restored, sweep = result.decks
+        self.assertEqual(poisson["solver"]["method"], "poisson_only")
+        self.assertEqual(poisson["sweep"]["initialization"],
+                         {"mode": "poisson_block", "poisson_max_iter": 12})
+        self.assertEqual(reduced["solver"]["max_iter"], 100)
+        self.assertTrue(reduced["solver"]["poisson_electron_initialization"])
+        self.assertEqual(reduced["solver"]["bank_rose"],
+                         {"enabled": True, "not_damped": 50, "min_damping": 1e-4})
+        self.assertEqual(reduced["sweep"]["bias_points"], [0.0])
+        for preceding, following in zip(result.decks, result.decks[1:]):
+            self.assertEqual(preceding["sweep"]["write_state_file"],
+                             following["sweep"]["initial_state_file"])
+        self.assertFalse(poisson["solver"]["line_search"])
+        for deck in (full, sweep):
+            self.assertEqual(deck["solver"]["method"], "newton")
+            self.assertEqual(deck["solver"]["max_iter"], 12)
+            self.assertEqual(deck["solver"]["population_linear_defect"], "eft")
+            self.assertEqual(deck["solver"]["contact_boundary_reconstruction"], "legacy_node_local")
+            self.assertAlmostEqual(deck["solver"]["bandgap_narrowing"]["sentaurus_sg_affinity_eV"],
+                                   4.0727403846153845)
+            self.assertNotIn("poisson_electron_initialization", deck["solver"])
+            self.assertNotIn("bank_rose", deck["solver"])
+            self.assertFalse(deck["solver"]["line_search"])
+        self.assertEqual(restored["solver"]["method"], "frozen_state")
+        self.assertEqual(restored["solver"]["state_variables"], "potential_density")
+        self.assertEqual(restored["solver"]["primary_variable_coordinates"], "unit")
+        self.assertEqual(restored["solver"]["coupled_operator"], "legacy")
+        self.assertEqual(restored["sweep"]["initial_state_file"], "zero_des.h5")
+
+        default_math = cmd.replace(" NotDamped=50", "").replace(
+            "Iterations=100 LineSearchDamping=1e-4", "Iterations=100 NotDamped=50 LineSearchDamping=1e-4")
+        global_damping = cmd.replace("NotDamped=50 Digits=6", "NotDamped=50 Digits=6 LineSearchDamping=0.25")
+        sweep_coupled = "        Coupled { Poisson Electron Hole }"
+        for name, source, effective, expected in (
+                ("default", default_math, [1.0, 1000], False),
+                ("global", global_damping, [0.25, 50], True),
+                ("local full step", global_damping.replace(
+                    sweep_coupled, "        Coupled(LineSearchDamping=1 NotDamped=12) { Poisson Electron Hole }"),
+                 [1.0, 12], False),
+                ("local damping", cmd.replace(
+                    sweep_coupled, "        Coupled(LineSearchDamping=0.125) { Poisson Electron Hole }"),
+                 [0.125, 50], True)):
+            with self.subTest(damping=name):
+                parsed = parse_cmd_text(source, path_name="device_des.cmd")
+                self.assertTrue(parsed["verdict"]["accepted"], parsed["errors"])
+                emitted = emit(parsed, mesh_qualification=qualification(parsed, ("Si", "SiO2")),
+                               materials_report=report)
+                self.assertEqual(emitted.decks[1]["solver"]["bank_rose"], reduced["solver"]["bank_rose"])
+                self.assertIs(emitted.decks[-1]["solver"]["line_search"], expected)
+                self.assertNotIn("bank_rose", emitted.decks[-1]["solver"])
+                decisions = [d["value"] for d in emitted.decisions
+                             if d.get("stage") == 4 and d["keyword"] == "LineSearchDamping/NotDamped"]
+                self.assertEqual(decisions, [effective])
 
     def test_pn2d_population_uses_original_physics_and_quasistationary_controls(self):
         root = REPO / "reference_tcad/pn2d_sentaurus2018"
@@ -527,6 +683,34 @@ Material="Silicon" {
         self.assertAlmostEqual(sweep["initial_step"], 0.01)
         self.assertAlmostEqual(sweep["min_step"], 1e-5)
         self.assertAlmostEqual(sweep["max_step"], 2500)
+
+    def test_resistor_qs_coupled_sidecar_uses_newton_step_control(self):
+        ir = parse_cmd_text('''
+            File { Grid="mesh.grd" Parameter="models.par" }
+            Electrode { {Name="collector" Voltage=0 Resist=1e12} {Name="emitter" Voltage=0} }
+            Solve { Coupled { Poisson Electron Hole }
+                    Quasistationary(InitialStep=0.01 MinStep=1e-6 MaxStep=0.1
+                                    Goal {Name="collector" Voltage=1})
+                        { Coupled { Poisson Electron Hole } } }
+        ''', path_name="resistor.cmd")
+        sidecar = {"schema": "vela.sdevice_sidecar.v1", "sentaurus_step_control": True,
+                   "solver": {"method": "newton", "state_variables": "potential_density",
+                              "primary_variable_coordinates": "unit",
+                              "quasi_fermi_reference": "none", "quasi_fermi_update_limit_V": 0.0,
+                              "continuity_row_scaling": {"enabled": False}},
+                   "sweep": {"external_circuit": {
+                       "solver": "coupled_newton", "coupled_linear_solver": "direct_bordered",
+                       "coupled_extended_precision_fallback": True,
+                       "coupled_preserve_contact_potential": True,
+                   }}}
+        result = emit(ir, sidecar=sidecar, mesh_qualification=qualification(ir, ("Si", "SiO2")),
+                      materials_report=material_result(ir, ("Si", "SiO2")).report)
+        sweep = result.decks[1]["sweep"]
+        self.assertEqual(sweep["external_circuit"]["solver"], "coupled_newton")
+        self.assertTrue(sweep["external_circuit"]["coupled_extended_precision_fallback"])
+        self.assertTrue(sweep["external_circuit"]["coupled_preserve_contact_potential"])
+        self.assertEqual(sweep["step_growth_mode"], "newton_iterations")
+        self.assertNotIn("adaptive_outer_continuation", sweep.get("boundary_control", {}))
 
     def setUp(self):
         self.ir = accepted("pn2d_sentaurus2018/pn2d_iv_sdevice.cmd")

@@ -192,6 +192,8 @@ GummelConfig gummelConfigFromJson(const nlohmann::json& json, UnitScalingConfig 
             cfg.bandgapNarrowing.fermiStatisticsCorrection = value.value(
                 "fermi_statistics_correction",
                 cfg.bandgapNarrowing.fermiStatisticsCorrection);
+            if (value.contains("sentaurus_sg_affinity_eV"))
+                throw std::invalid_argument("Separate SG bands require the coupled Newton solver.");
             cfg.bandgapNarrowing.equalNiFluxEvaluation = value.value(
                 "equal_ni_flux_evaluation",
                 cfg.bandgapNarrowing.equalNiFluxEvaluation);
@@ -235,6 +237,15 @@ GummelConfig gummelConfigFromJson(const nlohmann::json& json, UnitScalingConfig 
                 "generation", cfg.impactIonization.generation);
             cfg.impactIonization.currentApproximation = value.value(
                 "current_approximation", cfg.impactIonization.currentApproximation);
+            if (value.contains("sg_vertex_reference_length_um"))
+                cfg.impactIonization.sgVertexReferenceLengthUm = value.at("sg_vertex_reference_length_um").get<Real>();
+            if (value.contains("sg_bernoulli_reference_density_cm3")) {
+                const auto& reference = value.at("sg_bernoulli_reference_density_cm3");
+                if (reference == "material_ni")
+                    cfg.impactIonization.sgBernoulliUseMaterialNi = true;
+                else
+                    cfg.impactIonization.sgBernoulliReferenceDensityCm3 = reference.get<Real>();
+            }
             cfg.impactIonization.currentMagnitudeMode = value.value(
                 "current_magnitude_mode", cfg.impactIonization.currentMagnitudeMode);
             cfg.impactIonization.eparallelFieldRecovery = value.value(
@@ -1247,6 +1258,8 @@ void writeDDSolutionVTK(const std::string& filename,
     const std::unique_ptr<BandgapNarrowing> bgn =
         makeBandgapNarrowingModel(bandgapNarrowingConfig);
     const auto& edgeCells = detail::buildEdgeCellMap(mesh);
+    const std::vector<Material> cellMaterials =
+        detail::buildCellMaterials(mesh, matdb, temperature_K);
     MobilityModelConfig resolvedMobilityConfig = mobilityConfig;
     const bool hasIalMobility = resolvedMobilityConfig.model == "ialmob";
     if (hasIalMobility) {
@@ -1258,15 +1271,15 @@ void writeDDSolutionVTK(const std::string& filename,
     if (isSurfaceMobilityModel(resolvedMobilityConfig)) {
         auto& surface = resolvedMobilityConfig.surface;
         auto* cache = exportTdrVtu ? vtkOptions->surfaceGeometryCache : nullptr;
-        // The exporter selects interfaces without the solver's material table.
-        // Reuse only geometry produced by this path, and leave any geometry
-        // supplied by the caller in place.
+        // Cache geometry only for the legacy exporter interface selection.
+        // Element-local high-field mobility uses the material-aware geometry.
+        const bool materialGeometry = usesElementHighField(resolvedMobilityConfig);
         const bool needsGeometry =
             surface.cellNormalX.size() != mesh.numCells() ||
             surface.cellNormalY.size() != mesh.numCells() ||
             surface.cellDistances.size() != mesh.numCells();
         const bool canCache = cache != nullptr && needsGeometry &&
-            !usesElementDistanceLombardi(resolvedMobilityConfig);
+            !usesElementDistanceLombardi(resolvedMobilityConfig) && !materialGeometry;
         const bool cacheHit = canCache && cache->mesh == &mesh &&
             cache->surfaceRegion == surface.surfaceRegion &&
             cache->surfaceInterface == surface.surfaceInterface;
@@ -1279,7 +1292,7 @@ void writeDDSolutionVTK(const std::string& filename,
         // Normal electric fields still depend on the current potential.
         detail::updateSurfaceMobilityCellGeometry(
             resolvedMobilityConfig, mesh, edgeCells, sol.psi,
-            surface.coordinateFieldFactor);
+            surface.coordinateFieldFactor, materialGeometry ? &cellMaterials : nullptr);
 
         if (canCache && !cacheHit) {
             *cache = {&mesh, surface.surfaceRegion, surface.surfaceInterface,
@@ -1325,8 +1338,6 @@ void writeDDSolutionVTK(const std::string& filename,
         makeImpactIonizationModel(impactIonizationConfig);
     const std::unique_ptr<MobilityModel> mobility =
         makeMobilityModel(resolvedMobilityConfig);
-    const std::vector<Material> cellMaterials =
-        detail::buildCellMaterials(mesh, matdb, temperature_K);
     const auto nodalMobility = [&](Index node, CarrierType carrier, Real drivingField, bool lowField) {
         if (!hasIalMobility)
             return detail::nodeMobility(nodeCells, mesh, doping, *mobility, cellMaterials, node,

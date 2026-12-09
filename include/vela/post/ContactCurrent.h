@@ -1,5 +1,7 @@
 #pragma once
 
+#include "vela/discretization/SgFluxArithmetic.h"
+
 #include "vela/core/PhysicalConstants.h"
 #include "vela/core/Types.h"
 #include "vela/equation/CoupledDDAssembler.h"
@@ -155,6 +157,7 @@ private:
     bool compensatedEqualNiFlux_ = false;
     std::vector<Real> ni_;
     std::vector<Real> intrinsicReference_, niElectron_, niHole_;
+    std::vector<detail::SgBandOffset> sgBandOffsets_;
     std::vector<Real> Nc_;
     std::vector<Real> Nv_;
     CarrierStatisticsConfig carrierStatistics_;

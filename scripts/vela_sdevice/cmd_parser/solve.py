@@ -313,6 +313,24 @@ def active_bank_rose_threshold(stage: dict, math: dict) -> Optional[int]:
     return threshold if threshold is not None and threshold < iterations else None
 
 
+def electron_initialization_stage(stages: List[dict], electrodes: List[dict]) -> Optional[dict]:
+    """Identify a fixed-bias MOS initialization that needs its own carrier stage."""
+    if len(stages) < 3 or len(electrodes) != 3:
+        return None
+    if [s["kind"] for s in stages[:3]] != ["initial"] * 3:
+        return None
+    if [set(s["equations"]) for s in stages[:3]] != [
+            {"Poisson"}, {"Poisson", "Electron"}, {"Poisson", "Electron", "Hole"}]:
+        return None
+    if any(b["statement_index"] != a["statement_index"] + 1 for a, b in zip(stages[:2], stages[1:3])):
+        return None
+    attributes = [e["attributes"] for e in electrodes]
+    if (any(a.get("schottky") or a.get("resist_ohm_um") for a in attributes)
+            or sum("barrier_V" in a or "workfunction_eV" in a for a in attributes) != 1):
+        return None
+    return stages[1]
+
+
 def build_stages(statements: List[dict], current_resolved: str) -> List[dict]:
     stages: List[dict] = []
     prefix = ""

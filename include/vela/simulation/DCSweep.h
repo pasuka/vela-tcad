@@ -367,6 +367,7 @@ struct DCSweepConfig {
     std::vector<Real> mandatoryBiasPoints;
     /// Append electron/hole/total current columns for every mesh contact.
     bool csvAllContacts = false;
+    bool dopingWellCurrent = false;
     std::string csvFile = "dc_sweep.csv";
     std::string initialStateFile;
     std::string writeStateFile;

@@ -1492,18 +1492,21 @@ void writeNewtonStepProbeCsv(const std::filesystem::path& path,
 nlohmann::json runNewtonLinearSystemProbe(const std::string& configFile, const nlohmann::json& cfg)
 {
     const std::string outputProfile = cfg.value("linear_system_output_profile", "full");
-    if (outputProfile != "full" && outputProfile != "solve_only")
-        throw std::runtime_error("linear_system_output_profile must be full or solve_only");
+    if (outputProfile != "full" && outputProfile != "solve_only" &&
+        outputProfile != "frozen_population")
+        throw std::runtime_error(
+            "linear_system_output_profile must be full, solve_only, or frozen_population");
     const auto cfgDir = configDirectory(configFile);
     NewtonProblem problem = loadNewtonProblem(configFile, cfg);
     problem.newton.diagnosticFreezeTransportQfMobility = cfg.value("diagnostic_freeze_transport_qf_mobility", false);
     DDStateCliScope stateScope(problem, cfg, cfgDir);
     const auto state = readExternalState(cfgDir, cfg, problem.mesh.numNodes());
-    const auto result = makeNewtonSolver(problem).evaluateLinearSystem(state);
+    const auto solver = makeNewtonSolver(problem);
     const std::filesystem::path directory = resolvePath(cfgDir, cfg.at("linear_system_output_dir").get<std::string>());
-    // A fresh directory protects previous matrix evidence.
-    if (!std::filesystem::create_directory(directory))
-        throw std::runtime_error("linear-system output directory must be new");
+    const auto createOutputDirectory = [&] {
+        if (!std::filesystem::create_directory(directory))
+            throw std::runtime_error("linear-system output directory must be new");
+    };
     const auto writeMatrix = [&](const char* name, const vela::SparseMatrixd& matrix) {
         std::ofstream out(directory / name);
         out.exceptions(std::ios::badbit | std::ios::failbit);
@@ -1513,6 +1516,34 @@ nlohmann::json runNewtonLinearSystemProbe(const std::string& configFile, const n
             for (vela::SparseMatrixd::InnerIterator it(matrix, col); it; ++it)
                 out << it.row()+1 << ' ' << it.col()+1 << ' ' << it.value() << '\n';
     };
+    if (outputProfile == "frozen_population") {
+        if (problem.newton.stateVariables != "potential_density")
+            throw std::invalid_argument("frozen_population requires potential_density coordinates");
+        const auto contact = cfg.at("contact").get<std::string>();
+        const auto bias = problem.biases.at(contact);
+        const auto system = solver.makeArclengthSystem(contact, 1e-4, false, &state);
+        const auto packed = solver.packArclengthState(state, &state);
+        const auto matrix = system.jacobian(packed, bias);
+        const vela::VectorXd rhs = -system.residual(packed, bias);
+        const auto evaluated = solver.unpackArclengthState(packed, &state);
+        const auto count = evaluated.psi.size();
+        const auto& units = problem.newton.inputScaling.unitSystem();
+        createOutputDirectory();
+        writeMatrix("physical.mtx", matrix);
+        std::ofstream out(directory / "vectors.csv");
+        out.exceptions(std::ios::badbit | std::ios::failbit);
+        out << "index,packed,rhs,potential_V,electrons_m3,holes_m3\n" << std::setprecision(17);
+        for (Eigen::Index i = 0; i < rhs.size(); ++i) {
+            const auto node = i % count;
+            out << i << ',' << packed(i) << ',' << rhs(i) << ',' << evaluated.psi(node) << ','
+                << units.internalConcentrationToM3(evaluated.n(node)) << ','
+                << units.internalConcentrationToM3(evaluated.p(node)) << '\n';
+        }
+        return {{"accepted_updates", 0}, {"qualified", false}, {"output_profile", outputProfile},
+                {"output_directory", directory.string()}, {"bias_V", bias}};
+    }
+    const auto result = solver.evaluateLinearSystem(state);
+    createOutputDirectory();
     if (outputProfile == "full") {
         writeMatrix("physical.mtx", result.physicalJacobian);
         writeMatrix("regularized.mtx", result.regularizedJacobian);
@@ -3301,13 +3332,41 @@ nlohmann::json runPhuMobSourceProbe(const std::string& configFile, const nlohman
     DDStateCliScope scope(problem, cfg, configDirectory(configFile));
     if (!vela::detail::usesPhuMobElementAvalancheSource(problem.newton.impactIonization))
         throw std::invalid_argument("phumob_source_probe requires the PhuMob element avalanche profile.");
-    const auto state = readExternalState(configDirectory(configFile), cfg, problem.mesh.numNodes());
+    const auto cfgDir = configDirectory(configFile);
+    std::optional<vela::BVProbePopulationCoordinates> normalizedPopulation;
+    const bool useArchivedPopulation = cfg.value("phumob_source_probe_use_archived_population", false);
+#ifdef VELA_ENABLE_HDF5_STATE
+    std::optional<vela::StateArchive> archive;
+#endif
+    const auto state = [&] {
+        if (!useArchivedPopulation)
+            return readExternalState(cfgDir, cfg, problem.mesh.numNodes());
+#ifdef VELA_ENABLE_HDF5_STATE
+        const auto& metadata = *vela::activeDDStateArchiveMetadata();
+        archive = vela::readStateArchive(
+            resolvePath(cfgDir, cfg.at("state_file").get<std::string>()), problem.mesh.numNodes(),
+            metadata.at("mesh_sha256").get<std::string>());
+        if (archive->metadata.at("potential_origin_V") != metadata.at("potential_origin_V"))
+            throw std::invalid_argument("HDF5 state reference origin differs; translate the seed explicitly");
+        if (!archive->fields.contains("population_electrons_internal") ||
+            !archive->fields.contains("population_holes_internal"))
+            throw std::invalid_argument("PhuMob SG source probe requires archived population coordinates");
+        normalizedPopulation.emplace(vela::BVProbePopulationCoordinates{
+            archive->fields.at("population_electrons_internal"),
+            archive->fields.at("population_holes_internal"),
+            archive->metadata.at("population_concentration_m3_per_internal").get<vela::Real>()});
+        return vela::restoreDDSolution(*archive, problem.newton.inputScaling);
+#else
+        throw std::invalid_argument("Archived PhuMob population coordinates require HDF5 state support");
+#endif
+    }();
     const auto result = vela::evaluateBVProcessProbe(
         problem.mesh, problem.doping, state, problem.newton.mobility,
         problem.newton.impactIonization, problem.newton.bandgapNarrowing,
         problem.matdb, problem.newton.temperature_K,
-        problem.newton.inputScaling.unitSystem().fieldFromCoordinateDeltaFactor());
-    std::ofstream out(resolvePath(configDirectory(configFile), cfg.at("output_csv").get<std::string>()));
+        problem.newton.inputScaling.unitSystem().fieldFromCoordinateDeltaFactor(),
+        normalizedPopulation ? &*normalizedPopulation : nullptr);
+    std::ofstream out(resolvePath(cfgDir, cfg.at("output_csv").get<std::string>()));
     if (!out) throw std::runtime_error("Cannot open PhuMob source probe output.");
     out << std::setprecision(17)
         << "cell_id,node_id,carrier,contact_adjacent,electric_x,electric_y,qf_gradient_x,qf_gradient_y,"
@@ -3325,7 +3384,8 @@ nlohmann::json runPhuMobSourceProbe(const std::string& configFile, const nlohman
     return {{"records", result.records.size()}, {"source_integral", result.totalSourceIntegral},
             {"newton_updates", 0}, {"qualified", false},
             {"units", "active solver units; source_measure is coordinate area"},
-            {"state_evaluation", "saved physical fields and populations; no contact projection or Newton repacking"},
+            {"state_evaluation", "saved fields; no contact projection or Newton repacking"},
+            {"archived_population_used", useArchivedPopulation},
             {"split_low_components_used", false},
             {"configuration_fingerprint", result.configurationFingerprint}};
 }

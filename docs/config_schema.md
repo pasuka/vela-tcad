@@ -315,7 +315,10 @@ feasibility projection and line search are not applied.
 omits `physical.mtx` and `regularized.mtx`; it retains `stabilized.mtx`,
 `vectors.csv`, replacement rows and all actual assembly/solve operations.
 It changes diagnostic output only, not the direction or acceptance criteria.
-Other profile names are rejected.
+The `frozen_population` profile assembles `physical.mtx` and `vectors.csv`
+from the supplied state with `potential_density` variables at the named
+`contact` bias. It records the packed unknown and unpacked physical fields
+alongside the RHS. It performs no linear solve or Newton update.
 
 Only this probe accepts top-level
 `diagnostic_freeze_transport_qf_mobility: true`. It removes the direct QF-gradient
@@ -469,6 +472,21 @@ Explicit element-box transport and the restricted PhuMob candidate:
   `inherit` (default) or `element_box`. The latter sums only transport-cell
   local coefficients times edge length. It rejects combination with the old
   `transport_edge_coupling` flag or explicit edge ratios.
+- CMD `HighFieldSaturation(EparallelToInterface)` selects
+  `solver.mobility.high_field_driving_force: electric_field_parallel_to_interface`
+  in the classical 300 K Si/SiO2 PhuMob/Enormal element-box profile.
+  At mesh vertices, the distance is measured to the nearest
+  semiconductor–insulator segment. Its P1 triangle gradient defines the
+  element tangential field map used before Canali limiting. The normal used
+  by this discrete map is the same distance gradient as element Enormal.
+  The SG edge assembly and its terminal current extraction use the resulting
+  cell mobilities. The independent avalanche driving force remains the one
+  selected by the CMD.
+- The CMD electron and hole
+  `RefDens_*GradQuasiFermi_EparallelToInterface` settings (with or without
+  `_HFS`) are retained in the execution IR. They are inactive with explicit
+  `EparallelToInterface` saturation. Active GradQuasiFermi interpolation,
+  explicit direction/box selectors, and split-DD state are outside this profile.
 - `solver.mobility.edge_averaging`: `auto` (default), `legacy`, `element_box`,
   `element_box_masetti`, or `element_box_phumob`.
   For Masetti models on Tri3 cells with a nodal doping basis, `auto` evaluates
@@ -744,6 +762,9 @@ Newton numerical and geometry controls added for explicit validation profiles:
   Omitted selects report for native_approx, enforce otherwise. Load, carrier,
   continuity and KCL remain recorded; nonfinite states always reject. Linear
   precision gates are independent and continue to enforce their tolerances.
+  With native_approx and enforced physical acceptance, either stopping branch
+  also requires the Newton load-line residual to satisfy its tolerance when
+  `load_line_convergence_mode` is `enforce`.
 - `solver.population_sg_current`: `quasi_fermi` (default) or experimental
   `band_population`. The latter requires `potential_density` and its qualified
   BVMethods physics. It constructs SG arguments directly from ψ, authoritative
@@ -2177,6 +2198,7 @@ Newton-specific keys:
 - carrier_regularization_scale
 - line_search
 - bank_rose (explicit alternative to backtracking, default disabled)
+- poisson_electron_initialization (fixed-bias Boltzmann Unit population Newton, default disabled)
 - warm_start
 - contact_preprojection
 - contact_boundary_reconstruction
@@ -2252,6 +2274,16 @@ Notes:
   accepted-iterate progress JSON also includes the Bank--Rose trial history.
   Source: Bank and Rose, *Global Approximate Newton Methods* (1981), Section 3,
   [author-hosted paper](https://ccom.ucsd.edu/~reb/m270b/newton.pdf).
+- `poisson_electron_initialization: true` solves Poisson and electron
+  continuity with the hole quasi-Fermi potential anchored to
+  `sweep.initial_state_file`. The hole density follows the Boltzmann relation
+  at every trial and contributes to the potential column of the Jacobian.
+  This mode requires a single fixed-voltage point and the classical Boltzmann
+  Unit population solver. The CMD emitter selects it for the independent
+  `Poisson`, `Poisson Electron`, and full DD initialization sequence on the
+  qualified three-terminal Si/SiO2 PhuMob path. If Bank--Rose can activate in
+  the middle stage, the emitter uses that stage's effective `NotDamped` and
+  maps an explicit nonunit `LineSearchDamping` to the minimum trial damping.
 - `electron_quantum_potential` enables the electron density-gradient quantum
   correction. The object accepts `coupling_mode` (`outer`, the default,
   `frozen` for an imported restart potential, or experimental `monolithic_box`
@@ -3913,6 +3945,14 @@ Output and current fields:
   `contact_<name>_electron_A_per_um`, `contact_<name>_hole_A_per_um` and
   `contact_<name>_total_A_per_um` for every mesh contact (the monitored
   `current_contact` columns are unchanged).
+- `doping_well_current` (default `false`) selects the single-polarity
+  semiconductor component attached to `current_contact`. It requires a
+  dedicated ohmic well and the legacy edge SG operator. The sweep current,
+  current-based stop and coupled load line use the flux across the well
+  boundary and the assembled well sources. The CSV also reports
+  `direct_current_{electron,hole,total}_A_per_um` at that contact. The well
+  output has no drift/diffusion decomposition. The current columns retain
+  Vela's convention `total = electron - hole`.
 - csv_file
 - initial_state_file: optional `vela.state/2` HDF5 file (`.h5`) used as the initial
   `DDSolution` for the first solved bias.
@@ -4940,6 +4980,10 @@ derivative, and the full device JVP error (including the largest-error row).
 It is intended for bounded developer probes because each audited Newton step
 evaluates extra residuals.
 
+An explicit `VELA_LINEAR_SOLVER=umfpack` selects UMFPACK for the
+`direct_bordered` factorization and its refinement solves. Omission retains
+the existing bordered solver selection.
+
 `coupled_state_predictor="tangent"` optionally builds a full-state supply
 tangent at the restart/current state using the bordered Jacobian and RHS
 `[0; target_outer-parent_outer]`; the default is `"none"` (existing behavior).
@@ -4961,6 +5005,12 @@ must reduce the worst componentwise backward error; the result must satisfy
 and nonlinear convergence, line search, physical gates and default profiles
 remain unchanged. This control does not certify the device Jacobian or a BV
 trajectory.
+
+In binary64 Unit population solves with PARDISO, a direction that fails the
+original linear precision gates after refinement is retried with UMFPACK when
+that backend is built and extended precision fallback is disabled. The retry
+uses the same matrix and right-hand side. Both original precision gates must
+pass before Newton can use the direction.
 
 `sweep.external_circuit.coupled_state_predictor: "constant"` explicitly starts
 each coupled target from the last accepted state, suppressing the built-in
@@ -5553,12 +5603,33 @@ For each triangle, the vertex with the largest element box measure is selected
 (ties use the smallest global node ID). Two incident SG edge drops reconstruct
 one current vector. Mobility is evaluated at that vertex, and the constant
 element generation rate is distributed with the existing vertex box measures.
+With a positive `solver.impact_ionization.sg_vertex_reference_length_um`,
+coordinates in micrometers are divided by this reference length before computing
+the absolute determinant of the two unit edge directions at each vertex.
+The vertex with the greatest computed determinant is used for both carriers.
+Exact ties retain the first vertex in the mesh cell's local node order. Use
+`1.0` to evaluate in micrometers. Replaying another mesh processor's rounding
+requires its coordinate normalization and local vertex order. Source
+distribution continues to use the existing vertex box measures.
 The effective-band SG formula uses live positive populations and QF differences:
 `a = log(c_j)-log(c_i) + s*(phi_j-phi_i)/Vt`,
 `f = Vt*c_j*B(a)*expm1(s*(phi_j-phi_i)/Vt)`, with `s=+1` for
 electrons and `s=-1` for holes; the physical particle-current drop is `-s*f`.
 The statistical band correction is represented by the population/QF relation,
 not by adding a generalized-Einstein multiplier to this source formula.
+For a precision comparison on this profile, set
+`solver.impact_ionization.sg_bernoulli_reference_density_cm3` to `"material_ni"`
+to use the cell material's base intrinsic density before bandgap narrowing.
+A positive numeric reference in cm^-3 is also supported for fixed-scale
+comparisons. This evaluates the two paired Bernoulli products with concentrations
+divided by the reference, subtracts them, then restores the concentration unit
+and thermal voltage. The edge argument still comes from Vela's live
+concentrations and quasi-Fermi potentials. The option applies to the avalanche
+source and its Jacobian. Omitting it selects the factorized expression above.
+The fixed-state `phumob_source_probe` can use `phumob_source_probe_use_archived_population: true`
+to read the normalized populations directly from an HDF5 state archive. The
+archive concentration scale must match the source reference exactly. This mode
+applies to the probe; a bias sweep continues to load physical populations.
 By default, all live-population, mobility, field and source derivatives enter
 local AD. For this SG source profile, explicit `source_jacobian: "frozen"`
 omits the avalanche source tangents while retaining the live avalanche residual

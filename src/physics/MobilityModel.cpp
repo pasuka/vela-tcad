@@ -212,10 +212,9 @@ void parseField(const nlohmann::json& json,
 
 void validateHighFieldDrivingForce(const std::string& value)
 {
-    if (value != "electric_field" && value != "quasi_fermi_gradient")
-        throw std::invalid_argument(
-            "mobility.high_field_driving_force must be 'electric_field' or "
-            "'quasi_fermi_gradient'.");
+    if (value != "electric_field" && value != "quasi_fermi_gradient" &&
+        value != "electric_field_parallel_to_interface")
+        throw std::invalid_argument("Unknown mobility.high_field_driving_force: " + value);
 }
 
 void validateHighFieldGradientDiscretization(const std::string& value)
@@ -905,9 +904,13 @@ MobilityModelConfig mobilityModelConfigFromJson(
                            config.carrierCurrentDiscretization != "scharfetter_gummel_edge")))
         throw std::invalid_argument("element_box_vertex requires Masetti field mobility, element_box, SG edge currents and full GradQF derivatives.");
     const bool hfs=config.highFieldGradientDiscretization=="element_vertex_partial_layer";
-    if(hfs != (config.model=="phumob_field_lombardi" && config.edgeAveraging=="element_box_phumob") ||
-       (hfs && (config.highFieldDrivingForce!="quasi_fermi_gradient" || !config.jacobianFieldDerivatives)))
-        throw std::invalid_argument("Element HFS requires its explicit PhuMob/Enormal box profile and complete QF field derivatives");
+    const bool phuMobElement = config.model == "phumob_field_lombardi" &&
+        config.edgeAveraging == "element_box_phumob";
+    if (hfs != phuMobElement ||
+        (hfs && ((config.highFieldDrivingForce != "quasi_fermi_gradient" &&
+                  !config.usesInterfaceParallelHighField()) || !config.jacobianFieldDerivatives)) ||
+        (config.usesInterfaceParallelHighField() && !hfs))
+        throw std::invalid_argument("Element HFS requires a supported PhuMob/Enormal box profile and complete field derivatives");
     const bool elementSurface=config.surface.discretization=="element_distance_gradient";
     if(elementSurface != (config.edgeAveraging=="element_box_phumob" && (config.model=="phumob_lombardi" || config.model=="phumob_field_lombardi")))
         throw std::invalid_argument("Element-box PhuMob Lombardi requires explicit element_distance_gradient surface discretization");

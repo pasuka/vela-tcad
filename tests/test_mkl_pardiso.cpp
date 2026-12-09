@@ -2,6 +2,7 @@
 #include "vela/simulation/CoupledLoadLine.h"
 #include "vela/core/PerformanceProfiler.h"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -68,6 +69,63 @@ TEST_CASE("PARDISO disabled builds reject explicit selection", "[linear_solver][
     REQUIRE((a*solver.solve(a,b)-b).norm()<1e-13);
 }
 #else
+#if defined(VELA_HAS_UMFPACK) && defined(VELA_TEST_MKL_LIBRARY)
+TEST_CASE("Bordered population solve supports explicit UMFPACK and recovers inaccurate PARDISO in double",
+          "[coupled_load_line][pardiso]") {
+    Environment selection("VELA_LINEAR_SOLVER"), library("VELA_MKL_RT_LIBRARY");
+    Environment zero("VELA_TEST_MKL_ZERO_SOLUTION");
+    const std::string backend = GENERATE("pardiso_mkl", "umfpack");
+    selection.set(backend.c_str());
+    library.set(VELA_TEST_MKL_LIBRARY);
+    zero.set("1");
+
+    ArclengthSystem device;
+    device.residual = [](const VectorXd& x, Real v) { return VectorXd::Constant(1, 3.0*x[0]-v); };
+    device.jacobian = [](const VectorXd&, Real) {
+        SparseMatrixd j(1,1);
+        j.insert(0,0) = 3.0;
+        return j;
+    };
+    device.parameterDerivative = [](const VectorXd&, Real) { return VectorXd::Constant(1,-1.0); };
+    device.solveJacobian = [](const VectorXd&, Real, const VectorXd& b, VectorXd& x) {
+        x = b/3.0;
+        return true;
+    };
+    device.prescribedRows = [](const VectorXd&, Real) { return std::vector<int>{}; };
+    device.makeTrial = [](const ArclengthState& before, const VectorXd& dx, Real dv, Real alpha) {
+        return ArclengthTrial{{before.x+alpha*dx, before.lambda+alpha*dv}, alpha, 0, 0};
+    };
+    ArclengthScalarFunctional port;
+    port.value = [](const VectorXd& x, Real) { return 2.0*x[0]; };
+    port.linearize = [](const VectorXd& x, Real) {
+        return ArclengthScalarLinearization{2.0*x[0], VectorXd::Constant(1,2.0), 0.0};
+    };
+    CoupledLoadLineConfig config;
+    config.linearSolver = "direct_bordered";
+    config.lineSearchMode = "full_step";
+    config.minimumOriginalCorrections = 1;
+    config.reportModelQuality = true;
+
+    PerformanceProfiler profiler({true,"unused.json"});
+    ActivePerformanceProfilerScope profile(&profiler);
+    const auto result = CoupledLoadLineNewton(device,port.value,config,port)
+        .solve({VectorXd::Zero(1),0.0},0.7,2.0);
+    INFO(result.failureReason);
+    REQUIRE(result.converged);
+    REQUIRE(std::abs(3.0*result.state.x[0]-result.state.lambda) < 1e-12);
+    REQUIRE(std::abs(result.state.lambda+4.0*result.state.x[0]-0.7) < 1e-12);
+    REQUIRE(result.trace.front().linearGateBackward <= 1e-10);
+    REQUIRE_FALSE(result.trace.front().extendedLinearRefinementUsed);
+    const auto counters = profiler.toJson().at("counters");
+    if (backend == "umfpack") {
+        REQUIRE(counters.at("linear.bordered_umfpack_primary") == 1);
+        REQUIRE_FALSE(counters.contains("linear.bordered_umfpack_recovery_attempts"));
+    } else {
+        REQUIRE(counters.at("linear.bordered_umfpack_recovery_accepted") == 1);
+    }
+}
+#endif
+
 TEST_CASE("Bordered PARDISO solves a nonsymmetric load equation", "[coupled_load_line][pardiso][mkl_runtime]") {
     if (!std::getenv("VELA_MKL_RT_LIBRARY") && !std::getenv("VELA_MKL_RT_DLL"))
         SKIP("Set VELA_MKL_RT_LIBRARY to test installed oneMKL");

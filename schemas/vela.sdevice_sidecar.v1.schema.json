@@ -141,6 +141,7 @@
       "additionalProperties": false,
       "properties": {
         "vtk_fields": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["ElectrostaticPotential", "eDensity", "hDensity", "SpaceCharge", "DopingConcentration"]}, "description": "Explicit basic-state Plot projection, logged with W207. Does not change the CMD, physics, stop rules or output names; omitted fields are not qualified as exported."},
+        "doping_well_current": {"type": "boolean"},
         "diagnostics": {"type": "object", "additionalProperties": true},
         "voltage_to_current": {
           "type": "object",
@@ -200,6 +201,14 @@
                 "report_only",
                 "full_step"
               ]
+            },
+            "coupled_extended_precision_fallback": {
+              "type": "boolean",
+              "description": "Allow wider linear refinement while enforcing the original precision gates."
+            },
+            "coupled_preserve_contact_potential": {
+              "type": "boolean",
+              "description": "Keep contact potential rows in the direct bordered population solve."
             },
             "coupled_update_convergence": {
               "type": "object",

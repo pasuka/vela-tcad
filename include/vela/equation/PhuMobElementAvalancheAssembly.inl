@@ -10,6 +10,59 @@ struct PhuMobElementAvalancheDiagnostics {
     std::array<Real,2> electronSgCurrent{},holeSgCurrent{};
     std::size_t sourceVertex=0;
 };
+
+inline std::size_t phumobFirstMaximumAngleVertex(const DeviceMesh& mesh, const Cell& cell,
+                                                 Real internalLengthToUm, Real referenceLengthUm)
+{
+    std::array<std::array<Real, 2>, 3> point{};
+    for (std::size_t k = 0; k < point.size(); ++k) {
+        const auto& node = mesh.getNode(cell.node_ids[k]);
+        point[k] = {node.x * internalLengthToUm / referenceLengthUm,
+                    node.y * internalLengthToUm / referenceLengthUm};
+    }
+
+    // Compute cyclic unit edges from rounded normalized coordinates.
+    std::array<std::array<Real, 2>, 3> direction{};
+    for (std::size_t k = 0; k < direction.size(); ++k) {
+        const auto& next = point[(k + 1) % 3];
+        const Real dx = next[0] - point[k][0];
+        const Real dy = next[1] - point[k][1];
+        const Real length = std::sqrt(dx * dx + dy * dy);
+        if (!(length > 0.) || !std::isfinite(length))
+            throw std::invalid_argument("Invalid triangle edge after SG vertex length normalization");
+        const Real inverseLength = 1. / length;
+        direction[k] = {dx * inverseLength, dy * inverseLength};
+    }
+
+    // The largest interior angle has the largest absolute unit-edge determinant.
+    // Strict comparison preserves the first local vertex for a floating-point tie.
+    std::size_t best = 0;
+    Real bestScore = -1.;
+    for (std::size_t k = 0; k < direction.size(); ++k) {
+        const auto& a = direction[(k + 2) % 3];
+        const auto& b = direction[k];
+        const Real score = std::abs(a[0] * b[1] - a[1] * b[0]);
+        if (score > bestScore) {
+            bestScore = score;
+            best = k;
+        }
+    }
+    return best;
+}
+
+inline Real phumobSgReferenceDensity(const ImpactIonizationModelConfig& impact,
+                                   const MobilityModelConfig& mobility, const Material& material)
+{
+    if (impact.sgBernoulliUseMaterialNi) {
+        if (!(material.ni > 0.) || !std::isfinite(material.ni))
+            throw std::invalid_argument("PhuMob SG material_ni requires a positive finite base intrinsic density");
+        return material.ni;
+    }
+    return impact.sgBernoulliReferenceDensityCm3
+        ? *impact.sgBernoulliReferenceDensityCm3 * (1e6 / mobility.internalConcentrationToM3)
+        : 0.;
+}
+
 template<class S>
 inline ElementEdgeGssLauxLocalSourceIntegrals<S> phumobElementAvalancheSourceIntegralsLocal(
     const ImpactIonizationModelConfig& impact,const MobilityModelConfig& mobility,
@@ -17,7 +70,9 @@ inline ElementEdgeGssLauxLocalSourceIntegrals<S> phumobElementAvalancheSourceInt
     Index cid,const std::array<S,3>& psi,const std::array<S,3>& fn,const std::array<S,3>& fp,
     const std::array<S,3>& n,const std::array<S,3>& p,
     PhuMobElementAvalancheDiagnostics* diagnostics=nullptr,
-    bool diagnosticFreezeMobilityQfChain=false)
+    bool diagnosticFreezeMobilityQfChain=false,
+    const std::array<S,3>* normalizedElectronDensity=nullptr,
+    const std::array<S,3>* normalizedHoleDensity=nullptr)
 {
     ElementEdgeGssLauxLocalSourceIntegrals<S> out;
     if constexpr (!std::is_same_v<S,Real> && !std::is_same_v<S,Tri3LocalForwardDual>) {
@@ -35,9 +90,13 @@ inline ElementEdgeGssLauxLocalSourceIntegrals<S> phumobElementAvalancheSourceInt
     const auto norm=[&](const auto& g){return localAdNorm2(g[0],g[1])*S(toField);};
     const S en=norm(gn),eh=norm(gh),electric=norm(gp);
     const bool contact=mobility.highFieldCells.at(cid).contact;
+    const bool interfaceParallel = mobility.usesInterfaceParallelHighField();
+    const bool highFieldUsesElectric = interfaceParallel ||
+        (contact && mobility.useElectricFieldAtGradQfContacts(true));
     const auto highField=[&](const std::array<S,3>& qf) {
-        const auto& z=contact && mobility.useElectricFieldAtGradQfContacts(true)?psi:qf;
-        const auto& s=mobility.highFieldCells.at(cid).stencil;
+        const auto& z = highFieldUsesElectric ? psi : qf;
+        const auto& geometry = mobility.highFieldCells.at(cid);
+        const auto& s = interfaceParallel ? geometry.interfaceStencil : geometry.stencil;
         return localAdNorm2((z[1]-z[0])*S(s[0])+(z[2]-z[0])*S(s[2]),
                             (z[1]-z[0])*S(s[1])+(z[2]-z[0])*S(s[3]));
     };
@@ -65,12 +124,22 @@ inline ElementEdgeGssLauxLocalSourceIntegrals<S> phumobElementAvalancheSourceInt
     const auto measures=cellBoxNodeMeasures(mesh,cid);
     const auto& material=materials.at(cid);
     std::size_t best=0;
-    for(std::size_t k=1;k<3;++k)
-        if(measures[k]>measures[best] ||
-           (measures[k]==measures[best] && cell.node_ids[k]<cell.node_ids[best])) best=k;
+    if (sg && impact.sgVertexReferenceLengthUm) {
+        best = phumobFirstMaximumAngleVertex(
+            mesh, cell, mobility.internalLengthToM * 1e6, *impact.sgVertexReferenceLengthUm);
+    } else if (sg) {
+        for(std::size_t k=1;k<3;++k)
+            if(measures[k]>measures[best] ||
+               (measures[k]==measures[best] && cell.node_ids[k]<cell.node_ids[best])) best=k;
+    }
     const Real vt=constants::kb*material.temperature_K.value_or(300.)/constants::q;
-    auto jn=sg?phumobSourceSgVector(mesh,cell,best,n,fn,vt,true):std::array<S,2>{};
-    auto jp=sg?phumobSourceSgVector(mesh,cell,best,p,fp,vt,false):std::array<S,2>{};
+    const Real configuredReference = phumobSgReferenceDensity(impact, mobility, material);
+    const Real referenceDensity = impact.sgBandOffsets && configuredReference == 0.0
+        ? material.ni : configuredReference;
+    auto jn=sg?phumobSourceSgVector(mesh,cell,best,n,fn,vt,true,referenceDensity,
+                                  normalizedElectronDensity,&psi,impact.sgBandOffsets.get()):std::array<S,2>{};
+    auto jp=sg?phumobSourceSgVector(mesh,cell,best,p,fp,vt,false,referenceDensity,
+                                  normalizedHoleDensity,&psi,impact.sgBandOffsets.get()):std::array<S,2>{};
     if(sg && !contact) {
         // Native partial-layer source projects the SG vector as well as alpha's
         // force. Apply the same geometric map to an affine scalar with gradient J.
@@ -108,7 +177,7 @@ inline ElementEdgeGssLauxLocalSourceIntegrals<S> phumobElementAvalancheSourceInt
                 carrier==CarrierType::Electron?mobility.electronField:mobility.holeField,100./mobility.internalFieldToVPerM);
             // Contact HFS is driven by psi, so retain that chain. Also retain
             // population, low-field and normal-field derivatives everywhere.
-            const Real fieldDerivative = diagnosticFreezeMobilityQfChain && !contact
+            const Real fieldDerivative = diagnosticFreezeMobilityQfChain && !contact && !interfaceParallel
                 ? 0. : high.fieldDerivative;
             return S(high.mobility)+S(high.lowDerivative)*(low-S(surface.mobility))+
                 S(fieldDerivative)*(field-S(localAdValue(field)));

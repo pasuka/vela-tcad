@@ -275,6 +275,11 @@ struct LegacyPopulationRuntime::Impl {
 };
 LegacyPopulationRuntime::LegacyPopulationRuntime(const CoupledDDAssembler& a):impl_(std::make_unique<Impl>(a)){}
 LegacyPopulationRuntime::~LegacyPopulationRuntime()=default;
+std::array<Real, 3> LegacyPopulationRuntime::dopingWellContinuity(
+    const VectorXd& y, const std::vector<bool>& well) const
+{
+    return impl_->qf->dopingWellContinuity(impl_->bind(y, {}), well);
+}
 VectorXd LegacyPopulationRuntime::residual(const VectorXd& y,const CoupledDDBoundaryConditions& b)const {
     const auto x=impl_->bind(y,b);return impl_->qf->residual(x,b);
 }

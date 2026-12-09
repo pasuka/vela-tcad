@@ -271,6 +271,7 @@ class PhysicsScope:
         self.fixed_charges: List[dict] = []
         self.temperature_K: Optional[float] = None
         self.temperature_literal: Optional[str] = None
+        self.area_factor: Optional[float] = None
 
     @property
     def is_interface(self) -> bool:
@@ -352,6 +353,10 @@ def _canonicalise_model(model: dict, scope: PhysicsScope, ctx: ParseContext, lin
                 params: dict = {}
                 vela = "solver.mobility.model+=_field"
                 for option in sub:
+                    if a == "highfieldsaturation" and option["name"].lower() == "eparalleltointerface":
+                        params["driving_force"] = "EparallelToInterface"
+                        vela += "; solver.mobility.high_field_driving_force=electric_field_parallel_to_interface"
+                        continue
                     force = _DRIVING_FORCES.get(option["name"].lower())
                     if force is None:
                         ctx.error("E107", _line_of(option, line), section, option["name"], text=option["name"])
@@ -558,8 +563,11 @@ def parse_physics_block(block: Block, ctx: ParseContext) -> PhysicsScope:
                     scope.temperature_K = parse_number(value, "Temperature")
                     scope.temperature_literal = value.value
                 elif head.value.lower() == "areafactor":
-                    if not (is_number(value.value) and float(value.value) == 1.0):
+                    factor = parse_number(value, "AreaFactor")
+                    if not (0.0 < factor < float("inf")) or (scope_kind is not None and factor != 1.0):
                         ctx.error("E106", head.line, section, assignment_text(head, value), key="AreaFactor")
+                    elif scope_kind is None:
+                        scope.area_factor = factor
                 else:
                     ctx.error("E107", head.line, section, head.value, text=head.value)
                 continue
@@ -590,6 +598,8 @@ def combine_physics(scopes: List[PhysicsScope], ctx: ParseContext) -> dict:
             global_scope.effective.update(scope.effective)
             if scope.temperature_K is not None:
                 global_scope.temperature_K = scope.temperature_K
+            if scope.area_factor is not None:
+                global_scope.area_factor = scope.area_factor
     semiconductor_scopes = [s for s in scopes if s.scope is not None and not s.is_interface and not s.is_insulator]
     effective_sets: List[Tuple[PhysicsScope, Dict[str, dict]]] = []
     for scope in semiconductor_scopes:
@@ -622,6 +632,7 @@ def combine_physics(scopes: List[PhysicsScope], ctx: ParseContext) -> dict:
         fixed_charges.extend(scope.fixed_charges)
     return {
         "temperature_K": global_scope.temperature_K if global_scope.temperature_K is not None else 300.0,
+        **({"area_factor": global_scope.area_factor} if global_scope.area_factor not in (None, 1.0) else {}),
         "global": global_scope.models,
         "scoped": [{"scope": s.scope, "target": s.target, "models": s.models, "line": s.line}
                    for s in scopes if s.scope is not None],
@@ -796,6 +807,18 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict) -> None:
                                             "line": key.line, "finding_id": "W102"})
                     ctx.warn("W102", key.line, section, ctx.source.slice(key.start, (value or key).end),
                              kw=f"ErrRef({group[0].value if group else ''})")
+            elif base.removesuffix("_hfs") in {
+                "refdens_egradquasifermi_eparalleltointerface",
+                "refdens_hgradquasifermi_eparalleltointerface",
+            }:
+                density = parse_number(value, name)
+                if negated or group is not None or density < 0:
+                    raise SyntaxIssue("Reference density requires a nonnegative value", key.line, text)
+                carrier = "electron" if base.startswith("refdens_e") else "hole"
+                settings = math.setdefault("grad_qf_interface_hfs_reference_cm3", {})
+                if settings.get(carrier, density) != density:
+                    raise SyntaxIssue("Conflicting interface HFS reference densities", key.line, text)
+                settings[carrier] = density
             elif base == "computegradquasifermiatcontacts":
                 if negated or group is not None or value is None or value.value.lower() != "usequasifermi":
                     raise SyntaxIssue("Expected ComputeGradQuasiFermiAtContacts = UseQuasiFermi", key.line, text)

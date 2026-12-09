@@ -19,6 +19,11 @@ EXPORT void pardiso(void**, const int*, const int*, const int*, const int* phase
     const char* fail = std::getenv("VELA_TEST_MKL_FAIL_PHASE");
     *error = fail && std::atoi(fail) == *phase ? -4 : 0;
     if (*error || *phase != 33) return;
+    if (std::getenv("VELA_TEST_MKL_ZERO_SOLUTION")) {
+        for (int i = 0; i < *n; ++i)
+            static_cast<double*>(x)[i] = 0.0;
+        return;
+    }
     // Tests use a diagonal system only for successful calls to this fixture.
     for (int i = 0; i < *n; ++i)
         static_cast<double*>(x)[i] = static_cast<double*>(b)[i] / static_cast<const double*>(a)[i];

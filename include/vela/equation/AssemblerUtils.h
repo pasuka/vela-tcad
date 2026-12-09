@@ -20,6 +20,7 @@
 #include "vela/equation/PoissonChargeVolume.h"
 #include "vela/equation/Tri3LocalForwardAD.h"
 #include "vela/discretization/ScharfetterGummel.h"
+#include "vela/discretization/SgFluxArithmetic.h"
 #include "vela/discretization/Tri3Operators.h"
 #include "vela/discretization/Tri3CurrentReconstruction.h"
 #include "vela/mesh/DeviceMesh.h"
@@ -1359,10 +1360,15 @@ inline void updateElementHighFieldGeometry(MobilityModelConfig& config,
     const DeviceMesh& mesh,const std::vector<std::vector<Index>>& edgeCells,
     const std::vector<Material>& materials) {
     const bool partialLayer = usesElementHighField(config);
+    const bool interfaceParallel = config.usesInterfaceParallelHighField();
     if ((!partialLayer && !usesMasettiElementHighField(config)) ||
         config.highFieldCells.size() == mesh.numCells()) return;
-    if(!config.jacobianFieldDerivatives || config.highFieldDrivingForce!="quasi_fermi_gradient")
-        throw std::invalid_argument("Element HFS requires full QF derivatives");
+    if (!config.jacobianFieldDerivatives ||
+        (config.highFieldDrivingForce != "quasi_fermi_gradient" && !(partialLayer && interfaceParallel)))
+        throw std::invalid_argument("Element HFS requires a supported driving force and full derivatives");
+    if (interfaceParallel && (config.surface.cellNormalX.size() != mesh.numCells() ||
+                             config.surface.cellNormalY.size() != mesh.numCells()))
+        throw std::invalid_argument("Interface-parallel HFS requires initialized surface geometry");
     const auto cellEdges = partialLayer ? buildCellEdgeMap(edgeCells,mesh)
                                        : std::vector<std::vector<Index>>{};
     const auto contact = contactNodeMask(mesh);
@@ -1378,6 +1384,15 @@ inline void updateElementHighFieldGeometry(MobilityModelConfig& config,
         Real x1=b.x-a.x,y1=b.y-a.y,x2=c.x-a.x,y2=c.y-a.y,det=x1*y2-x2*y1;
         if(det==0.)throw std::invalid_argument("Degenerate HFS cell");
         Point2 g1{y2/det,-x2/det},g2{-y1/det,x1/det};
+        const Real f = config.surface.coordinateFieldFactor;
+        if (interfaceParallel) {
+            // Reuse the P1 gradient of the true interface distance used by
+            // element Enormal. Renormalizing it changes the response at corners.
+            const Point2 normal{config.surface.cellNormalX[cid], config.surface.cellNormalY[cid]};
+            const Point2 h1 = g1 - normal * normal.dot(g1);
+            const Point2 h2 = g2 - normal * normal.dot(g2);
+            out.interfaceStencil = {h1.x()*f, h1.y()*f, h2.x()*f, h2.y()*f};
+        }
         // PartialLayer: intersect all true boundary tangents. A contact vertex
         // overrides the projection and selects the complete electric gradient.
         bool projected=false,corner=false;Point2 tangent=Point2::Zero();
@@ -1391,21 +1406,26 @@ inline void updateElementHighFieldGeometry(MobilityModelConfig& config,
         }
         if(corner){g1.setZero();g2.setZero();}
         else if(projected){g1=tangent*tangent.dot(g1);g2=tangent*tangent.dot(g2);}
-        const Real f=config.surface.coordinateFieldFactor;
         out.stencil={g1.x()*f,g1.y()*f,g2.x()*f,g2.y()*f};
     }
 }
 
-struct ElementHighFieldDrive {Real field=0.;std::array<Real,3> derivative{};bool contact=false;};
+struct ElementHighFieldDrive {
+    Real field = 0.;
+    std::array<Real, 3> derivative{};
+    bool electric = false;
+};
 inline ElementHighFieldDrive elementHighFieldDrive(const MobilityModelConfig& config,
     const DeviceMesh& mesh,Index cid,const VectorXd& psi,const VectorXd* qf) {
     const auto& g=config.highFieldCells.at(cid);const auto& cell=mesh.getCell(cid);
-    const bool useElectric=g.contact && config.useElectricFieldAtGradQfContacts(true);
+    const bool interfaceParallel = config.usesInterfaceParallelHighField();
+    const bool useElectric = interfaceParallel ||
+        (g.contact && config.useElectricFieldAtGradQfContacts(true));
     if(!useElectric && (!qf || qf->size()!=psi.size()))throw std::invalid_argument("Element HFS requires live physical quasi-Fermi potentials");
     const auto& z=useElectric?psi:*qf;auto i=cell.node_ids[0],j=cell.node_ids[1],k=cell.node_ids[2];
-    const auto& s=g.stencil;
+    const auto& s = interfaceParallel ? g.interfaceStencil : g.stencil;
     const auto [gx, gy] = tri3Gradient(std::array<Real, 3>{z(i), z(j), z(k)}, s);
-    ElementHighFieldDrive out;out.contact=useElectric;out.field=std::hypot(gx,gy);
+    ElementHighFieldDrive out;out.electric=useElectric;out.field=std::hypot(gx,gy);
     const bool differentiable = usesMasettiElementHighField(config)
         ? out.field > 0.0 : out.field >= 100. / config.internalFieldToVPerM;
     if (differentiable) {
@@ -1426,7 +1446,6 @@ inline void updateSurfaceMobilityCellGeometry(
 {
     if (!isSurfaceMobilityModel(config))
         return;
-    if(usesElementHighField(config)) {if(!cellMaterials)throw std::invalid_argument("HFS requires material geometry");updateElementHighFieldGeometry(config,mesh,edgeCells,*cellMaterials);}
     if (config.surface.cellNormalX.size() != mesh.numCells() ||
         config.surface.cellNormalY.size() != mesh.numCells() ||
         config.surface.cellDistances.size() != mesh.numCells()) {
@@ -1559,6 +1578,11 @@ inline void updateSurfaceMobilityCellGeometry(
                 }
             }
         }
+    }
+    if (usesElementHighField(config)) {
+        if (!cellMaterials)
+            throw std::invalid_argument("HFS requires material geometry");
+        updateElementHighFieldGeometry(config, mesh, edgeCells, *cellMaterials);
     }
     config.surface.cellNormalFields.assign(
         mesh.numCells(), std::numeric_limits<Real>::quiet_NaN());
@@ -1905,7 +1929,7 @@ inline std::vector<ElementBoxPhuMobDerivative> elementBoxMasettiFieldDerivatives
         for (std::size_t k = 0; k < 3; ++k) {
             const Real derivative = coefficient * response * drive.derivative[k];
             result.push_back({cell.node_ids[k], 0.0, 0.0,
-                drive.contact ? derivative : 0.0, drive.contact ? 0.0 : derivative});
+                drive.electric ? derivative : 0.0, drive.electric ? 0.0 : derivative});
         }
     }
     if (geometry <= 0.0) return {};
@@ -1956,7 +1980,7 @@ inline std::vector<ElementBoxPhuMobDerivative> elementBoxPhuMobDerivatives(
                     hfs=evaluateElementCanali(correction.mobility,drive.field,carrier==CarrierType::Electron?config.electronField:config.holeField,100./config.internalFieldToVPerM);
                     for(int z=0;z<3;++z) {
                         const Real d=static_cast<Real>(weight*hfs.fieldDerivative*drive.derivative[z]);
-                        result.push_back({cell.node_ids[z],0.,0.,drive.contact?d:0.,drive.contact?0.:d});
+                        result.push_back({cell.node_ids[z],0.,0.,drive.electric?d:0.,drive.electric?0.:d});
                     }
                 }
                 derivative.electrons*=correction.bulkDerivative*hfs.lowDerivative;derivative.holes*=correction.bulkDerivative*hfs.lowDerivative;
@@ -2656,6 +2680,21 @@ inline void validateImpactIonizationDrivingForce(const ImpactIonizationModelConf
 {
     const bool observedIal=usesIalElementAvalancheSource(config);
     const bool phumobElement=usesPhuMobElementAvalancheSource(config);
+    if (config.sgVertexReferenceLengthUm) {
+        const Real length = *config.sgVertexReferenceLengthUm;
+        if (config.currentApproximation != "phumob_element_sg_best_vertex" ||
+            !(length > 0.) || !std::isfinite(length))
+            throw std::invalid_argument(std::string(context) +
+                ": sg_vertex_reference_length_um requires a positive finite length and phumob_element_sg_best_vertex");
+    }
+    if (config.sgBernoulliReferenceDensityCm3 || config.sgBernoulliUseMaterialNi) {
+        const Real reference = config.sgBernoulliReferenceDensityCm3.value_or(1.);
+        if (config.currentApproximation != "phumob_element_sg_best_vertex" ||
+            (config.sgBernoulliUseMaterialNi && config.sgBernoulliReferenceDensityCm3) ||
+            !(reference > 0.) || !std::isfinite(reference * 1e6))
+            throw std::invalid_argument(std::string(context) +
+                ": sg_bernoulli_reference_density_cm3 requires a positive finite concentration or material_ni, and phumob_element_sg_best_vertex");
+    }
     const bool laggedPhuMobSgSource =
         config.currentApproximation=="phumob_element_sg_best_vertex" &&
         config.sourceJacobianMode=="frozen";
@@ -6280,6 +6319,30 @@ inline void validateDopingMeshSize(const DeviceMesh& mesh,
     if (doping.numNodes() != mesh.numNodes())
         throw std::invalid_argument(
             context + ": doping model size does not match mesh node count.");
+}
+
+inline std::vector<SgBandOffset> buildSeparateSgBandOffsets(
+    const DeviceMesh& mesh, const DopingModel& doping, const std::vector<Material>& materials,
+    const BandgapNarrowingConfig& config, Real thermalVoltage)
+{
+    if (!config.sentaurusSgAffinity_eV)
+        return {};
+    const Real affinity = *config.sentaurusSgAffinity_eV;
+    if (!std::isfinite(affinity) || affinity <= 0.0 || config.model != "old_slotboom" ||
+        config.fermiStatisticsCorrection || !(thermalVoltage > 0.0))
+        throw std::invalid_argument("Separate SG bands require finite affinity and classical OldSlotboom.");
+    for (const auto& cell : mesh.cells())
+        if (isTransportMaterial(materials.at(cell.id)) &&
+            mesh.getRegion(cell.region_id).material != "Si")
+            throw std::invalid_argument("Separate SG bands require a silicon transport region.");
+    const auto narrowing = makeBandgapNarrowingModel(config);
+    const Real base = affinity / thermalVoltage;
+    std::vector<SgBandOffset> result(mesh.numNodes());
+    for (Index node = 0; node < mesh.numNodes(); ++node) {
+        const Real delta = narrowing->deltaEg(doping.totalImpurity(node), 0.0, 0.0);
+        result[node] = {base + (0.5 * delta) / thermalVoltage, delta / thermalVoltage};
+    }
+    return result;
 }
 
 /// Build per-node effective intrinsic concentration including bandgap narrowing.

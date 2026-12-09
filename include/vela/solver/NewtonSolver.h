@@ -206,6 +206,7 @@ struct NewtonConfig {
     Real populationStepFraction = 0.0; ///< Opt-in global fraction-to-boundary; zero preserves legacy updates.
     bool lineSearch = true;
     BankRoseConfig bankRose{}; ///< Explicit alternative to backtracking; default off.
+    bool poissonElectronInitialization = false; ///< Hold hole quasi-Fermi potential fixed.
     std::string lineSearchMode = "merit"; ///< "merit", "block_filter", or "block_closure_filter".
     Real residualFilterGamma = 1.0e-4;
     Real residualFilterEnvelopeFactor = 2.0;
@@ -1037,6 +1038,16 @@ public:
         const std::string& contactName,
         Real currentScale,
         const DDSolution* referenceState = nullptr) const;
+
+    struct DopingWellCurrent {
+        /// Vela terminal sign convention: total = electron - hole.
+        std::function<std::array<Real, 3>(const VectorXd&)> components;
+        ArclengthScalarFunctional functional;
+        std::size_t nodeCount = 0;
+    };
+
+    DopingWellCurrent makeDopingWellCurrent(const std::string& contactName,
+        Real currentScale, const DDSolution* referenceState = nullptr) const;
 
     /// State-aware terminal residual sum; retains split coordinate tails.
     Real evaluateStateTerminalCurrent(const DDSolution& state,

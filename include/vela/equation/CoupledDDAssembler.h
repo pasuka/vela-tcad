@@ -342,6 +342,7 @@ class CoupledDDAssembler {
     mutable std::shared_ptr<CoupledStateRuntime> coupledStateRuntime_;
     bool bvMethodsEvaluationReuse_ = false;
     std::shared_ptr<CoupledStateRuntime> coupledStateRuntime() const;
+
     struct FixedJacobianData;
 public:
     /// Single-owner sequential cache. Stores no numeric Jacobian or state.
@@ -640,6 +641,11 @@ public:
         const CoupledDDBoundaryConditions& bcs) const;
     Real populationThermalVoltage_V() const { return Vt_; }
     Real continuityResidualScale() const { return scaling_.enabled ? scaling_.C0 * scaling_.D0 : 1.0; }
+
+    /// Integrated electron and hole continuity terms, followed by their
+    /// charge-current combination (hole minus electron). All are unscaled rows.
+    std::array<Real, 3> dopingWellContinuity(
+        const VectorXd& x, const std::vector<bool>& well) const;
     std::string impactIonizationConfigurationFingerprint() const;
     std::string impactIonizationActiveBranchFingerprint(const VectorXd& x) const;
 
@@ -674,7 +680,9 @@ private:
         const CoupledDDBoundaryConditions& bcs,
         const CoupledDDFeedbackStateSubstitution* substitution,
         const CoupledDDAssemblyAuditOptions* audit = nullptr,
-        const experimental::NonlocalPairSources* nonlocal = nullptr) const;
+        const experimental::NonlocalPairSources* nonlocal = nullptr,
+        const std::vector<bool>* terminalWell = nullptr,
+        std::array<Real, 3>* wellContinuity = nullptr) const;
     std::vector<CoupledDDCarrierTermDiagnostic>
     carrierContinuityTermDiagnosticsImpl(
         const VectorXd& x,
@@ -840,6 +848,9 @@ private:
     bool extendedPoissonResidual_ = false;
     std::vector<Real> ni_;
     mutable VectorXd authoritativeElectronDensity_, authoritativeHoleDensity_;
+    Real separateSgBandArgument(Index i, Index j, Real psi0, Real psi1, bool electron) const;
+    Real legacyPopulationContinuityFlux(Index i, Index j, Real psi0, Real psi1,
+        Real population0, Real population1, Real coefficient, bool electron) const;
     bool usesIalPopulationEdgeSg() const {
         return authoritativeElectronDensity_.size() != 0 && !usesFermiDirac_ &&
             mobilityConfig_.model == "ialmob" &&

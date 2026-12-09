@@ -31,6 +31,7 @@ TEMPLATES: Dict[str, Tuple[str, str]] = {
     "W113": (WARNING, "Electrode attribute '{kw}={value}' equals the default and is dropped"),
     "W114": (WARNING, "Physics model '{key}' is recorded as metadata only"),
     "W115": (WARNING, "Math RhsMin is recorded but the native RHS stopping test is not mapped"),
+    "W116": (WARNING, "Thermode boundaries are inactive for an isothermal calculation"),
     "E101": (FATAL, "Workbench preprocessor directive '{text}' is not supported; preprocess the deck first"),
     "E102": (FATAL, "Workbench placeholder '{text}' is not expanded"),
     "E103": (FATAL, "Tcl block '!( ... )!' is not supported"),

@@ -52,16 +52,19 @@ _NUMBER_RE = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
 def build_plt_document(electrodes: Sequence[str],
                        rows: Iterable[Mapping[str, Any]],
                        *,
-                       sign_factor: float = CURRENT_SIGN_FACTOR) -> str:
+                       sign_factor: float = CURRENT_SIGN_FACTOR,
+                       area_factor: float = 1.0) -> str:
     """Render ``rows`` as a DF-ISE xyplot document.
 
     ``rows`` are ``{"time": t, "<electrode>": {<ROW_KEYS>}}`` in Vela units
     (V, A/um).  A ``None`` value declares a quantity as unavailable and is
     written as ``0.0``; missing keys are errors.  Currents are multiplied by
-    ``sign_factor``.
+    ``sign_factor`` and by the device width in micrometers when specified.
     """
     names = validate_electrodes(electrodes)
-    factor = _validated_factor(sign_factor)
+    if not 0.0 < area_factor < math.inf:
+        raise ValueError("AreaFactor must be a positive finite device width")
+    factor = _validated_factor(sign_factor * area_factor)
     datasets = [TIME_DATASET] + [f"{name} {function}" for name in names for function in ELECTRODE_FUNCTIONS]
     functions = [TIME_DATASET] + [function for _ in names for function in ELECTRODE_FUNCTIONS]
 

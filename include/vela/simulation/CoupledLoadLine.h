@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vela/core/ArithmeticPrecision.h"
+#include "vela/core/RuntimeLog.h"
 #include "vela/numerics/BankRose.h"
 #include "vela/simulation/PseudoArclength.h"
 #include "vela/simulation/LoadLineResidual.h"
@@ -573,7 +574,11 @@ public:
                  std::abs(result.loadLineResidual_V) <= config_.loadLineTolerance_V);
             if(iter >= config_.diagnosticMinUpdates && callbacks_.stoppingRule) {
                 const auto reason=callbacks_.stoppingRule(result.state,f,result);
-                if(!reason.empty()) {result.converged=true;result.convergenceReason=reason;return result;}
+                if (!reason.empty() && loadAccepted) {
+                    result.converged = true;
+                    result.convergenceReason = reason;
+                    return result;
+                }
             }
             if (iter >= config_.diagnosticMinUpdates && !callbacks_.stoppingRule && stopping && loadAccepted &&
                 (!system_.convergenceSatisfied || system_.convergenceSatisfied(result.state.x,result.state.lambda))) {
@@ -1559,6 +1564,8 @@ private:
         // Keep the historical default and the explicit QR policy unchanged.
         std::unique_ptr<LinearSolver> localPardiso;
         auto& pardiso=retainedPardiso?*retainedPardiso:localPardiso;
+        std::unique_ptr<LinearSolver> primaryUmfpack;
+        const char* backendOverride = std::getenv("VELA_LINEAR_SOLVER");
         if (config_.linearSolver != "direct_bordered_qr" &&
             LinearSolver::selectedBackend() == "pardiso_mkl") {
             try {
@@ -1570,6 +1577,17 @@ private:
                 recordCandidate("pardiso_mkl", augmented, scaledUpdate);
             } catch (const std::exception& error) {
                 failureReason = std::string("direct bordered PARDISO failed: ") + error.what();
+                return false;
+            }
+        } else if (config_.linearSolver == "direct_bordered" &&
+                   backendOverride && std::string_view(backendOverride) == "umfpack") {
+            try {
+                primaryUmfpack = std::make_unique<LinearSolver>("umfpack");
+                scaledUpdate = primaryUmfpack->solve(augmented, rhs, prescribed);
+                recordCandidate("umfpack", augmented, scaledUpdate);
+                incrementPerformanceCounter("linear.bordered_umfpack_primary");
+            } catch (const std::exception& error) {
+                failureReason = std::string("direct bordered UMFPACK failed: ") + error.what();
                 return false;
             }
         }
@@ -1741,9 +1759,9 @@ private:
                     const VectorXd correctionRhs = -defect.values.cwiseProduct(rowScale);
                     VectorXd correction;
                     try {
-                        const auto& constraints=prescribed;
-                        correction = pardiso ? pardiso->solve(augmented, correctionRhs,constraints)
-                                             : correctionLu.solve(augmented,correctionRhs,constraints);
+                        LinearSolver& refinementSolver = pardiso ? *pardiso
+                            : (primaryUmfpack ? *primaryUmfpack : correctionLu);
+                        correction = refinementSolver.solve(augmented, correctionRhs, prescribed);
                     } catch (const std::exception& error) {
                         failureReason = std::string("direct bordered refinement failed: ") + error.what();
                         return false;
@@ -1765,6 +1783,31 @@ private:
                     reportDefect();
                 }
             }
+#if defined(VELA_HAS_UMFPACK) && !defined(VELA_ARITHMETIC_EXTENDED80)
+            if (pardiso && minimumCorrections > 0 &&
+                !config_.extendedPrecisionFallback && defectScore(defect) > 1.0) {
+                // A fresh binary64 factorization can recover weak rows after
+                // PARDISO refinement stalls. Audit the same bordered equations.
+                incrementPerformanceCounter("linear.bordered_umfpack_recovery_attempts");
+                try {
+                    LinearSolver independent("umfpack");
+                    VectorXd candidate = columnScale.cwiseProduct(
+                        independent.solve(augmented, rhs, prescribed));
+                    auto next = calculateDefect(candidate);
+                    if (defectScore(next) <= 1.0) {
+                        runtimeLogInfo("direct bordered UMFPACK accuracy recovery: PARDISO backward error=" +
+                            diagnosticReal(defect.backwardMax) +
+                            " UMFPACK backward error=" + diagnosticReal(next.backwardMax));
+                        update = std::move(candidate);
+                        defect = std::move(next);
+                        reportDefect();
+                        incrementPerformanceCounter("linear.bordered_umfpack_recovery_accepted");
+                    }
+                } catch (const std::exception&) {
+                    // Keep the audited PARDISO direction and its failure diagnostics.
+                }
+            }
+#endif
             if (config_.extendedPrecisionFallback && defectScore(defect)>1.) {
                 // Re-factor the same equilibrated matrix in a wider type. Keep
                 // affine substitution and public directions binary64, and audit

@@ -9,27 +9,9 @@ namespace vela::experimental {
 // reconstructed through QF. Pairing B(-a)=B(a)+a keeps edge reversal consistent.
 inline std::array<AvJet,2> populationBernoulliPair(const AvJet& x)
 {
-    const auto a=x.value<0.?-x:x;
-    AvJet positive;
-    if(a.value>10.) {
-        const auto e=detail::dualExp(-a);
-        positive=a*e/(AvJet(1)-e);
-    } else if(a.value>.5) {
-        positive=AvJet(1)/((detail::dualExp(a)-AvJet(1))/a);
-    } else {
-        AvJet term(1),sum(1);double d=-.5;
-        for(int k=0;k<1000;++k) {
-            term=term*(a/AvJet(k+1));
-            const auto next=sum+term/AvJet(k+2);
-            const double nd=d-term.value/(k+3);
-            const bool stop=next.value==sum.value && nd==d;
-            sum=next;d=nd;if(stop)break;
-        }
-        positive=AvJet(1)/sum;
-    }
-    const auto negative=positive+a;
-    return x.value<0.?std::array<AvJet,2>{negative,positive}
-                     :std::array<AvJet,2>{positive,negative};
+    return detail::sgBernoulliPair(x, x.value, [](const AvJet& argument) {
+        return detail::dualExp(argument);
+    });
 }
 
 inline AvJet populationLogGamma(const AvJet& density,double dos)

@@ -199,6 +199,7 @@
       "additionalProperties": false,
       "properties": {
         "temperature_K": {"type": "number", "exclusiveMinimum": 0, "description": "Physics{Temperature=} or the 300 K default."},
+        "area_factor": {"type": "number", "exclusiveMinimum": 0},
         "global": {
           "type": "array",
           "description": "Models written in the unscoped Physics{} block, verbatim (aliases not resolved).",
@@ -308,6 +309,14 @@
       "properties": {
         "iterations": {"type": "integer", "minimum": 1, "default": 50},
         "grad_qf_contact_field": {"enum": ["electric_field", "quasi_fermi_gradient"], "default": "electric_field"},
+        "grad_qf_interface_hfs_reference_cm3": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "electron": {"type": "number", "minimum": 0},
+            "hole": {"type": "number", "minimum": 0}
+          }
+        },
         "arithmetic_precision": {"enum": ["double", "extended80"], "default": "double"},
         "compute_doping_concentration": {"type": "boolean"},
         "line_search_damping": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},

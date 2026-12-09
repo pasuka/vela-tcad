@@ -51,6 +51,7 @@
       "additionalProperties": false,
       "properties": {
         "log": {"type": "string"},
+        "area_factor": {"type": "number", "exclusiveMinimum": 0, "description": "Width in micrometers for terminal PLT currents."},
         "final_vtu": {"type": "string"},
         "pvd": {"type": "string"},
         "plot_final_only": {"type": "boolean", "description": "--plot-final-only: do not write a .vtu per accepted bias point."},

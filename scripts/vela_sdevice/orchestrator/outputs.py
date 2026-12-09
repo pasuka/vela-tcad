@@ -87,7 +87,8 @@ class OutputPublisher:
             self.stage_rows = rows
             path = self._path(stage["current_file"])
             prior = self.completed_rows.get(stage["current_file"], [])
-            text = build_plt_document(names, prior + selected)
+            text = build_plt_document(
+                names, prior + selected, area_factor=self.result.stage_plan["outputs"].get("area_factor", 1.0))
             signature = (index, text)
             if signature != self.last_signature:
                 write_plt_atomic(path, text)

@@ -335,3 +335,54 @@ TEST_CASE("Legacy Newton keeps its physical Jacobian for dilute populations",
     CHECK(system.jacobian(packed, .006).coeff(10, 10) != 0.);
     CHECK_NOTHROW(solver.solve(state));
 }
+
+TEST_CASE("Electron initialization holds hole quasi-Fermi potential fixed through Bank-Rose",
+          "[legacy_population][bank_rose]")
+{
+    const int notDamped = GENERATE(0, 50);
+    auto mesh = populationMesh();
+    MaterialDatabase materials;
+    DopingModel doping(mesh.numNodes());
+    for (Index i = 0; i < mesh.numNodes(); ++i)
+        doping.setNodeDoping(i, 1e22, 0.);
+
+    UnitScalingConfig scaling(UnitScalingMode::UnitScaling);
+    scaling.physicalUnitSystem = PhysicalUnitSystem::legacySI();
+    auto config = newtonConfigFromJson({
+        {"coupled_operator", "legacy"},
+        {"carrier_statistics", {{"model", "boltzmann"}}},
+        {"state_variables", "potential_density"},
+        {"primary_variable_coordinates", "unit"},
+        {"population_stopping_rule", "native_approx"},
+        {"line_search", false}
+    }, scaling);
+    const std::unordered_map<std::string, Real> biases{{"source", 0.}, {"drain", 0.}};
+    DDSolution guess;
+    guess.psi = VectorXd::Constant(4, .3);
+    guess.phin = guess.phip = VectorXd::Zero(4);
+    guess.n = VectorXd::Constant(4, 1e22);
+    guess.p = VectorXd::Constant(4, 1e10);
+    NewtonSolver poisson(mesh, materials, doping, biases, config);
+    const auto equilibrium = poisson.solvePoissonOnly(guess);
+    REQUIRE(equilibrium.converged);
+
+    auto seed = equilibrium.solution;
+    constexpr Real perturbation_V = .002;
+    seed.psi[2] += perturbation_V;
+    seed.phip[2] += perturbation_V;
+    seed.phin[2] += perturbation_V - constants::Vt_300*std::log(1.01);
+    seed.n[2] *= 1.01;
+    config.poissonElectronInitialization = true;
+    config.bankRose.enabled = true;
+    config.bankRose.notDamped = notDamped;
+    config.diagnostics = true;
+    const auto result = NewtonSolver(mesh, materials, doping, biases, config).solve(seed);
+    INFO(result.failureDiagnostics.failureReason);
+    REQUIRE(result.converged);
+    REQUIRE_FALSE(result.trace.empty());
+    CHECK(result.trace.front().event == (notDamped == 0 ? "population_bank_rose" : "potential_density"));
+    CHECK(result.finalResidualNorm < result.initialResidualNorm);
+    CHECK(result.solution.psi[2] != seed.psi[2]);
+    CHECK(result.solution.p[2] != seed.p[2]);
+    CHECK((result.solution.phip - seed.phip).cwiseAbs().maxCoeff() < 1e-13);
+}

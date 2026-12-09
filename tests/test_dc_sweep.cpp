@@ -5003,6 +5003,7 @@ TEST_CASE("DCSweep: poisson_block initialization writes runtime artifacts", "[dc
 TEST_CASE("DCSweep: nonlinear Poisson initialization closes equilibrium before handoff",
           "[dc_sweep][poisson_initialization]")
 {
+    const bool poissonOnly = GENERATE(false, true);
     const auto dir = makeUniqueSweepDir();
     const ScopedDirectoryCleanup cleanup{dir};
     std::filesystem::create_directories(dir);
@@ -5011,9 +5012,11 @@ TEST_CASE("DCSweep: nonlinear Poisson initialization closes equilibrium before h
         {"start", 0.0}, {"stop", 0.0}, {"step", 0.25}, {"write_vtk", false},
         {"initialization", {{"mode", "poisson_block"}, {"poisson_max_iter", 100},
                             {"write_state_file", "equilibrium.h5"}}}
-    }, {{"method", "newton"}, {"reltol", 1.0e-8}});
+    }, {{"method", poissonOnly ? "poisson_only" : "newton"}, {"reltol", 1.0e-8}});
     // Unequal doping prevents the symmetric interior from already being a root.
     auto cfg = nlohmann::json::parse(std::ifstream(cfgPath));
+    if (poissonOnly)
+        cfg["sweep"]["bias_points"] = {0.0};
     cfg["doping"][0]["donors"] = 2.0e23;
     std::ofstream(cfgPath) << cfg.dump(2);
     const auto result = DCSweep{}.runWithResult(cfgPath.string());
@@ -5023,6 +5026,8 @@ TEST_CASE("DCSweep: nonlinear Poisson initialization closes equilibrium before h
     const auto report = nlohmann::json::parse(reportFile);
     REQUIRE(report.at("converged").get<bool>());
     REQUIRE(report.at("iterations").get<int>() > 1);
+    if (poissonOnly)
+        CHECK(result.points.front().newtonIterations == report.at("iterations").get<int>());
     REQUIRE(report.at("final_block_residuals").at("psi").get<Real>() < 1.0e-6);
     REQUIRE(report.at("final_block_residuals").at("phin").get<Real>() < 1.0e-8);
     REQUIRE(report.at("final_block_residuals").at("phip").get<Real>() < 1.0e-8);

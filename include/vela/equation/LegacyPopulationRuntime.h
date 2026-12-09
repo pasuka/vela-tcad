@@ -10,6 +10,8 @@ class LegacyPopulationRuntime final : public CoupledStateRuntime {
 public:
     explicit LegacyPopulationRuntime(const CoupledDDAssembler&);
     ~LegacyPopulationRuntime() override;
+    std::array<Real, 3> dopingWellContinuity(
+        const VectorXd&, const std::vector<bool>&) const;
     VectorXd transportResidual(const VectorXd&) const override;
     SparseMatrixd transportJacobian(const VectorXd&) const override;
     VectorXd residual(const VectorXd&,const CoupledDDBoundaryConditions&) const override;

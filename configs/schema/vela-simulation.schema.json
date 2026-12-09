@@ -288,6 +288,7 @@
         "require_end_to_end_precision": {"type": "boolean", "default": false},
         "primary_variable_coordinates": {"enum": ["unit", "physical"], "description": "Population Newton coordinates; default unit for BVMethods population state, physical is the explicit rollback."},
         "compensated_population_state": {"type": "boolean", "default": false},
+        "poisson_electron_initialization": {"type": "boolean", "default": false, "description": "Fixed-bias Boltzmann Unit population initialization with the hole quasi-Fermi potential anchored to the starting state."},
         "population_stopping_rule": {"enum": ["native_approx", "legacy"], "description": "Population default native_approx is E<1 OR a valid calibrated mapped RHS<1e-5; unsupported mappings never authorize RHS stopping."},
         "population_update_convergence": {
           "type": "object",
@@ -345,6 +346,18 @@
         "impact_ionization": {
           "additionalProperties": true,
           "properties": {
+            "sg_vertex_reference_length_um": {
+              "description": "Enables the strict maximum-angle rule in the PhuMob element SG avalanche source. Coordinates are divided by this length in micrometers. Exact ties retain the first local vertex.",
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "sg_bernoulli_reference_density_cm3": {
+              "description": "Concentration unit for paired Bernoulli rounding in the PhuMob element SG avalanche source. Use material_ni for the base material intrinsic concentration.",
+              "oneOf": [
+                {"type": "number", "exclusiveMinimum": 0},
+                {"const": "material_ni"}
+              ]
+            },
             "coupling_mode": {
               "enum": [
                 "self_consistent",
@@ -500,6 +513,11 @@
         "current_contact": {
           "minLength": 1,
           "type": "string"
+        },
+        "doping_well_current": {
+          "description": "Use the selected ohmic contact's connected doping well for DC current and the coupled load line.",
+          "type": "boolean",
+          "default": false
         },
         "diagnostics": {
           "additionalProperties": true,
@@ -693,6 +711,9 @@
               "maximum": 3
             },
             "coupled_extended_precision_fallback": {
+              "type": "boolean"
+            },
+            "coupled_preserve_contact_potential": {
               "type": "boolean"
             },
             "coupled_state_predictor": {

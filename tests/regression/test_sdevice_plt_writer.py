@@ -61,6 +61,20 @@ def sample_rows() -> list[dict]:
     ]
 
 
+class AreaFactorTest(unittest.TestCase):
+    def test_scales_all_terminal_currents_and_preserves_voltage(self) -> None:
+        original = sample_rows()
+        text = plt.build_plt_document(ELECTRODES, original, area_factor=1e5)
+        names, scaled = plt.read_plt_document(text)
+        self.assertEqual(names, ELECTRODES)
+        for result, source in zip(scaled, original):
+            self.assertEqual(result["time"], source["time"])
+            for name in names:
+                for quantity, value in source[name].items():
+                    multiplier = 1e5 if quantity.endswith("_A_per_um") else 1.0
+                    self.assertEqual(result[name][quantity], value * multiplier)
+
+
 # Header layout of the archived Sentaurus current file
 # (tests/regression/test_sentaurus_import_tools.py, ``pn2d_0v.plt``), reduced to
 # the five functions this library writes.

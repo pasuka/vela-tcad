@@ -4,6 +4,7 @@
 #include "vela/physics/CarrierStatistics.h"
 #include "vela/core/UnitScaling.h"
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace vela {
@@ -24,6 +25,8 @@ struct BandgapNarrowingConfig {
     /// combined with Fermi statistics.  This remains opt-in so existing Vela
     /// calibration decks retain their previous semantics.
     bool fermiStatisticsCorrection = false;
+    /// Enable separate normalized band differences for classical silicon SG transport.
+    std::optional<Real> sentaurusSgAffinity_eV;
 };
 
 class BandgapNarrowing {

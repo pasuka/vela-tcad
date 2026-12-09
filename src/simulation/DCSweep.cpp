@@ -1798,6 +1798,7 @@ DCSweepConfig dcSweepConfigFromJson(const nlohmann::json& cfg,
     sweep.mandatoryBiasPoints.insert(sweep.mandatoryBiasPoints.end(),
         sweep.vtkBiasPoints.begin(), sweep.vtkBiasPoints.end());
     sweep.csvAllContacts = j.value("csv_all_contacts", sweep.csvAllContacts);
+    sweep.dopingWellCurrent = j.value("doping_well_current", false);
     sweep.initialStateFile = j.value("initial_state_file", std::string{});
     sweep.writeStateFile = j.value("write_state_file", std::string{});
     sweep.frozenStateComputeCurrent =
@@ -3615,12 +3616,30 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
         solverCfg.value("state_variables", std::string{"potential_quasi_fermi"}) == "potential_density";
     const bool frozenLegacyPopulation = populationCoordinates && solverMethod == SolverMethod::FrozenState &&
         solverCfg.value("coupled_operator", std::string{"legacy"}) == "legacy";
+    if (sweep.dopingWellCurrent &&
+        ((solverMethod != SolverMethod::Newton &&
+          !(frozenLegacyPopulation && sweep.frozenStateComputeCurrent)) ||
+         (sweep.externalResistor.enabled && sweep.externalResistor.solver != "coupled_newton") ||
+         sweep.voltageToCurrent.enabled || !sweep.fixedCurrentContact.empty() ||
+         sweep.continuation.arclength.enabled))
+        throw std::invalid_argument(
+            "Doping-well current requires Newton voltage control, coupled load line, or legacy population replay");
     if (populationCoordinates && solverMethod != SolverMethod::Newton &&
         solverMethod != SolverMethod::PoissonOnly && !frozenLegacyPopulation)
         throw std::invalid_argument("DCSweep: population coordinates require Newton, Poisson initialization, or legacy frozen replay");
     if (solverMethod == SolverMethod::FrozenState && sweep.initialStateFile.empty()) {
         throw std::invalid_argument(
             "DCSweep: solver.method='frozen_state' requires sweep.initial_state_file.");
+    }
+    if (solverCfg.value("poisson_electron_initialization", false) &&
+        (solverMethod != SolverMethod::Newton || sweep.initialStateFile.empty() ||
+         sweep.start != sweep.stop || sweep.biasPoints.size() != 1 ||
+         sweep.biasPoints.front() != sweep.start || sweep.externalResistor.enabled ||
+         sweep.voltageToCurrent.enabled || sweep.continuation.arclength.enabled ||
+         !sweep.fixedCurrentContact.empty())) {
+        throw std::invalid_argument(
+            "DCSweep: poisson_electron_initialization requires a single fixed-voltage "
+            "Newton point with a preceding state file");
     }
     const HybridHandoffConfig hybrid = solverMethod == SolverMethod::GummelNewton
         ? hybridHandoffConfigFromJson(solverCfg)
@@ -3957,6 +3976,10 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
     ContactCurrent contactCurrent(mesh, matdb, doping, mobilityConfig, temperature_K,
                                   ddScaling, sweepBgnConfig, sweepCarrierStatistics,
                                   sweepQuantumPotential);
+    std::optional<NewtonSolver> wellOutputSolver;
+    if (sweep.dopingWellCurrent && !sweep.externalResistor.enabled)
+        wellOutputSolver.emplace(mesh, matdb, doping, baseBiases, newton,
+            fixedChargeSpecs, sheetChargeSpecs, contactSpecs);
     CoupledDDAssembler terminalCurrentResidualAssembler(
         mesh,
         matdb,
@@ -4031,6 +4054,11 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
         header.push_back("current_hole_A_per_um");
         header.push_back("current_hole_drift_A_per_um");
         header.push_back("current_hole_diffusion_A_per_um");
+    }
+    if (sweep.dopingWellCurrent) {
+        header.push_back("direct_current_electron_A_per_um");
+        header.push_back("direct_current_hole_A_per_um");
+        header.push_back("direct_current_total_A_per_um");
     }
     const bool boundaryControlEnabled =
         sweep.externalResistor.enabled || sweep.voltageToCurrent.enabled;
@@ -4888,6 +4916,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
     int vtkIndex = 0;
 
     struct SolvePointAttempt {
+        std::optional<std::array<Real, 3>> wellCurrents;
         std::optional<Real> fixedCurrentVoltage;
         int fixedCurrentDeviceSolves = 0;
         int fixedCurrentNewtonIterations = 0;
@@ -5067,6 +5096,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
         }
     }
 
+    std::optional<NewtonResult> singlePointPoisson;
     auto solveDevicePoint = [&](Real voltage,
                                 const DDSolution* initial,
                                 bool allowContactCurrentQfFloorCapture,
@@ -5158,13 +5188,17 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             } else if (solverMethod == SolverMethod::PoissonOnly) {
                 // Sentaurus ABA initializes with a coupled equilibrium solve,
                 // then advances bias with only the nonlinear Poisson equation.
-                NewtonResult result = initial != nullptr
-                    ? runNewtonPoissonOnly(
-                          mesh, matdb, doping, biases, *initial, newton,
-                          fixedChargeSpecs, sheetChargeSpecs, contactSpecs)
-                    : runNewton(
-                          mesh, matdb, doping, biases, newton,
-                          fixedChargeSpecs, sheetChargeSpecs, contactSpecs);
+                NewtonResult result;
+                if (singlePointPoisson && voltage == sweep.start && !fixedCurrentVoltage) {
+                    result = std::move(*singlePointPoisson);
+                    singlePointPoisson.reset();
+                } else {
+                    result = initial != nullptr
+                        ? runNewtonPoissonOnly(mesh, matdb, doping, biases, *initial, newton,
+                            fixedChargeSpecs, sheetChargeSpecs, contactSpecs)
+                        : runNewton(mesh, matdb, doping, biases, newton,
+                            fixedChargeSpecs, sheetChargeSpecs, contactSpecs);
+                }
                 solverConverged = result.converged;
                 attempt.solverMethod = "poisson_only";
                 attempt.gummelIterations = 0;
@@ -5946,6 +5980,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             baseBiases.at(sweep.fixedCurrentContact) = *attempt.fixedCurrentVoltage;
         }
         ContactCurrentResult current{};
+        std::optional<std::array<Real, 3>> directCurrent;
         ContactCurrentDetailedResult currentDetailed{};
         const DDSolution& sol = attempt.solution;
         std::optional<MobilityModelConfig> preparedMobility;
@@ -5988,6 +6023,21 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                     ? recordContactCurrent.computeDetailed(
                           sol, sweep.currentContact, attempt.contactCurrentOverrides).totals
                     : recordContactCurrent.compute(sol, sweep.currentContact);
+            }
+            if (sweep.dopingWellCurrent) {
+                directCurrent = std::array<Real, 3>{
+                    current.electronCurrent, current.holeCurrent, current.totalCurrent};
+                auto wellCurrents = attempt.wellCurrents;
+                if (!wellCurrents && wellOutputSolver) {
+                    const auto well = wellOutputSolver->makeDopingWellCurrent(
+                        sweep.currentContact, ddScaling.currentDensityLineIntegralFactor, &sol);
+                    wellCurrents = well.components(wellOutputSolver->packArclengthState(sol, &sol));
+                }
+                if (!wellCurrents)
+                    throw std::logic_error("Accepted point is missing its doping-well current");
+                const Real unavailable = std::numeric_limits<Real>::quiet_NaN();
+                current = {(*wellCurrents)[0], unavailable, unavailable,
+                           (*wellCurrents)[1], unavailable, unavailable, (*wellCurrents)[2]};
             }
         }
 
@@ -7052,6 +7102,12 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             row.push_back(formatReal(currentPerInternalDepthToAPerUm(sweep.scaling, point.holeDriftCurrent)));
             row.push_back(formatReal(currentPerInternalDepthToAPerUm(sweep.scaling, point.holeDiffusionCurrent)));
         }
+        if (sweep.dopingWellCurrent) {
+            for (std::size_t carrier = 0; carrier < 3; ++carrier)
+                row.push_back(directCurrent
+                    ? formatReal(currentPerInternalDepthToAPerUm(sweep.scaling, (*directCurrent)[carrier]))
+                    : "");
+        }
         if (boundaryControlEnabled) {
             row.push_back(point.boundaryControlMode);
             row.push_back(formatReal(point.innerVoltage_V));
@@ -7841,8 +7897,6 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
         if (converged && bvProcessProbeCsv != nullptr) {
             auto probeMobilityConfig = recordMobilityConfig;
             if (detail::usesPhuMobElementAvalancheSource(sweepImpactIonizationConfig)) {
-                detail::updateElementHighFieldGeometry(
-                    probeMobilityConfig, mesh, sweepEdgeCells, sweepCellMaterials);
                 detail::updateSurfaceMobilityCellGeometry(
                     probeMobilityConfig, mesh, sweepEdgeCells, sol.psi,
                     fieldFactor, &sweepCellMaterials);
@@ -8285,7 +8339,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             NewtonSolver poissonInitializer(
                 mesh, matdb, doping, initializationBiases, poissonConfig,
                 fixedChargeSpecs, sheetChargeSpecs, contactSpecs);
-            const NewtonResult poisson =
+            NewtonResult poisson =
                 poissonInitializer.solvePoissonOnly(initialization.coldInitial);
             const std::filesystem::path csvPath(sweep.csvFile);
             const auto reportPath = csvPath.parent_path() /
@@ -8314,6 +8368,13 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                     poisson.failureDiagnostics.failureReason);
             initialization.poissonBlockInitial = poisson.solution;
             initialization.poissonBlockResiduals = poisson.finalBlockNorms;
+            // An independent cold Poisson stage already solved its only bias.
+            // Publish that result and retain its iteration history.
+            if (solverMethod == SolverMethod::PoissonOnly && sweep.biasPoints.size() == 1 &&
+                sweep.start == initialBias && sweep.stop == initialBias &&
+                !sweep.externalResistor.enabled && !sweep.voltageToCurrent.enabled &&
+                !sweep.continuation.arclength.enabled && sweep.fixedCurrentContact.empty())
+                singlePointPoisson = std::move(poisson);
         }
         initialState = std::make_unique<DDSolution>(initialization.poissonBlockInitial);
         if (!sweep.initialization.writeStateFile.empty())
@@ -8863,6 +8924,8 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             const bool approximateNative=newton.stateVariables=="potential_density" && newton.populationStoppingRule=="native_approx";
             const bool enforcePhysicalAcceptance=sweep.externalResistor.physicalAcceptanceMode=="enforce" ||
                 (sweep.externalResistor.physicalAcceptanceMode=="auto" && !approximateNative);
+            if (approximateNative && !enforcePhysicalAcceptance)
+                coupledConfig.enforceLoadLineConvergence = false;
             if(populationUnit)coupledConfig.minimumOriginalCorrections=1;
             if(approximateNative && coupledConfig.updateConvergence.mode=="off")coupledConfig.updateConvergence.mode="report";
             DensityUpdateErrorEvaluator coupledUpdateError;
@@ -8874,10 +8937,17 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 currentPerInternalDepthToAPerUm(
                     sweep.scaling,
                     ddScaling.currentDensityLineIntegralFactor);
-            ArclengthScalarFunctional coupledCurrent =
-                coupledDeviceSolver.makeArclengthContactCurrentFunctional(
-                    sweep.currentContact, coupledCurrentScale,
-                    &coupledReferenceState);
+            std::optional<NewtonSolver::DopingWellCurrent> coupledWell;
+            if (sweep.dopingWellCurrent) {
+                coupledWell = coupledDeviceSolver.makeDopingWellCurrent(
+                    sweep.currentContact, coupledCurrentScale, &coupledReferenceState);
+                runtimeLogInfo("external_circuit: doping_well_contact=" + sweep.currentContact +
+                    " nodes=" + std::to_string(coupledWell->nodeCount));
+            }
+            ArclengthScalarFunctional coupledCurrent = coupledWell
+                ? coupledWell->functional
+                : coupledDeviceSolver.makeArclengthContactCurrentFunctional(
+                      sweep.currentContact, coupledCurrentScale, &coupledReferenceState);
             const auto coupledCurrentValue = coupledCurrent.value;
             const auto experimentResidual=coupledDeviceSystem.residual;
             const auto nativeMapping=coupledDeviceSolver.approximateNativeRhsScales();
@@ -9092,6 +9162,9 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                             if (contact.name == sweep.currentContact)
                                 actualDirectedCurrent = sweep.externalResistor.currentDirection * current;
                         }
+                        if (coupledWell)
+                            actualDirectedCurrent = coupledCurrentValue(
+                                pendingCoupled.state.x, pendingCoupled.state.lambda);
                         const Real kclLimit = std::max(Real{1e-12},
                             Real{1e-5} * std::abs(actualDirectedCurrent));
                         const bool rowsPass = !pendingConvergence.carrierRows.enforced ||
@@ -9327,6 +9400,13 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 SolvePointAttempt attempt;
                 attempt.ok = true;
                 attempt.solution = coupledStateUnpacker(pendingCoupled.state.x);
+                if (coupledWell) {
+                    attempt.wellCurrents = coupledWell->components(pendingCoupled.state.x);
+                    const Real scale = sweep.externalResistor.currentDirection *
+                        currentPerInternalDepthToAPerUm(sweep.scaling, 1.0);
+                    for (Real& current : *attempt.wellCurrents)
+                        current /= scale;
+                }
                 attempt.solverMethod = "coupled_load_line_newton";
                 attempt.handoffStage = "coupled_load_line_newton";
                 attempt.newtonIterations = pendingCoupled.iterations;

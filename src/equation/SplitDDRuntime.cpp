@@ -497,6 +497,8 @@ DDSolution predictSplitDDState(const DDSolution& previous,const DDSolution& curr
 void CoupledDDAssembler::enableSplitDDState(bool enabled) {splitDDEnabled_=enabled;splitRuntime_.reset();}
 std::shared_ptr<SplitDDRuntime> CoupledDDAssembler::splitRuntime() const {
     if(!splitDDEnabled_)return {};
+    if (mobilityConfig_.usesInterfaceParallelHighField())
+        throw std::invalid_argument("Split DD does not support interface-parallel high-field mobility");
     if(!splitRuntime_)splitRuntime_=buildSplitRuntime();return splitRuntime_;
 }
 std::shared_ptr<SplitDDRuntime> CoupledDDAssembler::buildSplitRuntime() const {

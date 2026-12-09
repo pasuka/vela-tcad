@@ -21,12 +21,13 @@ from .lexer import LexError, Source, decode_bytes, normalise_text
 from .sections import (PhysicsScope, combine_physics, default_math, parse_current_plot_block,
                        parse_electrode_block, parse_file_block, parse_math_block, parse_physics_block,
                        parse_plot_block, skeleton_files)
-from .solve import active_bank_rose_threshold, build_analysis, build_stages, parse_solve_block
-from .syntax import ParseContext, SyntaxIssue, group_blocks, is_number
+from .solve import (active_bank_rose_threshold, build_analysis, build_stages,
+                    electron_initialization_stage, parse_solve_block)
+from .syntax import ParseContext, SyntaxIssue, TokenStream, group_blocks, is_number, parse_number
 
 SCHEMA_ID = "vela.sentaurus_execution_ir.v2"
 SYNTAX_VERSION = "T-2022.03"
-_UNSUPPORTED_SECTIONS = {"thermode", "system", "device", "optics", "transient", "acsource", "accoupled",
+_UNSUPPORTED_SECTIONS = {"system", "device", "optics", "transient", "acsource", "accoupled",
                          "montecarlo", "ldp", "plugin"}
 
 __all__ = ["parse_cmd_file", "parse_cmd_text", "SCHEMA_ID", "SYNTAX_VERSION"]
@@ -85,6 +86,8 @@ def parse_cmd_text(text: str, *, path_name: str, arithmetic_input: Optional[dict
                 parse_math_block(block, ctx, math)
             elif name == "solve":
                 statements.extend(parse_solve_block(block, ctx))
+            elif name == "thermode":
+                _record_isothermal_thermode(block, ctx)
             elif name in _UNSUPPORTED_SECTIONS:
                 ctx.error("E105", block.name.line, None, header, name=block.name.value)
             else:
@@ -105,13 +108,13 @@ def parse_cmd_text(text: str, *, path_name: str, arithmetic_input: Optional[dict
             (s.temperature_literal for s in reversed(physics_scopes)
              if s.scope is None and s.temperature_literal is not None), "300")
     stages = build_stages(statements, files["current"]["resolved"])
-    # The emitter has the mesh, material and solver information needed to
-    # qualify Bank-Rose for the Schottky population path.
+    # The emitter qualifies candidate paths against the actual mesh and physics.
     schottky_candidate = (len(electrodes) == 2
                           and sum(bool(e["attributes"].get("schottky")) for e in electrodes) == 1)
+    electron_initialization = electron_initialization_stage(stages, electrodes)
     for stage in stages:
         threshold = active_bank_rose_threshold(stage, math)
-        if threshold is not None and not schottky_candidate:
+        if threshold is not None and not schottky_candidate and stage is not electron_initialization:
             line = statements[stage["statement_index"]]["line"]
             ctx.error("E120", line, "Solve", source.line_text(line),
                       value=threshold, iterations=stage["iterations"] or math["iterations"] or 100)
@@ -136,6 +139,33 @@ def parse_cmd_text(text: str, *, path_name: str, arithmetic_input: Optional[dict
         "stages": stages,
         "analysis": analysis,
     }
+
+
+def _record_isothermal_thermode(block, ctx: ParseContext) -> None:
+    # Active heat equations and thermodynamic transport are rejected by Solve
+    # and Physics independently of whether a boundary block is present.
+    stream = TokenStream(block.body, ctx.source)
+    try:
+        while not stream.at_end():
+            _, body, _ = stream.take_group()
+            boundary = TokenStream(body, ctx.source)
+            values = {}
+            while not boundary.at_end():
+                key = boundary.next()
+                name = key.value.lower()
+                boundary.expect_punct("=")
+                value = boundary.take_value()
+                if name not in ("name", "temperature", "surfaceresistance") or name in values:
+                    raise SyntaxIssue("unsupported or duplicate Thermode attribute", key.line, key.value)
+                values[name] = value.value if name == "name" else parse_number(value, key.value)
+            if (not values.get("name") or not 0.0 < values.get("temperature", 0.0) < float("inf")
+                    or not 0.0 <= values.get("surfaceresistance", 0.0) < float("inf")):
+                raise SyntaxIssue("Thermode requires a name, positive temperature and nonnegative resistance",
+                                  block.name.line, block.name.value)
+    except SyntaxIssue as issue:
+        ctx.syntax_error(issue, "Thermode")
+        return
+    ctx.warn("W116", block.name.line, "Thermode", block.name.value)
 
 
 def _verdict(preprocessor_findings: List[dict], errors: List[dict]) -> dict:

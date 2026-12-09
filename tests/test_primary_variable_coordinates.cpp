@@ -83,6 +83,7 @@ TEST_CASE("Unavailable native RHS mapping cannot authorize stopping without a va
     auto s=linearPopulationSystem();auto p=linearPort();
     CoupledLoadLineConfig c;c.linearSolver="direct_bordered";c.lineSearchMode="full_step";c.maxIterations=1;
     c.equationTolerance=1e-30;
+    c.enforceLoadLineConvergence=false;
     ArclengthState seed{VectorXd(3),1.};seed.x<<1.,1e20,.01;
     DensityUpdateErrorEvaluator metric=[](const VectorXd&,const VectorXd&,const VectorXd&,Real,Real){DensityUpdateError e;e.valid=false;e.rms=0.;return e;};
     auto result=PopulationCoordinateNewton(s,p.value,c,p,metric,refs(),false,true,{}).solve(seed,10.,1e7);
@@ -92,6 +93,50 @@ TEST_CASE("Unavailable native RHS mapping cannot authorize stopping without a va
     REQUIRE(result.converged);REQUIRE(result.convergenceReason=="native_approx_update");
     REQUIRE(std::isnan(result.trace.back().mappedRhsNorm));
     REQUIRE_FALSE(ApproximateNativeRhsScales{}.available());
+}
+
+TEST_CASE("Native population updates respect the enforced load-line tolerance",
+          "[coupled_load_line][primary_coordinates]") {
+    const auto system = linearPopulationSystem();
+    ArclengthScalarFunctional port;
+    port.value = [](const VectorXd&, Real voltage) { return 1e-7 * voltage * voltage; };
+    port.linearize = [](const VectorXd& state, Real voltage) {
+        ArclengthScalarLinearization result;
+        result.stateDerivative = VectorXd::Zero(state.size());
+        result.parameterDerivative = 2e-7 * voltage;
+        return result;
+    };
+    const DensityUpdateErrorEvaluator metric =
+        [](const VectorXd&, const VectorXd&, const VectorXd&, Real, Real) {
+            DensityUpdateError error;
+            error.valid = true;
+            error.rms = 0.5;
+            return error;
+        };
+    CoupledLoadLineConfig config;
+    config.linearSolver = "direct_bordered";
+    config.lineSearchMode = "full_step";
+    config.applyDeviceUpdateLimit = false;
+    config.applyVoltageUpdateLimit = false;
+    config.maxIterations = 8;
+    ArclengthState seed{VectorXd(3), 1.};
+    seed.x << 1., 2e20, .03;
+
+    config.enforceLoadLineConvergence = false;
+    const auto report = PopulationCoordinateNewton(
+        system, port.value, config, port, metric, refs(), true, true).solve(seed, 10., 1e7);
+    INFO(report.failureReason);
+    REQUIRE(report.converged);
+    REQUIRE(report.iterations == 1);
+    REQUIRE(std::abs(report.loadLineResidual_V) > config.loadLineTolerance_V);
+
+    config.enforceLoadLineConvergence = true;
+    const auto enforce = PopulationCoordinateNewton(
+        system, port.value, config, port, metric, refs(), true, true).solve(seed, 10., 1e7);
+    INFO(enforce.failureReason);
+    REQUIRE(enforce.converged);
+    REQUIRE(enforce.iterations > report.iterations);
+    REQUIRE(std::abs(enforce.loadLineResidual_V) <= config.loadLineTolerance_V);
 }
 
 TEST_CASE("Unit stopping and physical audit share exact assemblies within one target only",

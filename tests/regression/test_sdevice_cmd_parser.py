@@ -141,8 +141,17 @@ class FailClosedTest(unittest.TestCase):
 
     def test_unsupported_section_E105(self) -> None:
         ir = self.findings(deck(extra='Thermode {\n  { Name="a" Temperature=300 }\n}\nSystem {\n  Vsource_pset v1 (a 0) { dc = 0 }\n}\n'))
-        self.assert_fatal(ir, "E105", 17, "Thermode")
+        self.assertIn("W116", [warning["id"] for warning in ir["warnings"]])
         self.assert_fatal(ir, "E105", 20, "System")
+
+    def test_isothermal_thermode_and_global_area_factor(self) -> None:
+        boundary = 'Thermode {{Name="a" Temperature=300 SurfaceResistance=5e-4}}\n'
+        ir = self.findings(deck(physics="Recombination(SRH) AreaFactor=1e5", extra=boundary))
+        self.assertTrue(ir["verdict"]["accepted"])
+        self.assertEqual(ir["physics"]["area_factor"], 1e5)
+        self.assertIn("W116", [warning["id"] for warning in ir["warnings"]])
+        active = self.findings(deck(physics="Thermodynamic", extra=boundary))
+        self.assertIn("E106", active["verdict"]["fatal_ids"])
 
     def test_unsupported_math_controls_fail_closed(self) -> None:
         for keyword in ("AvalDensGradQF", "ElementVolumeAvalanche", "AvalFlatElementExclusion",

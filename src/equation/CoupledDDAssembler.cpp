@@ -7,6 +7,7 @@
 #include "vela/equation/experimental/PopulationCapture.h"
 #include "vela/equation/experimental/AssemblyAudit.h"
 #include "vela/equation/SplitDDRuntime.h"
+#include "vela/equation/LegacyPopulationRuntime.h"
 #include "vela/equation/BvMethodsCoupledRuntime.h"
 #include "vela/equation/CoupledDDAssembler.h"
 #include "vela/solver/SlotPopulationNumerics.h"
@@ -540,6 +541,18 @@ CoupledDDAssembler::CoupledDDAssembler(
     if (mobilityConfig_.usesCellLocalHighField())
         mobilityConfig_.surface.coordinateFieldFactor =
             scaling_.enabled ? scaling_.fieldFromCoordinateDeltaFactor : 1.0;
+    // LegacyPopulationRuntime assembles through a quasi-Fermi-coordinate view
+    // bound to the authoritative electron and hole populations.
+    if (bandgapNarrowingConfig_.sentaurusSgAffinity_eV) {
+        if (scaling_.coupledOperator != "legacy" || usesFermiDirac_ || electronQuantumPotentialConfig_.enabled ||
+            mobilityConfig_.carrierCurrentDiscretization != "scharfetter_gummel_edge" ||
+            mobilityConfig_.edgeAveraging != "element_box_phumob")
+            throw std::invalid_argument("Separate SG bands require classical PhuMob population transport.");
+        impactIonizationConfig_.sgBandOffsets =
+            std::make_shared<const std::vector<detail::SgBandOffset>>(
+                detail::buildSeparateSgBandOffsets(mesh_, doping_, cellMaterials_,
+                                                   bandgapNarrowingConfig_, Vt_));
+    }
     if (carrierStatistics_.sgFormulation == FermiSgFormulation::EffectivePotential &&
         (carrierStatistics_.model != "fermi_dirac" ||
          (scaling_.coupledOperator == "legacy" && impactIonizationEnabled_)))
@@ -2849,12 +2862,28 @@ CoupledDDAssembler::poissonTermDiagnosticsImpl(
     return terms;
 }
 
+std::array<Real, 3> CoupledDDAssembler::dopingWellContinuity(
+    const VectorXd& x, const std::vector<bool>& well) const
+{
+    if (well.size() != mesh_.numNodes() ||
+        usesBvMethodsOperator() || splitRuntime() ||
+        mobilityConfig_.carrierCurrentDiscretization == "element_qf_gradient")
+        throw std::invalid_argument("Doping-well current requires the legacy edge SG operator");
+    if (const auto population = std::dynamic_pointer_cast<LegacyPopulationRuntime>(coupledStateRuntime()))
+        return population->dopingWellContinuity(x, well);
+    std::array<Real, 3> continuity{};
+    residualImpl(x, {}, nullptr, nullptr, nullptr, &well, &continuity);
+    return continuity;
+}
+
 VectorXd CoupledDDAssembler::residualImpl(
     const VectorXd& state,
     const CoupledDDBoundaryConditions& bcs,
     const CoupledDDFeedbackStateSubstitution* substitution,
     const CoupledDDAssemblyAuditOptions* audit,
-    const experimental::NonlocalPairSources* nonlocal) const
+    const experimental::NonlocalPairSources* nonlocal,
+    const std::vector<bool>* terminalWell,
+    std::array<Real, 3>* wellContinuity) const
 {
     if (mobilityConfig_.model == "ialmob" && substitution != nullptr)
         throw std::invalid_argument("IALMob feedback-substitution diagnostics are not qualified");
@@ -3117,6 +3146,13 @@ VectorXd CoupledDDAssembler::residualImpl(
     };
     std::vector<bool> hasElectronContribution(static_cast<std::size_t>(N), false);
     std::vector<bool> hasHoleContribution(static_cast<std::size_t>(N), false);
+    std::array<Real, 2> wellFlux{}, wellFluxCompensation{};
+    Real wellSource = 0.0;
+    Real wellSourceCompensation = 0.0;
+    const auto addWellSource = [&](Index node, Real value) {
+        if (terminalWell && (*terminalWell)[node])
+            addCompensated(wellSource, wellSourceCompensation, value);
+    };
 
     const auto& edgeCells = edgeCells_;
     const auto& poissonChargeVol = poissonChargeVol_;
@@ -3132,6 +3168,8 @@ VectorXd CoupledDDAssembler::residualImpl(
 
         const int i = static_cast<int>(edge.n0);
         const int j = static_cast<int>(edge.n1);
+        const int wellOrientation = terminalWell
+            ? int((*terminalWell)[i]) - int((*terminalWell)[j]) : 0;
         const Real psi_i = x(psiOffset() + i) * potentialScale;
         const Real psi_j = x(psiOffset() + j) * potentialScale;
         const Real electronPsi_i = electronTransportPotential(edge.n0, psi_i);
@@ -3213,10 +3251,10 @@ VectorXd CoupledDDAssembler::residualImpl(
                     n(i), n(j), sgPopulationEdgeDrift(x(psiOffset() + i), x(psiOffset() + j),
                         potentialScale, Vt_, niElectron_[idxI], niElectron_[idxJ], bgnEnabled_),
                     Vt_, coef, 0., 0., 0.);
-            } else if (usesLegacyPopulationState() && !electronQuantumPotentialConfig_.enabled) {
-                nFlux = sgBoltzmannPopulationContinuityFlux(
-                    n(i), n(j), ni_[idxI], ni_[idxJ],
-                    dpsi, Vt_, coef, bgnEnabled_);
+            } else if (impactIonizationConfig_.sgBandOffsets ||
+                       (usesLegacyPopulationState() && !electronQuantumPotentialConfig_.enabled)) {
+                nFlux = legacyPopulationContinuityFlux(idxI, idxJ, psi_i, psi_j,
+                    n(i), n(j), coef, true);
             } else {
                 nFlux = sgElectronBoltzmannContinuityFlux(
                     niElectron_[idxI], niElectron_[idxJ],
@@ -3228,6 +3266,8 @@ VectorXd CoupledDDAssembler::residualImpl(
             }
             add(phinOffset() + i, nFlux);
             add(phinOffset() + j, -(nFlux));
+            if (wellOrientation)
+                addCompensated(wellFlux[0], wellFluxCompensation[0], wellOrientation * nFlux);
         }
 
         const Real mup = frozenTransportMobility
@@ -3258,10 +3298,9 @@ VectorXd CoupledDDAssembler::residualImpl(
                     p(i), p(j), sgPopulationEdgeDrift(x(psiOffset() + i), x(psiOffset() + j),
                         -potentialScale, Vt_, niHole_[idxI], niHole_[idxJ], bgnEnabled_),
                     Vt_, coef, 0., 0., 0.);
-            } else if (usesLegacyPopulationState()) {
-                pFlux = sgBoltzmannPopulationContinuityFlux(
-                    p(i), p(j), ni_[idxI], ni_[idxJ],
-                    -dpsi, Vt_, coef, bgnEnabled_);
+            } else if (impactIonizationConfig_.sgBandOffsets || usesLegacyPopulationState()) {
+                pFlux = legacyPopulationContinuityFlux(idxI, idxJ, psi_i, psi_j,
+                    p(i), p(j), coef, false);
             } else {
                 pFlux = sgHoleBoltzmannContinuityFlux(
                     niHole_[idxI], niHole_[idxJ],
@@ -3273,6 +3312,8 @@ VectorXd CoupledDDAssembler::residualImpl(
             }
             add(phipOffset() + i, pFlux);
             add(phipOffset() + j, -(pFlux));
+            if (wellOrientation)
+                addCompensated(wellFlux[1], wellFluxCompensation[1], wellOrientation * pFlux);
         }
     }
 
@@ -3401,6 +3442,7 @@ VectorXd CoupledDDAssembler::residualImpl(
             if (R != 0.0) {
                 add(phinOffset() + ii, R * recombinationVol_[i] * sourceIntegralFactor);
                 add(phipOffset() + ii, R * recombinationVol_[i] * sourceIntegralFactor);
+                addWellSource(i, R * recombinationVol_[i] * sourceIntegralFactor);
                 hasElectronContribution[static_cast<std::size_t>(ii)] = true;
                 hasHoleContribution[static_cast<std::size_t>(ii)] = true;
             }
@@ -3411,6 +3453,7 @@ VectorXd CoupledDDAssembler::residualImpl(
             if (source != 0.0) {
                 add(phinOffset() + ii, -(source));
                 add(phipOffset() + ii, -(source));
+                addWellSource(i, -source);
                 hasElectronContribution[static_cast<std::size_t>(ii)] = true;
                 hasHoleContribution[static_cast<std::size_t>(ii)] = true;
             }
@@ -3434,6 +3477,7 @@ VectorXd CoupledDDAssembler::residualImpl(
             if (source != 0.0) {
                 add(phinOffset() + ii, -(source));
                 add(phipOffset() + ii, -(source));
+                addWellSource(i, -source);
                 hasElectronContribution[static_cast<std::size_t>(ii)] = true;
                 hasHoleContribution[static_cast<std::size_t>(ii)] = true;
             }
@@ -3456,10 +3500,21 @@ VectorXd CoupledDDAssembler::residualImpl(
             if (G != 0.0) {
                 add(phinOffset() + ii, -(G * vol_[i] * sourceIntegralFactor));
                 add(phipOffset() + ii, -(G * vol_[i] * sourceIntegralFactor));
+                addWellSource(i, -(G * vol_[i] * sourceIntegralFactor));
                 hasElectronContribution[static_cast<std::size_t>(ii)] = true;
                 hasHoleContribution[static_cast<std::size_t>(ii)] = true;
             }
         }
+    }
+
+    if (wellContinuity) {
+        const Real source = wellSource + wellSourceCompensation;
+        for (std::size_t carrier = 0; carrier < wellFlux.size(); ++carrier)
+            (*wellContinuity)[carrier] = wellFlux[carrier] + wellFluxCompensation[carrier] + source;
+        (*wellContinuity)[2] = static_cast<Real>(
+            (static_cast<ArithmeticReal>(wellFlux[1]) - wellFlux[0]) +
+            (static_cast<ArithmeticReal>(wellFluxCompensation[1]) - wellFluxCompensation[0]));
+        return {};
     }
 
     // Both continuity rows use outward particle flux. A positive excess
@@ -3907,10 +3962,10 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
                     n(i), n(j), sgPopulationEdgeDrift(x(psiOffset() + i), x(psiOffset() + j),
                         potentialScale, Vt_, niElectron_[idxI], niElectron_[idxJ], bgnEnabled_),
                     Vt_, coef, 0., 0., 0.);
-            } else if (usesLegacyPopulationState() && !electronQuantumPotentialConfig_.enabled) {
-                nFlux = sgBoltzmannPopulationContinuityFlux(
-                    n(i), n(j), ni_[idxI], ni_[idxJ],
-                    dpsi, Vt_, coef, bgnEnabled_);
+            } else if (impactIonizationConfig_.sgBandOffsets ||
+                       (usesLegacyPopulationState() && !electronQuantumPotentialConfig_.enabled)) {
+                nFlux = legacyPopulationContinuityFlux(idxI, idxJ, psi_i, psi_j,
+                    n(i), n(j), coef, true);
             } else {
                 nFlux = sgElectronBoltzmannContinuityFlux(
                     niElectron_[idxI], niElectron_[idxJ],
@@ -3949,10 +4004,9 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
                     p(i), p(j), sgPopulationEdgeDrift(x(psiOffset() + i), x(psiOffset() + j),
                         -potentialScale, Vt_, niHole_[idxI], niHole_[idxJ], bgnEnabled_),
                     Vt_, coef, 0., 0., 0.);
-            } else if (usesLegacyPopulationState()) {
-                pFlux = sgBoltzmannPopulationContinuityFlux(
-                    p(i), p(j), ni_[idxI], ni_[idxJ],
-                    -dpsi, Vt_, coef, bgnEnabled_);
+            } else if (impactIonizationConfig_.sgBandOffsets || usesLegacyPopulationState()) {
+                pFlux = legacyPopulationContinuityFlux(idxI, idxJ, psi_i, psi_j,
+                    p(i), p(j), coef, false);
             } else {
                 pFlux = sgHoleBoltzmannContinuityFlux(
                     niHole_[idxI], niHole_[idxJ],
@@ -4357,10 +4411,10 @@ CoupledDDAssembler::sgEdgeFluxDiagnostics(
                     n(i), n(j), sgPopulationEdgeDrift(x(psiOffset() + i), x(psiOffset() + j),
                         potentialScale, Vt_, niElectron_[idxI], niElectron_[idxJ], bgnEnabled_),
                     Vt_, coef, 0., 0., 0.);
-            } else if (usesLegacyPopulationState() && !electronQuantumPotentialConfig_.enabled) {
-                nFlux = sgBoltzmannPopulationContinuityFlux(
-                    n(i), n(j), ni_[idxI], ni_[idxJ],
-                    dpsi, Vt_, coef, bgnEnabled_);
+            } else if (impactIonizationConfig_.sgBandOffsets ||
+                       (usesLegacyPopulationState() && !electronQuantumPotentialConfig_.enabled)) {
+                nFlux = legacyPopulationContinuityFlux(idxI, idxJ, psi_i, psi_j,
+                    n(i), n(j), coef, true);
             } else {
                 nFlux = sgElectronBoltzmannContinuityFlux(
                     niElectron_[idxI], niElectron_[idxJ],
@@ -4395,10 +4449,10 @@ CoupledDDAssembler::sgEdgeFluxDiagnostics(
                         n(i), n(j), sgPopulationEdgeDrift(x(psiOffset() + i), x(psiOffset() + j),
                             potentialScale, Vt_, niElectron_[idxI], niElectron_[idxJ], bgnEnabled_),
                         Vt_, unitCoef, 0., 0., 0.);
-            } else if (usesLegacyPopulationState() && !electronQuantumPotentialConfig_.enabled) {
-                    nFluxPerInternalCouple = sgBoltzmannPopulationContinuityFlux(
-                        n(i), n(j), ni_[idxI], ni_[idxJ],
-                        dpsi, Vt_, unitCoef, bgnEnabled_);
+            } else if (impactIonizationConfig_.sgBandOffsets ||
+                       (usesLegacyPopulationState() && !electronQuantumPotentialConfig_.enabled)) {
+                    nFluxPerInternalCouple = legacyPopulationContinuityFlux(idxI, idxJ, psi_i, psi_j,
+                    n(i), n(j), unitCoef, true);
                 } else {
                     nFluxPerInternalCouple =
                         sgElectronContinuityFluxFromQuasiFermiVariableNi(
@@ -4428,10 +4482,9 @@ CoupledDDAssembler::sgEdgeFluxDiagnostics(
                     p(i), p(j), sgPopulationEdgeDrift(x(psiOffset() + i), x(psiOffset() + j),
                         -potentialScale, Vt_, niHole_[idxI], niHole_[idxJ], bgnEnabled_),
                     Vt_, coef, 0., 0., 0.);
-            } else if (usesLegacyPopulationState()) {
-                pFlux = sgBoltzmannPopulationContinuityFlux(
-                    p(i), p(j), ni_[idxI], ni_[idxJ],
-                    -dpsi, Vt_, coef, bgnEnabled_);
+            } else if (impactIonizationConfig_.sgBandOffsets || usesLegacyPopulationState()) {
+                pFlux = legacyPopulationContinuityFlux(idxI, idxJ, psi_i, psi_j,
+                    p(i), p(j), coef, false);
             } else {
                 pFlux = sgHoleBoltzmannContinuityFlux(
                     niHole_[idxI], niHole_[idxJ],
@@ -4462,10 +4515,10 @@ CoupledDDAssembler::sgEdgeFluxDiagnostics(
                         p(i), p(j), sgPopulationEdgeDrift(x(psiOffset() + i), x(psiOffset() + j),
                             -potentialScale, Vt_, niHole_[idxI], niHole_[idxJ], bgnEnabled_),
                         Vt_, unitCoef, 0., 0., 0.);
-            } else if (usesLegacyPopulationState() && !electronQuantumPotentialConfig_.enabled) {
-                    pFluxPerInternalCouple = sgBoltzmannPopulationContinuityFlux(
-                        p(i), p(j), ni_[idxI], ni_[idxJ],
-                        -dpsi, Vt_, unitCoef, bgnEnabled_);
+            } else if (impactIonizationConfig_.sgBandOffsets ||
+                       (usesLegacyPopulationState() && !electronQuantumPotentialConfig_.enabled)) {
+                    pFluxPerInternalCouple = legacyPopulationContinuityFlux(idxI, idxJ, psi_i, psi_j,
+                    p(i), p(j), unitCoef, false);
                 } else {
                     pFluxPerInternalCouple =
                         sgHoleContinuityFluxFromQuasiFermiVariableNi(
@@ -5758,6 +5811,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
     const VectorXd n = electronDensity(state);
     const VectorXd p = holeDensity(state);
     const bool elementBoxMasettiField = usesMasettiElementHighField(mobilityConfig_);
+    const bool separateSgBands = static_cast<bool>(impactIonizationConfig_.sgBandOffsets);
     const bool directPopulationTransport = usesLegacyPopulationState() && !usesFermiDirac_ &&
         !electronQuantumPotentialConfig_.enabled &&
         mobilityConfig_.carrierCurrentDiscretization == "scharfetter_gummel_edge" &&
@@ -7450,7 +7504,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             std::abs((psi_j - electronQuantumPotential_V_(j) - electronQuasiFermiReferenceAt(edgeKernel.n1) - phin_j) / Vt_) < 500.0 &&
             std::abs((phip_i - psi_i + holeQuasiFermiReferenceAt(edgeKernel.n0)) / Vt_) < 500.0 &&
             std::abs((phip_j - psi_j + holeQuasiFermiReferenceAt(edgeKernel.n1)) / Vt_) < 500.0;
-        if(elementBoxPhuMob && !usesFermiDirac_ && !stablePhuMobEdge)
+        if (elementBoxPhuMob && edgeKernel.activeTransport && !usesFermiDirac_ && !stablePhuMobEdge)
             throw std::invalid_argument("element_box_phumob Jacobian requires the smooth Boltzmann density interval; exponent-clamped states are not qualified.");
         // Every vertex of both adjacent cells can affect this edge mobility.
         // Scatter all carrier columns with the same conservative row signs.
@@ -7500,6 +7554,46 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 }
             }
         };
+        if (separateSgBands) {
+            const auto addCarrier = [&](CarrierType carrier, Real field, const VectorXd& density,
+                                        std::vector<bool>& hasContribution) {
+                const bool electron = carrier == CarrierType::Electron;
+                const auto* cellDrive = vectorQfMobility
+                    ? (electron ? &electronCellDrive : &holeCellDrive) : nullptr;
+                const Real mu = cachedEdgeMobility(e, carrier, field, &psi,
+                    n(i), n(j), p(i), p(j), &n, &p, &phinState, &phipState, cellDrive);
+                if (mu <= 0.0)
+                    return;
+                hasContribution[i] = hasContribution[j] = true;
+                const int offset = electron ? phinOffset() : phipOffset();
+                const Real sign = electron ? 1.0 : -1.0;
+                const Real coefficient = mu * Vt_ * fieldFactor * edgeKernel.coupling / h;
+                const Real argument = separateSgBandArgument(i, j, psi_i, psi_j, electron);
+                const Real driftDerivative = -sign * coefficient / Vt_ *
+                    (bernoulliDerivative(-argument) * density(i) +
+                     bernoulliDerivative(argument) * density(j));
+                const Real leftDensityChain = sign * coefficient / Vt_ *
+                    bernoulli(-argument) * density(i);
+                const Real rightDensityChain = -sign * coefficient / Vt_ *
+                    bernoulli(argument) * density(j);
+                const auto scatter = [&](int column, Real derivative) {
+                    add(offset + i, column, derivative);
+                    add(offset + j, column, -derivative);
+                };
+                scatter(i, -driftDerivative + leftDensityChain);
+                scatter(j, driftDerivative + rightDensityChain);
+                scatter(offset + i, -leftDensityChain);
+                scatter(offset + j, -rightDensityChain);
+                if (transportMobilityDerivative) {
+                    const Real flux = legacyPopulationContinuityFlux(
+                        i, j, psi_i, psi_j, density(i), density(j), coefficient, electron);
+                    addBoxCarrierChain(carrier, flux, mu);
+                }
+            };
+            addCarrier(CarrierType::Electron, electronMobilityField, n, hasElectronContribution);
+            addCarrier(CarrierType::Hole, holeMobilityField, p, hasHoleContribution);
+            continue;
+        }
         if (directPopulationTransport) {
             const Real logNiRatio = bgnEnabled_ && ni_[i] > 0.0 && ni_[j] > 0.0
                 ? std::log(ni_[j] / ni_[i]) : 0.0;
@@ -7534,9 +7628,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 if (!transportMobilityDerivative ||
                     (!elementBoxMasettiField && !vectorQfMobilityFeedback && field == 0.0))
                     return;
-                const Real flux = sgBoltzmannPopulationContinuityFlux(
-                    density(i), density(j), ni_[i], ni_[j], sign * dpsi, Vt_,
-                    coefficient, bgnEnabled_);
+                const Real flux = legacyPopulationContinuityFlux(i, j, psi_i, psi_j,
+                    density(i), density(j), coefficient, electron);
                 if (elementBoxMasettiField) {
                     for (const auto& term : detail::elementBoxMasettiFieldDerivatives(
                              edgeCells_, mesh_, doping_, *mobility_, cellMaterials_, e, carrier,
@@ -9080,6 +9173,29 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         return transformed;
     }
     return J;
+}
+
+Real CoupledDDAssembler::separateSgBandArgument(
+    Index i, Index j, Real psi0, Real psi1, bool electron) const
+{
+    const auto& bands = *impactIonizationConfig_.sgBandOffsets;
+    const Real inverseVt = 1.0 / Vt_;
+    return detail::sgSeparateBandArgument(psi0 * inverseVt, psi1 * inverseVt,
+                                          bands[i], bands[j], electron);
+}
+
+Real CoupledDDAssembler::legacyPopulationContinuityFlux(
+    Index i, Index j, Real psi0, Real psi1, Real population0, Real population1,
+    Real coefficient, bool electron) const
+{
+    if (impactIonizationConfig_.sgBandOffsets) {
+        const Real argument = separateSgBandArgument(i, j, psi0, psi1, electron);
+        return sgBoltzmannPopulationContinuityFluxFromDrift(
+            population0, population1, numerics::SplitCoordinate{argument, 0.0},
+            Vt_, coefficient, 0.0, 0.0, 0.0);
+    }
+    return sgBoltzmannPopulationContinuityFlux(population0, population1, ni_[i], ni_[j],
+        electron ? psi1 - psi0 : -(psi1 - psi0), Vt_, coefficient, bgnEnabled_);
 }
 
 SparseMatrixd CoupledDDAssembler::finiteDifferenceJacobian(
