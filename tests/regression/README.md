@@ -412,7 +412,7 @@ full Release configuration in the `CI` workflow sets them as shown.
 | Test | CMake option | Full Release CI | DG coupling used by CTest |
 | --- | --- | --- | --- |
 | `reference_u2022_transportmodels_dg_idvd` | `VELA_ENABLE_TRANSPORTMODELS_DG_IDVD_CI` | On | `monolithic_box` |
-| `reference_u2022_transportmodels_dg_idvg` | `VELA_ENABLE_TRANSPORTMODELS_DG_IDVG_CI` | Off | `outer` when explicitly enabled |
+| `reference_u2022_transportmodels_dg_idvg` | `VELA_ENABLE_TRANSPORTMODELS_DG_IDVG_CI` | On | `outer` |
 | `reference_u2022_singledevice_idvg_linear` | `VELA_ENABLE_SINGLEDEVICE_IDVG_CI` | On | `monolithic_box` |
 
 The two monolithic selections are set by CTest. See the

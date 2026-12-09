@@ -177,8 +177,9 @@ jobs:
             -DVELA_ENABLE_UMFPACK=ON -DVELA_ENABLE_METIS=ON \
             -DVELA_ENABLE_BVMETHODS_CI=ON -DVELA_ENABLE_REFERENCE_U2022_CI=ON \
             -DVELA_ENABLE_TRANSPORTMODELS_IDVD_CI=ON -DVELA_ENABLE_TRANSPORTMODELS_IDVG_CI=ON \
-            -DVELA_ENABLE_TRANSPORTMODELS_DG_IDVD_CI=ON -DVELA_ENABLE_TRANSPORTMODELS_DG_IDVG_CI=OFF \
+            -DVELA_ENABLE_TRANSPORTMODELS_DG_IDVD_CI=ON -DVELA_ENABLE_TRANSPORTMODELS_DG_IDVG_CI=ON \
             -DVELA_ENABLE_SINGLEDEVICE_IDVG_CI=ON \
+            -DVELA_ENABLE_TRENCHGATE_IGBT_IV_CI=ON \
             -DVELA_ENABLE_OPENBLAS_THREAD_CONTROL=ON \
             -DVELA_ENABLE_MUMPS=OFF -DVELA_ENABLE_SUPERLU_MT=OFF \
             -DVELA_ENABLE_STRUMPACK=OFF "${sources[@]}" | tee configure.log
@@ -283,6 +284,8 @@ jobs:
             build/reference-u2022-reports/*/*/sd-sim.log
             build/reference-u2022-reports/*/*/*_vela/fail_report.json
             build/reference-u2022-reports/*/*/*_vela/stage*_runner.log
+            build/trenchgate-igbt-reports/*/sd-sim.log
+            build/trenchgate-igbt-reports/*/*_vela/run_manifest.json
             build/Testing/Temporary/LastTest.log
           if-no-files-found: warn
           retention-days: 14

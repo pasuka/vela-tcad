@@ -13,8 +13,10 @@ CMD and the three common files, then runs `sd-sim` with binary64 UMFPACK.
   first accepted threshold crossing and compares the internal collector
   voltage with the 546.277145 V V-2024.03 reference.
 
-Set `VELA_ENABLE_TRENCHGATE_IGBT_CI=ON` at CMake configure time to register
-the tests. The default is `OFF`, including in GitHub CI. This fixture also
-requires `VELA_PHYSICAL_CONSTANTS_PROFILE=sentaurus_u2022_12` and UMFPACK.
+Set `VELA_ENABLE_TRENCHGATE_IGBT_IV_CI=ON` to register IV alone, or
+`VELA_ENABLE_TRENCHGATE_IGBT_CI=ON` to register both tests. Both options default
+to `OFF` in local CMake configurations. The regular GitHub CI workflow enables
+the IV option. This fixture requires
+`VELA_PHYSICAL_CONSTANTS_PROFILE=sentaurus_u2022_12` and UMFPACK.
 Run the group with `ctest --test-dir <build> -L '^trenchgate-igbt$' --output-on-failure`.
 The run directories and logs are under `<build>/trenchgate-igbt-reports/`.
