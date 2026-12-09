@@ -91,7 +91,8 @@ local copies for `sd-sim --check`. Their current rejection boundaries are tested
 
 - `singledevice_deep_off_sdevice.cmd`: E403, because the original parameter input
   does not define PolySilicon numeric material constants.
-- `pp6_des.cmd`: E105/E109 for unsupported Thermode and Solve System statements.
+- `pp6_des.cmd`: E109 for the unsupported Solve System statement. The inactive
+  isothermal Thermode boundaries produce W116.
 
 These are explicit command-input limitations alongside successful mesh imports.
 No Silicon-to-PolySilicon parameter substitution or removal of physical options

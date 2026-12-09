@@ -639,9 +639,12 @@ def run_gates(output,launcher):
     completed=subprocess.run([str(launcher),'device',str(cmd),'--check'],capture_output=True,text=True,encoding='utf-8',env=env)
     diagnostic=completed.stdout+completed.stderr
     from vela_sdevice.cmd_parser import parse_cmd_file
-    ids=parse_cmd_file(cmd)['verdict']['fatal_ids']
+    ir=parse_cmd_file(cmd)
+    ids=ir['verdict']['fatal_ids']
+    warning_ids=[warning['id'] for warning in ir['warnings']]
     results.append({'cmd':str(cmd),'expected_exit_code':1,'exit_code':completed.returncode,'diagnostics':diagnostic,
-                    'fatal_ids':ids,'pass':completed.returncode==1 and 'E105' in diagnostic and set(ids)=={'E105','E109'}})
+                    'fatal_ids':ids,'warning_ids':warning_ids,
+                    'pass':completed.returncode==1 and 'E109' in diagnostic and ids==['E109'] and 'W116' in warning_ids})
     return {'status':'pass' if all(r['pass'] for r in results) else 'fail','gates':results}
 
 
