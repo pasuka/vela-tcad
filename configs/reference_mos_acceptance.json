@@ -27,7 +27,6 @@
       "source_sha256_lf": "179b4c47b70f36a648969d1e90b3c490c81f49ba452f736afccf7932ed4ee7de",
       "exit_code": 1,
       "diagnostic_ids": [
-        "E105",
         "E109"
       ]
     }
