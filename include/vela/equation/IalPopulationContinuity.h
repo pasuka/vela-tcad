@@ -3,6 +3,7 @@
 #include "vela/equation/IalTransport.h"
 #include "vela/physics/RecombinationModel.h"
 #include "vela/solver/ExtendedPopulationState.h"
+#include <cstddef>
 #include <span>
 
 namespace vela {
@@ -30,6 +31,8 @@ struct ExtendedRecombinationSupport {
 // one authoritative population state. Optional SRH/Auger uses the same
 // populations and the supplied material-local areas. Boundary replacements
 // and Poisson are separate operators. Current uses transport edges only.
+// assemblyThreads is the caller's validated worker budget, including the caller.
+// Contributions are accumulated in the same order at any assembly thread count.
 ExtendedIalPopulationContinuity assembleExtendedIalPopulationContinuity(
     const MobilityModelConfig& config, const DeviceMesh& mesh, const DopingModel& doping,
     const ExtendedPopulationState& state,
@@ -41,6 +44,7 @@ ExtendedIalPopulationContinuity assembleExtendedIalPopulationContinuity(
     std::optional<ExtendedRecombinationSupport> recombination = {},
     std::span<const long double> externalCouples = {},
     const ExtendedIalTransportMeasures* measures = nullptr,
-    ExtendedContactCurrents* allContacts = nullptr, bool omitAvalancheDerivatives = false);
+    ExtendedContactCurrents* allContacts = nullptr, bool omitAvalancheDerivatives = false,
+    std::size_t assemblyThreads = 1);
 
 } // namespace vela

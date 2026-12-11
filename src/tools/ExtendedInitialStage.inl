@@ -67,6 +67,17 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
     const bool phumob = profile == extendedSlotPhuMobProfile;
     const bool fixedProfile = phumob || profile == extendedSlotFixedBiasProfile;
     const bool fixedSweep = fixedProfile && mode == "newton" && !coldStage && !circuitStage;
+    std::size_t ialAssemblyThreads = 1;
+    if (const char* setting = std::getenv("VELA_EXTENDED_IAL_ASSEMBLY");
+        setting && std::string_view(setting) != "serial") {
+        if (std::string_view(setting) != "buffered" || phumob)
+            throw std::invalid_argument("VELA_EXTENDED_IAL_ASSEMBLY=buffered requires the extended80 IALMob profile");
+        const char* threads = std::getenv("VELA_JACOBIAN_ASSEMBLY_THREADS");
+        const auto budget = detail::availableAssemblyPhysicalCores();
+        ialAssemblyThreads = detail::selectAssemblyThreads(threads ? threads : "auto", budget);
+        observePerformanceValue("slot.extended.ial_physical_cores", static_cast<double>(budget));
+    }
+    observePerformanceValue("slot.extended.ial_requested_threads", static_cast<double>(ialAssemblyThreads));
     if (publish) {
         const char* backend = std::getenv("VELA_LINEAR_SOLVER");
         if (backend && *backend && std::string_view(backend) != "sparse_lu")
@@ -522,6 +533,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
     };
     const auto continuity = [&](const ExtendedPopulationState& point, ExtendedContactCurrents* allContacts = nullptr,
                                 bool recover = false) {
+        ScopedPerformanceTimer timer("slot.extended.continuity_assembly");
         if (phumob) {
             const auto mask = recover || impact.sourceJacobianMode == "frozen"
                 ? std::span<const unsigned char>(omitAvalanche) : std::span<const unsigned char>();
@@ -535,7 +547,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
             material.electronIntrinsic, material.holeIntrinsic, length, unitConcentration_m3, vt, temperature,
             config.bandgapNarrowing.model != "none", config.mobility.ialmobTransportFeedbackDerivatives && !recover,
             avalanche, port->node_ids, ExtendedRecombinationSupport{sources, areas, &sourceCoefficients},
-            externalCouples, &measures, allContacts, recover);
+            externalCouples, &measures, allContacts, recover, ialAssemblyThreads);
     };
     const auto assemble = [&](const ExtendedPopulationState& point) {
         // At fixed bias all potential constraints are independent.

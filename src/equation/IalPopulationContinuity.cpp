@@ -1,14 +1,67 @@
 #include "vela/equation/IalPopulationContinuity.h"
 
 #include "vela/core/PhysicalConstants.h"
+#include "vela/core/PerformanceProfiler.h"
 #include "vela/discretization/ScharfetterGummel.h"
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <exception>
 #include <limits>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 namespace vela {
+namespace {
+
+struct IalEdgePhysics {
+    std::array<long double, 2> mobility{};
+    std::array<SGPopulationEdgeDifferential, 2> differential{};
+};
+
+template<class Evaluate>
+void evaluateIalWork(std::size_t length, std::size_t budget, std::string_view observation,
+                     const Evaluate& evaluate)
+{
+    const auto workers = std::bit_floor(std::min(length, budget));
+    if (workers <= 1) {
+        observePerformanceValue(observation, length == 0 ? 0 : 1);
+        for (std::size_t i = 0; i < length; ++i)
+            evaluate(i);
+        return;
+    }
+    std::vector<std::exception_ptr> failures(workers);
+    std::vector<std::thread::id> workerIds(workers);
+    const auto run = [&](std::size_t worker) {
+        workerIds[worker] = std::this_thread::get_id();
+        const auto share = length / workers;
+        const auto remainder = length % workers;
+        const auto begin = worker * share + std::min(worker, remainder);
+        const auto end = begin + share + (worker < remainder);
+        try {
+            for (auto i = begin; i < end; ++i)
+                evaluate(i);
+        } catch (...) {
+            failures[worker] = std::current_exception();
+        }
+    };
+    std::vector<std::jthread> threads;
+    threads.reserve(workers - 1);
+    for (std::size_t i = 1; i < workers; ++i)
+        threads.emplace_back(run, i);
+    run(0);
+    for (auto& thread : threads)
+        thread.join();
+    for (const auto& failure : failures)
+        if (failure)
+            std::rethrow_exception(failure);
+    std::ranges::sort(workerIds);
+    const auto unique = std::ranges::unique(workerIds);
+    observePerformanceValue(observation, static_cast<double>(unique.begin() - workerIds.begin()));
+}
+
+} // namespace
 
 ExtendedIalPopulationContinuity assembleExtendedIalPopulationContinuity(
     const MobilityModelConfig& config, const DeviceMesh& mesh, const DopingModel& doping,
@@ -21,7 +74,7 @@ ExtendedIalPopulationContinuity assembleExtendedIalPopulationContinuity(
     std::optional<ExtendedRecombinationSupport> recombination,
     std::span<const long double> externalCouples,
     const ExtendedIalTransportMeasures* measures,
-    ExtendedContactCurrents* allContacts, bool omitAvalancheDerivatives)
+    ExtendedContactCurrents* allContacts, bool omitAvalancheDerivatives, std::size_t assemblyThreads)
 {
     if constexpr (compiledArithmeticPrecision != ArithmeticPrecision::Extended80)
         throw std::logic_error("Extended IALMob continuity requires the extended80 runner");
@@ -104,16 +157,28 @@ ExtendedIalPopulationContinuity assembleExtendedIalPopulationContinuity(
             entries.emplace_back(row, col, value);
     };
     std::vector<ExtendedIalTransportCell> cells;
-    cells.reserve(geometry.cells.size());
-    for (const auto& support : geometry.cells) {
-        const auto& cell = mesh.getCell(support.cellId);
+    const auto evaluateCell = [&](std::size_t index) {
+        const auto& cell = mesh.getCell(geometry.cells[index].cellId);
         if (cell.type != CellType::Tri3 || cell.node_ids.size() != 3)
             throw std::invalid_argument("Extended IALMob continuity requires Tri3 cells");
         const std::array<IalPopulationVertex, 3> vertices{
             vertex(cell.node_ids[0]), vertex(cell.node_ids[1]), vertex(cell.node_ids[2])};
-        cells.push_back(evaluateExtendedIalTransportCell(config, mesh, doping, cell.id, vertices,
+        return evaluateExtendedIalTransportCell(config, mesh, doping, cell.id, vertices,
             lengthScale_m, dopingScale_m3, state.potentialScale_V, thermalVoltage_V, temperature_K,
-            avalanche, measures));
+            avalanche, measures);
+    };
+    {
+        ScopedPerformanceTimer timer("slot.extended.ial_cells");
+        if (assemblyThreads > 1) {
+            cells.resize(geometry.cells.size());
+            evaluateIalWork(cells.size(), assemblyThreads, "slot.extended.ial_cell_threads",
+                [&](std::size_t i) { cells[i] = evaluateCell(i); });
+        } else {
+            observePerformanceValue("slot.extended.ial_cell_threads", geometry.cells.empty() ? 0 : 1);
+            cells.reserve(geometry.cells.size());
+            for (std::size_t i = 0; i < geometry.cells.size(); ++i)
+                cells.push_back(evaluateCell(i));
+        }
     }
 
     const auto amperes = -constants::arithmeticConstants<long double>().q * 1e-6L;
@@ -123,7 +188,8 @@ ExtendedIalPopulationContinuity assembleExtendedIalPopulationContinuity(
         correction += std::abs(sum) >= std::abs(term) ? (sum - next) + term : (term - next) + sum;
         sum = next;
     };
-    for (const auto& edge : mesh.edges()) {
+    const auto evaluateEdge = [&](const Edge& edge) {
+        IalEdgePhysics result;
         const auto length = mesh.arithmeticEdgeLength(edge.id);
         const auto external = externalCouples.empty() ? -1.L : externalCouples[edge.id];
         if (!std::isfinite(external) || (external < 0 && external != -1.L))
@@ -131,12 +197,12 @@ ExtendedIalPopulationContinuity assembleExtendedIalPopulationContinuity(
         const long double measure = external >= 0 ? external :
             edge.transport_couple >= 0 ? edge.transport_couple : edge.couple;
         if (length <= 0 || measure == 0)
-            continue;
+            return result;
         const auto i = static_cast<int>(edge.n0), j = static_cast<int>(edge.n1);
         const auto& support = geometry.edges.at(edge.id);
         const auto geometryFactor = thermalVoltage_V * measure / length;
-        const auto portFactor = amperes * (static_cast<int>(contact[i]) - static_cast<int>(contact[j]));
-        std::array<long double, 2> mu{
+        auto& mu = result.mobility;
+        mu = {
             static_cast<long double>(geometry.constantElectronEdges.at(edge.id)) * config.internalMobilityToM2PerVS,
             static_cast<long double>(geometry.constantHoleEdges.at(edge.id)) * config.internalMobilityToM2PerVS};
         if (measures && !measures->constantMobility_m2_per_Vs.empty())
@@ -150,14 +216,26 @@ ExtendedIalPopulationContinuity assembleExtendedIalPopulationContinuity(
         for (int carrier = 0; carrier < 2; ++carrier) {
             if (!(mu[carrier] > 0))
                 continue;
-            const int block = carrier * size;
             const int population = (carrier + 1) * size;
             const auto& intrinsic = carrier == 0 ? electronIntrinsic : holeIntrinsic;
             const auto signedPotentialScale = carrier == 0 ? state.potentialScale_V : -state.potentialScale_V;
-            const auto local = sgBoltzmannPopulationEdge(primary[i], primary[j],
+            result.differential[carrier] = sgBoltzmannPopulationEdge(primary[i], primary[j],
                 primary[population + i] * concentration, primary[population + j] * concentration,
                 intrinsic[i] * concentration, intrinsic[j] * concentration, signedPotentialScale,
                 thermalVoltage_V, mu[carrier] * geometryFactor, bandgapNarrowing);
+        }
+        return result;
+    };
+    const auto accumulateEdge = [&](const Edge& edge, const IalEdgePhysics& physics) {
+        const auto i = static_cast<int>(edge.n0), j = static_cast<int>(edge.n1);
+        const auto& mu = physics.mobility;
+        const auto portFactor = amperes * (static_cast<int>(contact[i]) - static_cast<int>(contact[j]));
+        for (int carrier = 0; carrier < 2; ++carrier) {
+            if (!(mu[carrier] > 0))
+                continue;
+            const int block = carrier * size;
+            const int population = (carrier + 1) * size;
+            const auto& local = physics.differential[carrier];
             out.residual[block + i] += local.flux;
             out.residual[block + j] -= local.flux;
             const auto scatter = [&](int dof, long double derivative) {
@@ -172,6 +250,10 @@ ExtendedIalPopulationContinuity assembleExtendedIalPopulationContinuity(
             scatter(population + j, local.population1 * concentration);
             if (includeMobilityDerivatives) {
                 const auto mobilitySensitivity = static_cast<long double>(local.flux) / mu[carrier];
+                const auto& support = geometry.edges.at(edge.id);
+                const auto edgeWeight = [&](std::size_t k) -> long double {
+                    return measures ? measures->edgeWeights.at(edge.id).at(k) : support[k].weight;
+                };
                 for (std::size_t supportIndex = 0; supportIndex < support.size(); ++supportIndex) {
                     const auto index = support[supportIndex].support;
                     const auto& cell = mesh.getCell(geometry.cells.at(index).cellId);
@@ -193,6 +275,26 @@ ExtendedIalPopulationContinuity assembleExtendedIalPopulationContinuity(
                 if (second >= 0)
                     addCurrent(-term, (*contactSums[second])[carrier], contactCorrections[second][carrier]);
             }
+        }
+    };
+    {
+        ScopedPerformanceTimer timer("slot.extended.ial_edges");
+        const auto& edges = mesh.edges();
+        if (assemblyThreads > 1) {
+            std::vector<IalEdgePhysics> edgePhysics(edges.size());
+            {
+                ScopedPerformanceTimer physicsTimer("slot.extended.ial_edge_physics");
+                evaluateIalWork(edges.size(), assemblyThreads, "slot.extended.ial_edge_threads",
+                    [&](std::size_t i) { edgePhysics[i] = evaluateEdge(edges[i]); });
+            }
+            // Keep residual, triplet and compensated contact sums in mesh order.
+            ScopedPerformanceTimer mergeTimer("slot.extended.ial_edge_merge");
+            for (std::size_t i = 0; i < edges.size(); ++i)
+                accumulateEdge(edges[i], edgePhysics[i]);
+        } else {
+            observePerformanceValue("slot.extended.ial_edge_threads", edges.empty() ? 0 : 1);
+            for (const auto& edge : edges)
+                accumulateEdge(edge, evaluateEdge(edge));
         }
     }
     if (avalanche) {

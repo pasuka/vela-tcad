@@ -1,4 +1,5 @@
 #include "vela/simulation/ExtendedBorderedLoadLine.h"
+#include "vela/core/PerformanceProfiler.h"
 
 #include "vela/simulation/BorderedLoadLineSystem.h"
 #include "vela/solver/ConstraintElimination.h"
@@ -18,6 +19,7 @@ ExtendedBorderedDirection solveExtendedBorderedSystem(
     std::optional<ExtendedLinearAccuracyGoal> goal,
     ExtendedLinearDefectMethod defectMethod)
 {
+    ScopedPerformanceTimer timer("slot.extended.bordered_linear_total");
     const auto size = system.rawAugmented.rows();
     const bool directAssembly = !system.hasExplicitScaledMatrix();
     if (size <= 0 || (!directAssembly &&
@@ -51,6 +53,7 @@ ExtendedBorderedDirection solveExtendedBorderedSystem(
         (!retainedIndependentRows.empty() || (!goal && refinementCorrections > 0)))
         preparedDefect.emplace(system.rawAugmented);
     const auto evaluateDefect = [&] {
+        ScopedPerformanceTimer defectTimer("slot.extended.linear_defect");
         if (defectMethod == ExtendedLinearDefectMethod::eft)
             return linear_refinement::extendedEftDefect(system.rawAugmented, residual, direction);
         if (preparedDefect)

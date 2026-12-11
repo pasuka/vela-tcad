@@ -30,6 +30,7 @@
 #include "vela/solver/ExtendedFixedBiasNewton.h"
 #include "vela/solver/PopulationState.h"
 #include "vela/equation/ExtendedAveragePoissonGeometry.h"
+#include "vela/equation/detail/AssemblyThreadBudget.h"
 #include "vela/equation/ExtendedPhuMobPopulation.h"
 #include "vela/simulation/DCSweepStepControl.h"
 #include "vela/io/VtuWriter.h"
@@ -4848,7 +4849,18 @@ int main(int argc, char** argv)
              solver->value("extended80_stage_profile", "") == extendedSlotFixedBiasProfile ||
              solver->value("extended80_stage_profile", "") == extendedSlotPhuMobProfile)) {
             auto runtime = vela::RuntimeLogSession::fromConfig(cfg, configFile, "dc_sweep");
-            auto result = runExtendedSlotStage(configFile, cfg, true);
+            const char* profileFlag = std::getenv("VELA_PROFILE_EXTENDED_SLOT");
+            const bool profileSlot = profileFlag && std::string_view(profileFlag) == "1";
+            const auto cfgPath = std::filesystem::path(configFile);
+            vela::PerformanceProfiler profiler({profileSlot, (cfgPath.parent_path() /
+                (cfgPath.stem().string() + "_extended_slot_profile.json")).string()});
+            vela::ActivePerformanceProfilerScope active(profileSlot ? &profiler : nullptr);
+            auto result = [&] {
+                vela::ScopedPerformanceTimer timer("slot.extended.stage");
+                return runExtendedSlotStage(configFile, cfg, true);
+            }();
+            if (profileSlot)
+                profiler.writeJson();
             result["config"] = configFile;
             result["simulation_type"] = "dc_sweep";
             const auto converged = result.at("converged").get<bool>();

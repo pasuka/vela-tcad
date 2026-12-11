@@ -1,4 +1,5 @@
 #include "vela/solver/ExtendedSparseLu.h"
+#include "vela/core/PerformanceProfiler.h"
 
 #include "vela/solver/SparseLuFactors.h"
 #include <cmath>
@@ -28,12 +29,20 @@ ExtendedSparseLu::ExtendedSparseLu(const ExtendedSparseMatrix& matrix)
             if (!std::isfinite(entry.value()))
                 throw std::invalid_argument("Nonfinite extended SparseLU coefficient");
 
+    const auto compute = [&](const ExtendedSparseMatrix& input) {
+        if (activePerformanceProfiler()) {
+            analyzePattern(input);
+            factorize(input);
+        } else {
+            impl_->solver.compute(input);
+        }
+    };
     if (matrix.isCompressed()) {
-        impl_->solver.compute(matrix);
+        compute(matrix);
     } else {
         ExtendedSparseMatrix compressed = matrix;
         compressed.makeCompressed();
-        impl_->solver.compute(compressed);
+        compute(compressed);
     }
     if (impl_->solver.info() != Eigen::Success)
         throw std::runtime_error("Extended SparseLU factorization failed: " +
@@ -44,11 +53,13 @@ ExtendedSparseLu::~ExtendedSparseLu() = default;
 
 void ExtendedSparseLu::analyzePattern(const ExtendedSparseMatrix& matrix)
 {
+    ScopedPerformanceTimer timer("slot.extended.sparselu.symbolic");
     impl_->solver.analyzePattern(matrix);
 }
 
 void ExtendedSparseLu::factorize(const ExtendedSparseMatrix& matrix)
 {
+    ScopedPerformanceTimer timer("slot.extended.sparselu.numeric");
     impl_->solver.factorize(matrix);
     if (impl_->solver.info() != Eigen::Success)
         throw std::runtime_error("Extended SparseLU factorization failed: " +
@@ -59,6 +70,7 @@ ExtendedVector ExtendedSparseLu::solve(const ExtendedVector& rhs) const
 {
     if (rhs.size() != impl_->solver.rows() || !rhs.allFinite())
         throw std::invalid_argument("Invalid extended SparseLU RHS");
+    ScopedPerformanceTimer timer("slot.extended.sparselu.solve");
     ExtendedVector direction = impl_->solver.solve(rhs);
     if (impl_->solver.info() != Eigen::Success || !direction.allFinite())
         throw std::runtime_error("Extended SparseLU solve failed or produced a nonfinite solution");

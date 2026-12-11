@@ -251,11 +251,23 @@ TEST_CASE("Wide continuity and port derivatives share the SG edge contributions"
     state.coordinates << 1.L, 1.1L, .95L, 10.L, 12.L, 9.L, 20.L, 19.L, 24.L;
     const ExtendedVector intrinsic = ExtendedVector::Constant(3, 1.L);
     const auto assemble = [&](const ExtendedPopulationState& frame,
-                              std::optional<ExtendedRecombinationSupport> source = {}) {
+                              std::optional<ExtendedRecombinationSupport> source = {},
+                              std::size_t threads = 1, std::span<const long double> couples = {}) {
         return assembleExtendedIalPopulationContinuity(config, mesh, doping, frame,
-            intrinsic, intrinsic, 1.L, 1e6L, .025L, 300.L, false, true, {}, contact, source);
+            intrinsic, intrinsic, 1.L, 1e6L, .025L, 300.L, false, true, {}, contact, source,
+            couples, nullptr, nullptr, false, threads);
     };
     const auto baseline = assemble(state);
+    const auto parallel = assemble(state, {}, 2);
+    CHECK((parallel.residual.array() == baseline.residual.array()).all());
+    CHECK((parallel.jacobian - baseline.jacobian).norm() == 0);
+    CHECK(parallel.current_A_per_um == baseline.current_A_per_um);
+    for (int carrier = 0; carrier < 2; ++carrier)
+        CHECK((parallel.currentDerivative[carrier].array() ==
+               baseline.currentDerivative[carrier].array()).all());
+    std::vector<long double> invalidCouples(mesh.numEdges(), 1);
+    invalidCouples.back() = -2;
+    CHECK_THROWS_AS(assemble(state, {}, 2, invalidCouples), std::invalid_argument);
     ExtendedVector direction(9);
     direction << .2L, -.1L, .05L, -.2L, .4L, .3L, .1L, .5L, -1.L;
     constexpr long double h = 1e-5L;

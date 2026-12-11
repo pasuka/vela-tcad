@@ -1,4 +1,5 @@
 #include "vela/equation/ExtendedPopulationDevice.h"
+#include "vela/core/PerformanceProfiler.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -12,6 +13,7 @@ ExtendedPopulationDeviceSystem assembleExtendedPopulationDevice(
     const ExtendedAveragePoissonGeometry* geometry,
     const ExtendedPopulationNormalization* normalization)
 {
+    ScopedPerformanceTimer timer("slot.extended.device_assembly");
     const auto count = poisson.matrix().rows();
     if (count <= 0 || state.coordinates.size() != 3 * count || !state.coordinates.allFinite() ||
         !std::isfinite(state.deviceBias_V) || state.potentialOrigin_V != 0 ||
