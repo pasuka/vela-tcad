@@ -42,6 +42,7 @@
 #include "vela/solver/SolutionValidation.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <cstdlib>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -3435,6 +3436,12 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
     PerformanceProfilingConfig performanceConfig =
         performanceProfilingConfigFromJson(
             cfg.value("solver", nlohmann::json::object()));
+    const char* jacobianBenchmark = std::getenv("VELA_JACOBIAN_BENCHMARK");
+    if (jacobianBenchmark && std::string_view(jacobianBenchmark) == "1") {
+        performanceConfig.enabled = true;
+        performanceConfig.jsonFile = std::filesystem::path(configFile).stem().string() +
+                                     "_jacobian_benchmark_profile.json";
+    }
     if (!performanceConfig.jsonFile.empty())
         performanceConfig.jsonFile = resolve(performanceConfig.jsonFile);
     PerformanceProfiler performanceProfiler(performanceConfig);

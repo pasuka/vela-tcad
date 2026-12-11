@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "vela/equation/experimental/ResidualReplay.h"
 #include "vela/equation/experimental/AssemblyAudit.h"
 #include "vela/core/experimental/CacheAudit.h"
@@ -28,6 +29,7 @@
 #include "vela/solver/LinearSolver.h"
 #include "vela/solver/LinearRefinement.h"
 #include "vela/solver/detail/ContinuityTermCache.h"
+#include "vela/equation/detail/AssemblyThreadBudget.h"
 #include "vela/io/DDSolutionState.h"
 
 #include <algorithm>
@@ -9457,4 +9459,218 @@ TEST_CASE("Classical Newton resolves the Fermi SG default and explicit rollback"
     REQUIRE(legacy.carrierStatistics.sgFormulation == FermiSgFormulation::GeneralizedEinstein);
     const auto boltzmann = newtonConfigFromJson(nlohmann::json::object());
     REQUIRE(boltzmann.carrierStatistics.sgFormulation == FermiSgFormulation::GeneralizedEinstein);
+}
+
+TEST_CASE("Assembly thread budget uses powers of two within the physical-core budget",
+          "[newton][jacobian_parallel]")
+{
+    using detail::selectAssemblyThreads;
+    CHECK(selectAssemblyThreads({}, 6) == 4);
+    CHECK(selectAssemblyThreads("auto", 48) == 32);
+    CHECK(selectAssemblyThreads("auto", 0) == 1);
+    CHECK(selectAssemblyThreads("1", 4) == 1);
+    CHECK(selectAssemblyThreads("16", 24) == 16);
+    CHECK(selectAssemblyThreads("32", 48) == 32);
+    CHECK(selectAssemblyThreads("64", 80) == 64);
+    CHECK_THROWS_AS(selectAssemblyThreads("0", 4), std::invalid_argument);
+    CHECK_THROWS_AS(selectAssemblyThreads("3", 8), std::invalid_argument);
+    CHECK_THROWS_AS(selectAssemblyThreads("8", 6), std::invalid_argument);
+    CHECK_THROWS_AS(selectAssemblyThreads("4extra", 8), std::invalid_argument);
+}
+
+TEST_CASE("Parallel edge assembly retains the Fermi transport Jacobian",
+          "[newton][jacobian_parallel]")
+{
+    if (compiledArithmeticPrecision != ArithmeticPrecision::Double)
+        SKIP("Parallel edge assembly experiment is binary64 only");
+    struct ExperimentEnvironment {
+        const char* name;
+        const std::optional<std::string> original;
+        explicit ExperimentEnvironment(const char* key)
+            : name(key), original(std::getenv(key)
+                ? std::optional<std::string>{std::getenv(key)} : std::nullopt) {}
+        void set(const char* value) const {
+#ifdef _WIN32
+            _putenv_s(name, value ? value : "");
+#else
+            if (value) setenv(name, value, 1); else unsetenv(name);
+#endif
+        }
+        ~ExperimentEnvironment() { set(original ? original->c_str() : nullptr); }
+    };
+    ExperimentEnvironment mode("VELA_JACOBIAN_EDGE_ASSEMBLY");
+    ExperimentEnvironment threads("VELA_JACOBIAN_ASSEMBLY_THREADS");
+    ExperimentEnvironment gradientMode("VELA_JACOBIAN_SERIAL_QF_GRADIENTS");
+    ExperimentEnvironment dispatcherMode("VELA_JACOBIAN_EDGE_DISPATCHER");
+#ifdef VELA_TEST_JACOBIAN_DISPATCH
+    const char* dispatcher = GENERATE("jthread", "openmp", "tbb");
+#else
+    const char* dispatcher = "jthread";
+#endif
+    CAPTURE(dispatcher);
+    dispatcherMode.set(dispatcher);
+    const bool serialGradients = GENERATE(false, true);
+    CAPTURE(serialGradients);
+    gradientMode.set(serialGradients ? "1" : nullptr);
+    mode.set(nullptr);
+    threads.set(nullptr);
+    const auto physicalCores = detail::availableAssemblyPhysicalCores();
+    DeviceMesh mesh = makePNMesh();
+    const auto workers = detail::selectAssemblyThreads("auto", physicalCores);
+    const auto expectedEdgeWorkers = detail::selectAssemblyThreads(
+        "auto", std::min(workers, mesh.numEdges()));
+    if (expectedEdgeWorkers == 1)
+        SKIP("Only one physical core is available to the assembly test");
+    BoxGeometryBuilder::Options box;
+    box.poissonPermittivityPolicy = BoxGeometryBuilder::PoissonPermittivityPolicy::CellMaterial;
+    box.cellBoxPolicy = BoxGeometryBuilder::CellBoxPolicy::DelaunayTransfer;
+    mesh.buildBoxGeometry(box);
+    DDScalingSpec discretization;
+    discretization.regionResolvedInterfaceAssembly.transportEdgeGeometry = "element_box";
+    MaterialDatabase materials;
+    DopingModel doping = makePNDoping(mesh);
+    auto mobility = mobilityModelConfig("masetti_field_lombardi");
+    mobility.edgeAveraging = "element_box_masetti";
+    mobility.dopingConcentrationBasis = "total_impurity";
+    mobility.highFieldDrivingForce = "quasi_fermi_gradient";
+    mobility.highFieldGradientDiscretization = "transport_cell_vector";
+    mobility.jacobianFieldDerivatives = false;
+    const CarrierStatisticsConfig statistics{"fermi_dirac", FermiSgFormulation::GeneralizedEinstein};
+    CoupledDDAssembler assembler(mesh, materials, doping, constants::Vt_300,
+        mobility, recombinationModelConfig({"none"}), {}, {}, {}, {}, discretization, {}, statistics);
+    const int nodes = static_cast<int>(mesh.numNodes());
+    VectorXd x(3 * nodes);
+    x << -0.02, 0.03, 0.01, -0.01, 0.005,
+         -0.07, 0.04, 0.08, -0.03, 0.02,
+          0.06, -0.03, -0.05, 0.04, -0.01;
+    CoupledDDBoundaryConditions boundaries;
+    boundaries.psi[0] = x(0);
+    boundaries.phin[0] = x(nodes);
+    boundaries.phip[0] = x(2 * nodes);
+    const SparseMatrixd serial = assembler.assembleJacobian(x, boundaries);
+    const VectorXd serialAction = serial * VectorXd::LinSpaced(3 * nodes, -1.0, 1.0);
+    {
+        threads.set("1");
+        mode.set("buffered");
+        PerformanceProfiler profiler({true, "unused.json"});
+        ActivePerformanceProfilerScope active(&profiler);
+        const SparseMatrixd single = assembler.assembleJacobian(x, boundaries);
+        CHECK((single - serial).norm() == 0.0);
+        const auto data = profiler.toJson();
+        CHECK(data.at("counters").value("jacobian.parallel_buffered", 0) == 0);
+        CHECK(data.at("observations").at("jacobian.requested_assembly_threads").at("max") == 1);
+        threads.set(nullptr);
+    }
+
+    for (const char* scheme : {"buffered", "atomic"}) {
+        CAPTURE(scheme);
+        mode.set(scheme);
+        PerformanceProfiler profiler({true, "unused.json"});
+        ActivePerformanceProfilerScope active(&profiler);
+        const SparseMatrixd candidate = assembler.assembleJacobian(x, boundaries);
+        const auto counters = profiler.toJson().at("counters");
+        REQUIRE(counters.value(std::string("jacobian.parallel_") + scheme, 0) == 1);
+        REQUIRE(counters.value("jacobian.parallel_worker_ranges", std::size_t{0}) == expectedEdgeWorkers);
+        REQUIRE(counters.value(std::string("jacobian.dispatch_") + dispatcher, 0) == 1);
+        const auto observations = profiler.toJson().at("observations");
+        const auto seen = observations.at("jacobian.dispatch_threads_observed").at("max").get<int>();
+        CHECK(seen >= 1);
+        CHECK(static_cast<std::size_t>(seen) <= expectedEdgeWorkers);
+        REQUIRE(counters.value("jacobian.qf_gradient_parallel_batches", 0) ==
+                (serialGradients ? 0 : 2));
+        REQUIRE(candidate.nonZeros() == serial.nonZeros());
+        for (int col = 0; col < serial.outerSize(); ++col) {
+            SparseMatrixd::InnerIterator a(serial, col), b(candidate, col);
+            for (; a && b; ++a, ++b) {
+                REQUIRE(a.row() == b.row());
+                const Real scale = std::max(std::abs(a.value()), std::abs(b.value()));
+                if (scale > 0.0)
+                    CHECK(std::abs(a.value() - b.value()) <= 2.0e-14 * scale);
+            }
+            REQUIRE_FALSE(a);
+            REQUIRE_FALSE(b);
+        }
+        const VectorXd candidateAction = candidate * VectorXd::LinSpaced(3 * nodes, -1.0, 1.0);
+        for (int block = 0; block < 3; ++block) {
+            const auto expected = serialAction.segment(block * nodes, nodes);
+            const auto actual = candidateAction.segment(block * nodes, nodes);
+            CHECK((expected - actual).norm() <= 2.0e-14 * expected.norm());
+        }
+    }
+}
+
+TEST_CASE("Newton shares natural continuity transport before replacing prescribed rows",
+          "[newton][continuity-cache]")
+{
+    const DeviceMesh mesh = makePNMesh();
+    MaterialDatabase materials;
+    DopingModel doping = makePNDoping(mesh);
+    auto mobility = mobilityModelConfig("constant_field");
+    mobility.highFieldDrivingForce = "quasi_fermi_gradient";
+    mobility.highFieldGradientDiscretization = "transport_cell_vector";
+    CoupledDDAssembler assembler(mesh, materials, doping, constants::Vt_300,
+        mobility, recombinationModelConfig({"srh", "auger"}), {}, {}, {}, {}, {}, {},
+        CarrierStatisticsConfig{"fermi_dirac"});
+    assembler.setQuasiFermiReferences(0.02, -0.03);
+
+    CoupledDDBoundaryConditions constrained;
+    constrained.psi[0] = 0.09;
+    constrained.phin[0] = 0.045;
+    constrained.phip[3] = -0.04;
+    constrained.thermionic[4] = {2.0, 3.0, 5.0e19, 3.0e19, 1.0e-8};
+    CoupledDDBoundaryConditions natural;
+    natural.thermionic = constrained.thermionic;
+    detail::ContinuityTermCache cache(assembler, constrained, true);
+
+    const int n = static_cast<int>(mesh.numNodes());
+    VectorXd state(3 * n);
+    state.head(n) = VectorXd::LinSpaced(n, -0.06, 0.08);
+    state.segment(n, n) = VectorXd::LinSpaced(n, -0.015, 0.02);
+    state.tail(n) = VectorXd::LinSpaced(n, 0.015, -0.005);
+    const auto values = [](const CoupledDDCarrierTermDiagnostic& term) {
+        return std::array{term.electronDensity_m3, term.holeDensity_m3,
+            term.electronFlux, term.holeFlux, term.electronFluxAbsSum, term.holeFluxAbsSum,
+            term.electronRecombination, term.holeRecombination, term.electronImpact,
+            term.holeImpact, term.impactElectronSource, term.impactHoleSource,
+            term.impactCombinedSource, term.electronGauge, term.holeGauge,
+            term.electronBoundary, term.holeBoundary, term.electronResidual, term.holeResidual};
+    };
+    const auto compare = [&](const auto& actual, const auto& expected) {
+        REQUIRE(actual.size() == expected.size());
+        for (std::size_t node = 0; node < expected.size(); ++node) {
+            CAPTURE(node);
+            CHECK(actual[node].nodeId == expected[node].nodeId);
+            CHECK(actual[node].electronContinuityActive == expected[node].electronContinuityActive);
+            CHECK(actual[node].holeContinuityActive == expected[node].holeContinuityActive);
+            CHECK(values(actual[node]) == values(expected[node]));
+        }
+    };
+    for (int trial = 0; trial < 3; ++trial) {
+        CAPTURE(trial);
+        if (trial == 1)
+            state[n + 4] += 0.009;
+        if (trial == 2) {
+            assembler.setQuasiFermiReferences(0.024, -0.027);
+            cache.clear();
+        }
+        const auto expectedNatural = assembler.carrierContinuityEquationTermDiagnostics(state, natural);
+        const auto expectedConstrained = assembler.carrierContinuityEquationTermDiagnostics(state, constrained);
+        CHECK(expectedNatural[0].electronContinuityActive);
+        CHECK_FALSE(expectedConstrained[0].electronContinuityActive);
+        CHECK(expectedNatural[4].electronBoundary != 0.0);
+        CHECK(expectedConstrained[4].electronBoundary == expectedNatural[4].electronBoundary);
+
+        PerformanceProfiler profiler({true, "unused.json"});
+        ActivePerformanceProfilerScope active(&profiler);
+        // Cover both request orders. The changed state and reference epoch
+        // must each assemble fresh terms, once for both consumers.
+        if (trial == 0)
+            compare(cache.evaluateNatural(state), expectedNatural);
+        compare(cache.evaluate(state), expectedConstrained);
+        compare(cache.evaluateNatural(state), expectedNatural);
+        const auto counters = profiler.toJson().at("counters");
+        CHECK(counters.value("dd.continuity_diagnostics_calls", 0) == 1);
+        CHECK(counters.value("newton.continuity_shared_assemblies", 0) == 1);
+        CHECK(counters.value("newton.continuity_shared_natural_hits", 0) == 1);
+    }
 }

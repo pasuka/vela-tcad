@@ -593,10 +593,12 @@ public:
     // Terms in the continuity equations actually solved by Newton.  In
     // postprocess_only mode the observable impact-ionization source is omitted
     // so convergence checks and row scaling remain identical to avalanche-off.
-    std::vector<CoupledDDCarrierTermDiagnostic>
-    carrierContinuityEquationTermDiagnostics(
+    // The standard assembler can also return the same terms before Dirichlet
+    // row replacement. Thermionic boundary contributions remain in both views.
+    std::vector<CoupledDDCarrierTermDiagnostic> carrierContinuityEquationTermDiagnostics(
         const VectorXd& x,
-        const CoupledDDBoundaryConditions& bcs) const;
+        const CoupledDDBoundaryConditions& bcs,
+        std::vector<CoupledDDCarrierTermDiagnostic>* naturalTerms = nullptr) const;
     CoupledDDPhysicalDiagnostics bvMethodsPhysicalDiagnostics(
         const VectorXd& x,const CoupledDDBoundaryConditions& bcs) const;
     std::vector<CoupledDDCarrierTermDiagnostic>
@@ -689,7 +691,8 @@ private:
         const CoupledDDBoundaryConditions& bcs,
         const CoupledDDFeedbackStateSubstitution* substitution,
         bool includeImpactIonization,
-        const CoupledDDAssemblyAuditOptions* audit = nullptr) const;
+        const CoupledDDAssemblyAuditOptions* audit = nullptr,
+        std::vector<CoupledDDCarrierTermDiagnostic>* naturalTerms = nullptr) const;
 
     template <typename Scalar>
     SparseMatrixd impactIonizationSourceFiniteDifferenceJacobianImpl(

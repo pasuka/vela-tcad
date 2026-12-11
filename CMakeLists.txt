@@ -411,6 +411,7 @@ add_library(vela_core STATIC
     src/solver/NewtonSolver.cpp
     src/solver/GlobalContinuityAudit.cpp
     src/solver/PopulationNewtonSolver.cpp
+    src/equation/AssemblyThreadBudget.cpp
     src/equation/CoupledDDAssembler.cpp
     src/equation/SplitDDRuntime.cpp
     src/numerics/ResidualNorm.cpp
@@ -1146,6 +1147,18 @@ target_link_libraries(test_device_stability PRIVATE vela_core Catch2::Catch2With
 
 add_executable(test_newton_solver tests/test_newton_solver.cpp)
 target_link_libraries(test_newton_solver PRIVATE vela_core Catch2::Catch2WithMain)
+
+option(VELA_ENABLE_JACOBIAN_DISPATCH_EXPERIMENT "Enable OpenMP and PSTL/TBB Jacobian dispatchers" OFF)
+if(VELA_ENABLE_JACOBIAN_DISPATCH_EXPERIMENT)
+    find_package(OpenMP REQUIRED COMPONENTS CXX)
+    find_package(TBB CONFIG REQUIRED COMPONENTS tbb)
+    add_library(vela_jacobian_dispatch STATIC src/equation/JacobianParallelDispatch.cpp)
+    target_link_libraries(vela_jacobian_dispatch PRIVATE OpenMP::OpenMP_CXX TBB::tbb)
+    target_link_libraries(vela_core PRIVATE vela_jacobian_dispatch)
+    set_property(SOURCE src/equation/CoupledDDAssembler.cpp APPEND
+        PROPERTY COMPILE_DEFINITIONS VELA_HAS_JACOBIAN_DISPATCH_EXPERIMENT=1)
+    target_compile_definitions(test_newton_solver PRIVATE VELA_TEST_JACOBIAN_DISPATCH=1)
+endif()
 add_executable(test_newton_trend_stop tests/test_newton_trend_stop.cpp)
 target_include_directories(test_newton_trend_stop PRIVATE include)
 target_link_libraries(test_newton_trend_stop PRIVATE Catch2::Catch2WithMain)

@@ -10,6 +10,7 @@
 #include "vela/equation/LegacyPopulationRuntime.h"
 #include "vela/equation/BvMethodsCoupledRuntime.h"
 #include "vela/equation/CoupledDDAssembler.h"
+#include "vela/equation/detail/AssemblyThreadBudget.h"
 #include "vela/solver/SlotPopulationNumerics.h"
 #include "vela/physics/NonlocalPathSourceAssembly.h"
 #include "vela/discretization/StableSGDerivative.h"
@@ -24,6 +25,9 @@
 #include "vela/physics/CarrierStatistics.h"
 #include <Eigen/Sparse>
 #include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <exception>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -32,11 +36,118 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
+#if defined(VELA_HAS_JACOBIAN_DISPATCH_EXPERIMENT) && !defined(VELA_ARITHMETIC_EXTENDED80)
+#include "JacobianParallelDispatch.h"
+#endif
+
 namespace vela {
 namespace {
+
+enum class EdgeAssemblyMode { Serial, Buffered, Atomic };
+enum class EdgeDispatcher { JThread, OpenMP, TBB };
+
+EdgeDispatcher requestedEdgeDispatcher()
+{
+    const char* value = std::getenv("VELA_JACOBIAN_EDGE_DISPATCHER");
+    const std::string_view name = value ? value : "jthread";
+    if (name == "jthread")
+        return EdgeDispatcher::JThread;
+#if defined(VELA_HAS_JACOBIAN_DISPATCH_EXPERIMENT) && !defined(VELA_ARITHMETIC_EXTENDED80)
+    if (name == "openmp")
+        return EdgeDispatcher::OpenMP;
+    if (name == "tbb")
+        return EdgeDispatcher::TBB;
+#endif
+    throw std::invalid_argument("Unsupported VELA_JACOBIAN_EDGE_DISPATCHER: " + std::string(name));
+}
+
+struct EdgeAssemblyExperiment {
+    EdgeAssemblyMode mode = EdgeAssemblyMode::Serial;
+    Index workers = 1;
+};
+
+EdgeAssemblyExperiment edgeAssemblyExperiment()
+{
+    if constexpr (compiledArithmeticPrecision != ArithmeticPrecision::Double)
+        return {};
+    const char* requestedMode = std::getenv("VELA_JACOBIAN_EDGE_ASSEMBLY");
+    if (!requestedMode || std::string_view(requestedMode) == "serial")
+        return {};
+    const std::string_view mode(requestedMode);
+    if (mode != "buffered" && mode != "atomic")
+        throw std::invalid_argument("VELA_JACOBIAN_EDGE_ASSEMBLY must be serial, buffered, or atomic");
+    const char* requestedWorkers = std::getenv("VELA_JACOBIAN_ASSEMBLY_THREADS");
+    const auto physicalCores = detail::availableAssemblyPhysicalCores();
+    const auto count = detail::selectAssemblyThreads(requestedWorkers ? requestedWorkers : "auto",
+                                                     physicalCores);
+    observePerformanceValue("jacobian.physical_core_budget", static_cast<double>(physicalCores));
+    observePerformanceValue("jacobian.requested_assembly_threads", static_cast<double>(count));
+    if (count == 1)
+        return {};
+    return {mode == "buffered" ? EdgeAssemblyMode::Buffered : EdgeAssemblyMode::Atomic, count};
+}
+
+template <class ProcessRange>
+void runJacobianRanges(Index length, Index workers, const ProcessRange& process,
+                       EdgeDispatcher dispatcher = EdgeDispatcher::JThread, bool observeDispatch = false)
+{
+    if (workers <= 1 || length <= 1) {
+        process(0, 0, length);
+        return;
+    }
+    workers = std::bit_floor(std::min(workers, length));
+    std::vector<std::exception_ptr> errors(workers);
+    std::vector<std::thread::id> threadIds(observeDispatch ? workers : 0);
+    const auto run = [&](Index worker) {
+        if (observeDispatch)
+            threadIds[worker] = std::this_thread::get_id();
+        const Index quotient = length / workers;
+        const Index remainder = length % workers;
+        const Index first = worker * quotient + std::min(worker, remainder);
+        const Index last = first + quotient + (worker < remainder);
+        try {
+            process(worker, first, last);
+        } catch (...) {
+            errors[worker] = std::current_exception();
+        }
+    };
+    switch (dispatcher) {
+    case EdgeDispatcher::JThread: {
+        std::vector<std::jthread> threads;
+        threads.reserve(workers - 1);
+        for (Index worker = 1; worker < workers; ++worker)
+            threads.emplace_back(run, worker);
+        run(0);
+        for (auto& thread : threads)
+            thread.join();
+        break;
+    }
+#if defined(VELA_HAS_JACOBIAN_DISPATCH_EXPERIMENT) && !defined(VELA_ARITHMETIC_EXTENDED80)
+    case EdgeDispatcher::OpenMP:
+        experimental::dispatchJacobianOpenMP(static_cast<int>(workers), run);
+        break;
+    case EdgeDispatcher::TBB:
+        experimental::dispatchJacobianTBB(static_cast<int>(workers), run);
+        break;
+#else
+    default:
+        throw std::logic_error("Jacobian dispatcher is unavailable in this build");
+#endif
+    }
+    if (observeDispatch) {
+        std::sort(threadIds.begin(), threadIds.end());
+        const auto unique = std::unique(threadIds.begin(), threadIds.end());
+        observePerformanceValue("jacobian.dispatch_threads_observed",
+                                static_cast<double>(unique - threadIds.begin()));
+    }
+    for (const auto& error : errors)
+        if (error)
+            std::rethrow_exception(error);
+}
 
 void validateAssemblyAudit(const CoupledDDAssemblyAuditOptions& options, Index count)
 {
@@ -3678,10 +3789,11 @@ CoupledDDAssembler::carrierContinuityTermDiagnostics(
 std::vector<CoupledDDCarrierTermDiagnostic>
 CoupledDDAssembler::carrierContinuityEquationTermDiagnostics(
     const VectorXd& x,
-    const CoupledDDBoundaryConditions& bcs) const
+    const CoupledDDBoundaryConditions& bcs,
+    std::vector<CoupledDDCarrierTermDiagnostic>* naturalTerms) const
 {
     return carrierContinuityTermDiagnosticsImpl(
-        x, bcs, nullptr, impactIonizationCoupled_);
+        x, bcs, nullptr, impactIonizationCoupled_, nullptr, naturalTerms);
 }
 
 std::vector<CoupledDDCarrierTermDiagnostic>
@@ -3700,17 +3812,22 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
     const CoupledDDBoundaryConditions& bcs,
     const CoupledDDFeedbackStateSubstitution* substitution,
     bool includeImpactIonization,
-    const CoupledDDAssemblyAuditOptions* audit) const
+    const CoupledDDAssemblyAuditOptions* audit,
+    std::vector<CoupledDDCarrierTermDiagnostic>* naturalTerms) const
 {
     if (mobilityConfig_.model == "ialmob" && substitution != nullptr)
         throw std::invalid_argument("IALMob feedback-substitution diagnostics are not qualified");
 
     if(auto runtime=coupledStateRuntime()) {
         if(substitution)throw std::invalid_argument("BVMethods feedback substitution unqualified");
+        if (naturalTerms)
+            throw std::invalid_argument("Paired continuity diagnostics require the standard assembler");
         return runtime->terms(state,bcs,includeImpactIonization);
     }
     if(auto split=splitRuntime()) {
         if(substitution)throw std::invalid_argument("Split DD feedback diagnostics are unqualified");
+        if (naturalTerms)
+            throw std::invalid_argument("Paired continuity diagnostics require the standard assembler");
         return split->terms(state,bcs);
     }
     const VectorXd qf = usesLegacyPopulationState() ? legacyPopulationQfCoordinates(state) : VectorXd{};
@@ -4179,6 +4296,11 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
             + term.holeBoundary
             + term.holeGauge;
     }
+
+    // The natural and prescribed-row views share transport, sources and
+    // thermionic boundary fluxes. Only the final Dirichlet replacement differs.
+    if (naturalTerms)
+        *naturalTerms = terms;
 
     auto applyElectronBoundary = [&](Index node, Real value) {
         CoupledDDCarrierTermDiagnostic& term = terms[node];
@@ -5931,6 +6053,26 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
     const bool elementQfCurrent =
         mobilityConfig_.carrierCurrentDiscretization ==
             "element_qf_gradient";
+    auto edgeExperiment = edgeAssemblyExperiment();
+    // Other transport models can contribute through callbacks with shared scratch.
+    // Select only the frozen-field transport path covered by this experiment.
+    bool auditActive = false;
+    if (edgeExperiment.mode == EdgeAssemblyMode::Atomic)
+        experimental::AssemblyAuditScope::record([&](auto&) { auditActive = true; });
+    if (edgeExperiment.mode != EdgeAssemblyMode::Serial &&
+        (!usesFermiDirac_ || usesLegacyPopulationState() || !vectorQfMobility ||
+         mobilityConfig_.model != "masetti_field_lombardi" ||
+         mobilityConfig_.edgeAveraging != "element_box_masetti" ||
+         transportMobilityDerivativeEnabled_ || impactIonizationCoupled_ ||
+         quantumTransport || directPopulationTransport || separateSgBands ||
+         elementQfCurrent || auditActive || mesh_.numEdges() < 2)) {
+        incrementPerformanceCounter("jacobian.parallel_ineligible");
+        edgeExperiment = {};
+    }
+    const char* serialGradients = edgeExperiment.mode == EdgeAssemblyMode::Serial
+        ? nullptr : std::getenv("VELA_JACOBIAN_SERIAL_QF_GRADIENTS");
+    const bool parallelGradients = edgeExperiment.mode != EdgeAssemblyMode::Serial &&
+        (!serialGradients || std::string_view(serialGradients) != "1");
     // Build each referenced cell gradient once per state. Mobility magnitudes
     // and their analytic feedback use exactly the same cached vectors.
     const auto qfCellGradients = [&](bool electron) {
@@ -5941,7 +6083,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         cache.areas.resize(mesh_.numCells());
         cache.valid.resize(mesh_.numCells());
         const int offset = electron ? phinOffset() : phipOffset();
-        for (Index cell = 0; cell < mesh_.numCells(); ++cell) {
+        const auto evaluateCell = [&](Index cell) {
             bool valid = false;
             Real area = 0.0;
             cache.gradients[cell] = detail::cellReferencedScalarGradient(
@@ -5951,12 +6093,33 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 [&](Index node) { return static_cast<vela::ArithmeticReal>(x(offset + node)) * potentialScale; },
                 valid, area);
             cache.areas[cell] = area;
-            cache.valid[cell] = valid;
+            return valid;
+        };
+        if (!parallelGradients) {
+            if (edgeExperiment.mode != EdgeAssemblyMode::Serial)
+                incrementPerformanceCounter("jacobian.qf_gradient_serial_batches");
+            for (Index cell = 0; cell < mesh_.numCells(); ++cell)
+                cache.valid[cell] = evaluateCell(cell);
+        } else {
+            incrementPerformanceCounter("jacobian.qf_gradient_parallel_batches");
+            // A vector<bool> packs adjacent cells into the same storage word.
+            std::vector<unsigned char> validCells(mesh_.numCells());
+            runJacobianRanges(mesh_.numCells(), edgeExperiment.workers,
+                [&](Index, Index first, Index last) {
+                    for (Index cell = first; cell < last; ++cell)
+                        validCells[cell] = evaluateCell(cell);
+                });
+            for (Index cell = 0; cell < mesh_.numCells(); ++cell)
+                cache.valid[cell] = validCells[cell] != 0;
         }
         return cache;
     };
-    const auto electronCellGradients = qfCellGradients(true);
-    const auto holeCellGradients = qfCellGradients(false);
+    const auto timedCellGradients = [&](bool electron) {
+        ScopedPerformanceTimer timer("jacobian.qf_cell_gradients");
+        return qfCellGradients(electron);
+    };
+    const auto electronCellGradients = timedCellGradients(true);
+    const auto holeCellGradients = timedCellGradients(false);
     const std::vector<Real> electronVectorMobilityFields = vectorQfMobility
         ? detail::cellHighFieldMagnitudes(electronCellGradients, fieldFactor)
         : std::vector<Real>{};
@@ -6054,14 +6217,14 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
     Index activeCell = mesh_.numCells();
     Index activeNode = mesh_.numNodes();
 
-    auto scatterOffset = [&](int row, int col) {
+    auto scatterOffset = [&](int row, int col, Index edgeId) {
         const int rowBlock = row / N;
         const int colBlock = col / N;
         const int rowNode = row % N;
         const int colNode = col % N;
 
-        if (activeEdge < mesh_.numEdges()) {
-            const Edge& edge = mesh_.getEdge(activeEdge);
+        if (edgeId < mesh_.numEdges()) {
+            const Edge& edge = mesh_.getEdge(edgeId);
             const int nodes[2] = {
                 static_cast<int>(edge.n0), static_cast<int>(edge.n1)};
             const int localRow = rowNode == nodes[0] ? 0 :
@@ -6073,7 +6236,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                     (((rowBlock * 3 + colBlock) * 2 + localRow) * 2) +
                     localCol);
                 const JacobianStorageIndex offset =
-                    fixedJacobian_->edgeScatter[activeEdge][index];
+                    fixedJacobian_->edgeScatter[edgeId][index];
                 if (offset != invalidJacobianOffset)
                     return offset;
             }
@@ -6136,7 +6299,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
     auto add = [&](int row, int col, Real value) {
         if (value != 0.0 && !constrainedRows[static_cast<std::size_t>(row)]) {
             const Real scaled = scaleDerivative(row, col, value);
-            jacobianValues[scatterOffset(row, col)] += scaled;
+            jacobianValues[scatterOffset(row, col, activeEdge)] += scaled;
             experimental::AssemblyAuditScope::add(activeEdge,activeCell,activeNode,row,col,scaled);
             ++assembledContributionCount;
             if (row == col)
@@ -6176,7 +6339,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
 
     auto addGauge = [&](int row, int col, Real value) {
         if (value != 0.0 && !constrainedRows[static_cast<std::size_t>(row)]) {
-            jacobianValues[scatterOffset(row, col)] += value;
+            jacobianValues[scatterOffset(row, col, activeEdge)] += value;
             experimental::AssemblyAuditScope::add(activeEdge,activeCell,activeNode,row,col,value);
             ++assembledContributionCount;
             if (row == col)
@@ -7059,23 +7222,37 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         std::size_t size = 0;
         std::size_t replacement = 0;
     };
-    std::array<EndpointCache, 2> electronEndpoints, holeEndpoints;
-    // Effective-potential SG uses the physical populations and the QF drop.
-    // The auxiliary electron Fermi population and eta are only needed for
-    // the generalized Einstein factor.
+    struct EdgeContribution {
+        Index edge;
+        int row, col;
+        Real value;
+    };
+    struct EdgeWorker {
+        std::array<EndpointCache, 2> electronEndpoints, holeEndpoints;
+        std::vector<EndpointCache> electronNodes, holeNodes;
+        VectorXd trialPotential;
+        std::uint64_t endpointCacheHits = 0, endpointCacheMisses = 0;
+        std::size_t contributionCount = 0;
+        std::vector<EdgeContribution> buffer;
+        std::vector<unsigned char> carrierFlags;
+    };
+    const bool needsTrialMobilityPotential = surfaceMobilityEnabled_ || cellContactMobility;
+    const bool cacheAtNodes = fermiNodeCacheEnabled_ && usesFermiDirac_;
+    const auto initWorker = [&](EdgeWorker& worker) {
+        if (needsTrialMobilityPotential)
+            worker.trialPotential = psi;
+        if (cacheAtNodes) {
+            worker.electronNodes.resize(mesh_.numNodes());
+            worker.holeNodes.resize(mesh_.numNodes());
+        }
+    };
+    // Generalized Einstein also needs the auxiliary population and eta.
     const bool needsElectronEinsteinState = !fermiNodeCacheEnabled_ ||
         carrierStatistics_.sgFormulation != FermiSgFormulation::EffectivePotential;
-    // Lifetime is one Jacobian assembly: no carrier or temperature state is
-    // shared across Newton updates. Node, carrier and reference representation
-    // are distinct even when their rounded physical QFs happen to agree.
-    std::vector<EndpointCache> electronNodes, holeNodes;
-    if (fermiNodeCacheEnabled_ && usesFermiDirac_) {
-        electronNodes.resize(mesh_.numNodes());
-        holeNodes.resize(mesh_.numNodes());
+    if (cacheAtNodes)
         incrementPerformanceCounter("jacobian.fermi_node_cache_assemblies");
-    }
     std::uint64_t endpointCacheHits = 0, endpointCacheMisses = 0;
-    const auto endpointState = [&](EndpointCache& cache, Index edge,
+    const auto endpointState = [&](EdgeWorker& worker, EndpointCache& cache, Index edge,
                                    Real potential, Real localQf, Real relativeQf,
                                    Real reference, Real logDensityRatio,
                                    auto&& evaluate) {
@@ -7091,11 +7268,11 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             if (same(value.psi, potential) && same(value.qfLocal, localQf) &&
                 same(value.qfRelative, relativeQf) && same(value.reference, reference) &&
                 same(value.logDensityRatio, logDensityRatio)) {
-                ++endpointCacheHits;
+                ++worker.endpointCacheHits;
                 return value;
             }
         }
-        ++endpointCacheMisses;
+        ++worker.endpointCacheMisses;
         EndpointState value = evaluate();
         value.psi = potential;
         value.qfLocal = localQf;
@@ -7109,9 +7286,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         return value;
     };
 
-    const bool needsTrialMobilityPotential = surfaceMobilityEnabled_ || cellContactMobility;
-    VectorXd trialMobilityPotential = needsTrialMobilityPotential ? psi : VectorXd{};
-    const auto withTrialMobilityPotential = [&](int i, int j, Real psiI, Real psiJ,
+    const auto withTrialMobilityPotential = [&](VectorXd& trialMobilityPotential,
+                                      int i, int j, Real psiI, Real psiJ,
                                       Index extraNode, Real extraPsi,
                                       const auto& evaluate) {
         if (!needsTrialMobilityPotential)
@@ -7129,8 +7305,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         return value;
     };
 
-    auto edgeElectronTransportFlux =
-        [&](Index e, int i, int j, Real h,
+    auto evaluateElectronFlux =
+        [&](EdgeWorker& worker, Index e, int i, int j, Real h,
             Real psi_i, Real psi_j, Real phin_i, Real phin_j,
             Real phip_i, Real phip_j,
             Real fixedMobility, Index surfacePsiNode,
@@ -7186,7 +7362,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             const Real holeDensityJ = vela::holeDensity(
                 ni_[idxJ], Nv_[idxJ], psi_j - holeReferenceJ, phip_j,
                 Vt_, carrierStatisticsModel_);
-            mun = withTrialMobilityPotential(i, j, psi_i, psi_j, surfacePsiNode, surfacePsiValue,
+            mun = withTrialMobilityPotential(worker.trialPotential, i, j, psi_i, psi_j, surfacePsiNode, surfacePsiValue,
                 [&](const VectorXd& trial) {
                     return cachedEdgeMobility(e, CarrierType::Electron, electronMobilityField,
                         &trial, electronDensityI, electronDensityJ, holeDensityI, holeDensityJ,
@@ -7198,7 +7374,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             return 0.0;
         const Real coef = mun * Vt_ * fieldFactor * couple_e / h;
         if (usesFermiDirac_) {
-            const auto left = endpointState(fermiNodeCacheEnabled_ ? electronNodes[idxI] : electronEndpoints[0],
+            const auto left = endpointState(worker, fermiNodeCacheEnabled_ ? worker.electronNodes[idxI] : worker.electronEndpoints[0],
                 fermiNodeCacheEnabled_ ? idxI : e, psi_i, phin_i, phin_i,
                 electronReferenceI, edgeKernel.electronLogNiNc0, [&] {
                 EndpointState v{};
@@ -7210,7 +7386,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 }
                 return v;
             });
-            const auto right = endpointState(fermiNodeCacheEnabled_ ? electronNodes[idxJ] : electronEndpoints[1],
+            const auto right = endpointState(worker, fermiNodeCacheEnabled_ ? worker.electronNodes[idxJ] : worker.electronEndpoints[1],
                 fermiNodeCacheEnabled_ ? idxJ : e, psi_j, phinJLocal, phin_j,
                 electronReferenceI, edgeKernel.electronLogNiNc1, [&] {
                 EndpointState v{};
@@ -7238,8 +7414,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 bgnEnabled_, compensatedEqualNiFlux_});
     };
 
-    auto edgeHoleTransportFlux =
-        [&](Index e, int i, int j, Real h,
+    auto evaluateHoleFlux =
+        [&](EdgeWorker& worker, Index e, int i, int j, Real h,
             Real psi_i, Real psi_j, Real phip_i, Real phip_j,
             Real phin_i, Real phin_j,
             Real fixedMobility, Index surfacePsiNode,
@@ -7290,7 +7466,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             const Real holeDensityJ = vela::holeDensity(
                 ni_[idxJ], Nv_[idxJ], psi_j - holeReferenceJ, phipJLocal,
                 Vt_, carrierStatisticsModel_);
-            mup = withTrialMobilityPotential(i, j, psi_i, psi_j, surfacePsiNode, surfacePsiValue,
+            mup = withTrialMobilityPotential(worker.trialPotential, i, j, psi_i, psi_j, surfacePsiNode, surfacePsiValue,
                 [&](const VectorXd& trial) {
                     return cachedEdgeMobility(e, CarrierType::Hole, holeMobilityField,
                         &trial, electronDensityI, electronDensityJ, holeDensityI, holeDensityJ,
@@ -7302,7 +7478,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             return 0.0;
         const Real coef = mup * Vt_ * fieldFactor * couple_e / h;
         if (usesFermiDirac_) {
-            const auto left = endpointState(fermiNodeCacheEnabled_ ? holeNodes[idxI] : holeEndpoints[0],
+            const auto left = endpointState(worker, fermiNodeCacheEnabled_ ? worker.holeNodes[idxI] : worker.holeEndpoints[0],
                 fermiNodeCacheEnabled_ ? idxI : e, psi_i, phip_i, phip_i,
                 holeReferenceI, edgeKernel.holeLogNiNv0, [&] {
                 EndpointState v{};
@@ -7311,7 +7487,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 v.density = scaledFermiDiracHalf(Nv_[idxI], v.eta, carrierStatisticsModel_);
                 return v;
             });
-            const auto right = endpointState(fermiNodeCacheEnabled_ ? holeNodes[idxJ] : holeEndpoints[1],
+            const auto right = endpointState(worker, fermiNodeCacheEnabled_ ? worker.holeNodes[idxJ] : worker.holeEndpoints[1],
                 fermiNodeCacheEnabled_ ? idxJ : e, psi_j, phip_j, phip_j,
                 holeReferenceI, edgeKernel.holeLogNiNv1, [&] {
                 EndpointState v{};
@@ -7445,13 +7621,52 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         }
     };
 
-    {
-        ScopedPerformanceTimer edgePhysicsTimer("jacobian.edge_physics");
-        for (Index e = 0; e < mesh_.numEdges(); ++e) {
-        activeEdge = e;
+    const auto recordCarrier = [&](unsigned char flags, int node) {
+        if (flags & 1)
+            hasElectronContribution[static_cast<std::size_t>(node)] = true;
+        if (flags & 2)
+            hasHoleContribution[static_cast<std::size_t>(node)] = true;
+    };
+    const auto scatterSerial = add;
+    const auto evaluateEdge = [&](Index e, EdgeWorker& worker) {
+        const auto add = [&](int row, int col, Real value) {
+            if (edgeExperiment.mode == EdgeAssemblyMode::Serial) {
+                scatterSerial(row, col, value);
+                return;
+            }
+            if (value == 0.0 || constrainedRows[static_cast<std::size_t>(row)])
+                return;
+            if (edgeExperiment.mode == EdgeAssemblyMode::Buffered) {
+                worker.buffer.push_back({e, row, col, value});
+                return;
+            }
+            const Real scaled = scaleDerivative(row, col, value);
+            std::atomic_ref<Real>(jacobianValues[scatterOffset(row, col, e)])
+                .fetch_add(scaled, std::memory_order_relaxed);
+            if (row == col)
+                std::atomic_ref<Real>(assembledDiagonal[static_cast<std::size_t>(row)])
+                    .fetch_add(scaled, std::memory_order_relaxed);
+            ++worker.contributionCount;
+        };
+        const auto markCarrier = [&](CarrierType carrier, int first, int second) {
+            const unsigned char flag = carrier == CarrierType::Electron ? 1 : 2;
+            if (edgeExperiment.mode == EdgeAssemblyMode::Serial) {
+                recordCarrier(flag, first);
+                recordCarrier(flag, second);
+            } else {
+                worker.carrierFlags[static_cast<std::size_t>(first)] |= flag;
+                worker.carrierFlags[static_cast<std::size_t>(second)] |= flag;
+            }
+        };
+        const auto edgeElectronTransportFlux = [&](auto... arguments) {
+            return evaluateElectronFlux(worker, arguments...);
+        };
+        const auto edgeHoleTransportFlux = [&](auto... arguments) {
+            return evaluateHoleFlux(worker, arguments...);
+        };
         const EdgeAssemblyKernel& edgeKernel = edgeAssemblyKernels_[e];
         const Real h = edgeKernel.length;
-        if (h < 1.0e-30) continue;
+        if (h < 1.0e-30) return;
 
         const int i = static_cast<int>(edgeKernel.n0);
         const int j = static_cast<int>(edgeKernel.n1);
@@ -7555,8 +7770,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             }
         };
         if (separateSgBands) {
-            const auto addCarrier = [&](CarrierType carrier, Real field, const VectorXd& density,
-                                        std::vector<bool>& hasContribution) {
+            const auto addCarrier = [&](CarrierType carrier, Real field, const VectorXd& density) {
                 const bool electron = carrier == CarrierType::Electron;
                 const auto* cellDrive = vectorQfMobility
                     ? (electron ? &electronCellDrive : &holeCellDrive) : nullptr;
@@ -7564,7 +7778,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                     n(i), n(j), p(i), p(j), &n, &p, &phinState, &phipState, cellDrive);
                 if (mu <= 0.0)
                     return;
-                hasContribution[i] = hasContribution[j] = true;
+                markCarrier(carrier, i, j);
                 const int offset = electron ? phinOffset() : phipOffset();
                 const Real sign = electron ? 1.0 : -1.0;
                 const Real coefficient = mu * Vt_ * fieldFactor * edgeKernel.coupling / h;
@@ -7590,15 +7804,15 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                     addBoxCarrierChain(carrier, flux, mu);
                 }
             };
-            addCarrier(CarrierType::Electron, electronMobilityField, n, hasElectronContribution);
-            addCarrier(CarrierType::Hole, holeMobilityField, p, hasHoleContribution);
-            continue;
+            addCarrier(CarrierType::Electron, electronMobilityField, n);
+            addCarrier(CarrierType::Hole, holeMobilityField, p);
+            return;
         }
         if (directPopulationTransport) {
             const Real logNiRatio = bgnEnabled_ && ni_[i] > 0.0 && ni_[j] > 0.0
                 ? std::log(ni_[j] / ni_[i]) : 0.0;
             const auto addCarrier = [&](CarrierType carrier, Real field, Real qfDrop,
-                                        const VectorXd& density, std::vector<bool>& hasContribution) {
+                                        const VectorXd& density) {
                 const auto* cellDrive = vectorQfMobility
                     ? (carrier == CarrierType::Electron ? &electronCellDrive : &holeCellDrive)
                     : nullptr;
@@ -7606,7 +7820,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                     n(i), n(j), p(i), p(j), &n, &p, &phinState, &phipState, cellDrive);
                 if (mu <= 0.0)
                     return;
-                hasContribution[i] = hasContribution[j] = true;
+                markCarrier(carrier, i, j);
                 const bool electron = carrier == CarrierType::Electron;
                 const int offset = electron ? phinOffset() : phipOffset();
                 const Real sign = electron ? 1.0 : -1.0;
@@ -7661,10 +7875,10 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 }
             };
             addCarrier(CarrierType::Electron, electronMobilityField, phin_j_from_i - phin_i,
-                       n, hasElectronContribution);
+                       n);
             addCarrier(CarrierType::Hole, holeMobilityField, phip_j_from_i - phip_i,
-                       p, hasHoleContribution);
-            continue;
+                       p);
+            return;
         }
         const Real mun = elementQfCurrent ? 0.0 : cachedEdgeMobility(
             e, CarrierType::Electron, electronMobilityField, &psi,
@@ -7679,8 +7893,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                     e, i, j, h, psi_i, psi_j, phin_i, phin_j, phip_i, phip_j,
                     mun, noPerturbedNode, 0.), phinOffset());
             }
-            hasElectronContribution[static_cast<std::size_t>(i)] = true;
-            hasElectronContribution[static_cast<std::size_t>(j)] = true;
+            markCarrier(CarrierType::Electron, i, j);
 
             if (vectorQfMobilityFeedback && !stablePhuMobEdge && !elementBoxPhuMob) {
                 addVectorQfMobilityFeedback(e, CarrierType::Electron,
@@ -7872,8 +8085,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                     e, i, j, h, psi_i, psi_j, phip_i, phip_j, phin_i, phin_j,
                     mup, noPerturbedNode, 0.), phipOffset());
             }
-            hasHoleContribution[static_cast<std::size_t>(i)] = true;
-            hasHoleContribution[static_cast<std::size_t>(j)] = true;
+            markCarrier(CarrierType::Hole, i, j);
 
             if (vectorQfMobilityFeedback && !stablePhuMobEdge && !elementBoxPhuMob) {
                 addVectorQfMobilityFeedback(e, CarrierType::Hole,
@@ -8194,12 +8406,73 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                                 k]);
                     }
                 }
-                hasElectronContribution[static_cast<std::size_t>(i)] = true;
-                hasElectronContribution[static_cast<std::size_t>(j)] = true;
-                hasHoleContribution[static_cast<std::size_t>(i)] = true;
-                hasHoleContribution[static_cast<std::size_t>(j)] = true;
+                markCarrier(CarrierType::Electron, i, j);
+                markCarrier(CarrierType::Hole, i, j);
             }
         }
+    };
+    const auto mergeWorkerCounters = [&](const EdgeWorker& worker) {
+        assembledContributionCount += worker.contributionCount;
+        endpointCacheHits += worker.endpointCacheHits;
+        endpointCacheMisses += worker.endpointCacheMisses;
+    };
+    {
+        ScopedPerformanceTimer timer("jacobian.edge_physics");
+        if (edgeExperiment.mode == EdgeAssemblyMode::Serial) {
+            EdgeWorker worker;
+            initWorker(worker);
+            for (Index e = 0; e < mesh_.numEdges(); ++e) {
+                activeEdge = e;
+                evaluateEdge(e, worker);
+            }
+            mergeWorkerCounters(worker);
+        } else {
+            const bool buffered = edgeExperiment.mode == EdgeAssemblyMode::Buffered;
+            const Index workers = std::bit_floor(std::min(edgeExperiment.workers, mesh_.numEdges()));
+            incrementPerformanceCounter(buffered ? "jacobian.parallel_buffered"
+                                                 : "jacobian.parallel_atomic");
+            incrementPerformanceCounter("jacobian.parallel_worker_ranges", workers);
+            observePerformanceValue("jacobian.parallel_workers", workers);
+            const auto dispatcher = requestedEdgeDispatcher();
+            switch (dispatcher) {
+            case EdgeDispatcher::JThread:
+                incrementPerformanceCounter("jacobian.dispatch_jthread");
+                break;
+            case EdgeDispatcher::OpenMP:
+                incrementPerformanceCounter("jacobian.dispatch_openmp");
+                break;
+            case EdgeDispatcher::TBB:
+                incrementPerformanceCounter("jacobian.dispatch_tbb");
+                break;
+            }
+            std::vector<EdgeWorker> scratch(workers);
+            {
+                ScopedPerformanceTimer computeTimer(buffered ? "jacobian.edge_parallel_compute"
+                                                             : "jacobian.edge_parallel_compute_and_scatter");
+                runJacobianRanges(mesh_.numEdges(), workers,
+                    [&](Index index, Index first, Index last) {
+                        auto& worker = scratch[index];
+                        initWorker(worker);
+                        worker.carrierFlags.resize(mesh_.numNodes());
+                        if (buffered)
+                            worker.buffer.reserve(20 * static_cast<std::size_t>(last - first));
+                        for (Index e = first; e < last; ++e)
+                            evaluateEdge(e, worker);
+                    }, dispatcher, activePerformanceProfiler() != nullptr);
+            }
+            ScopedPerformanceTimer mergeTimer(buffered ? "jacobian.edge_serial_scatter"
+                                                       : "jacobian.edge_parallel_merge");
+            // Contiguous ranges and in-order replay preserve serial addition order.
+            // In atomic mode all sparse writes completed before this merge.
+            for (const auto& worker : scratch) {
+                for (const auto& entry : worker.buffer) {
+                    activeEdge = entry.edge;
+                    scatterSerial(entry.row, entry.col, entry.value);
+                }
+                for (int node = 0; node < N; ++node)
+                    recordCarrier(worker.carrierFlags[static_cast<std::size_t>(node)], node);
+                mergeWorkerCounters(worker);
+            }
         }
         activeEdge = mesh_.numEdges();
     }
@@ -9077,7 +9350,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                     return;
                 const Real sign = diagonal < 0.0 ? -1.0 : (diagonal > 0.0 ? 1.0 : fallbackSign);
                 const Real addition = sign * (floor - absDiagonal);
-                jacobianValues[scatterOffset(row, row)] += addition;
+                jacobianValues[scatterOffset(row, row, activeEdge)] += addition;
             experimental::AssemblyAuditScope::add(activeEdge,activeCell,activeNode,row,row,addition);
                 ++assembledContributionCount;
                 assembledDiagonal[static_cast<std::size_t>(row)] += addition;

@@ -36,6 +36,7 @@
 #include <chrono>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -48,6 +49,7 @@
 #include <queue>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -8987,9 +8989,15 @@ NewtonResult NewtonSolver::solveClassicalWithFrozenElectronQuantumPotential(
         splitRuntime->applyBoundary(x,bcs);
     }
     // Clear coordinate-keyed terms whenever the optional QF origin changes.
-    // Share exact-state equation terms between row scaling and local gates;
-    // global closure uses different boundary semantics and remains independent.
-    detail::ContinuityTermCache continuityTerms(assembler, bcs);
+    // Share exact-state equation terms between row scaling and local gates.
+    // For the standard assembler the optional natural view is captured before
+    // the prescribed rows are replaced, using the same state and sources.
+    const char* shareContinuity = std::getenv("VELA_NEWTON_SHARE_CONTINUITY_TERMS");
+    const bool shareNaturalTerms = compiledArithmeticPrecision == ArithmeticPrecision::Double &&
+        shareContinuity && std::string_view(shareContinuity) == "1" &&
+        !splitRuntime && !assembler.usesBvMethodsOperator() && !assembler.usesPopulationState() &&
+        cfg_.globalContinuityClosure.mode != "off";
+    detail::ContinuityTermCache continuityTerms(assembler, bcs, shareNaturalTerms);
     const auto continuityAt = [&](const VectorXd& state) -> const auto& {
         // The high coordinate alone is not a complete key for a split state.
         if (splitRuntime) continuityTerms.clear();
@@ -9100,6 +9108,12 @@ NewtonResult NewtonSolver::solveClassicalWithFrozenElectronQuantumPotential(
         ScopedPerformanceTimer timer("newton.global_continuity_evaluation");
         if (cfg_.globalContinuityClosure.mode == "off")
             return NewtonGlobalContinuityClosureEvaluation{};
+        if (shareNaturalTerms)
+            return evaluateGlobalContinuityClosure(
+                continuityTerms.evaluateNatural(state),
+                electronContactNodes,
+                holeContactNodes,
+                cfg_.globalContinuityClosure);
         return evaluateGlobalContinuityClosure(
             assembler.carrierContinuityEquationTermDiagnostics(
                 state, naturalCarrierBoundaries(bcs)),
