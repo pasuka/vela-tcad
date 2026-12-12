@@ -6,6 +6,7 @@
 #include "vela/discretization/Bernoulli.h"
 #include "vela/discretization/ElementQfGradient.h"
 #include "vela/discretization/SGEdgeFlux.h"
+#include "vela/physics/ElectronTransport.h"
 #include "vela/equation/AssemblerUtils.h"
 #include <unordered_set>
 #include <cmath>
@@ -283,8 +284,12 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
         return runtime->contact(x,contactName);
     }
     std::unordered_set<Index> contactNodes(contact->node_ids.begin(), contact->node_ids.end());
+    const auto statistics = carrierStatisticsModel(carrierStatistics_);
+    const bool fermiDirac = usesFermiDirac(statistics);
+    const ElectronTransport electronTransport(statistics, electronQuantumPotentialConfig_);
+    const Real exponentialWeight = electronTransport.exponentialWeight();
     const bool ialPopulationSg = solution.stateVariables == "potential_density" &&
-        !usesFermiDirac(carrierStatistics_) && mobilityConfig_.model == "ialmob" &&
+        !fermiDirac && mobilityConfig_.model == "ialmob" &&
         mobilityConfig_.carrierCurrentDiscretization == "scharfetter_gummel_edge";
     const bool hasPackedPopulationPotential =
         ialPopulationSg && solution.hasConsistentPopulationPotential();
@@ -569,23 +574,14 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
             static_cast<vela::ArithmeticReal>(electrostaticTailDrop);
         const Real electronQfDrop = static_cast<Real>(electronQfDropLong);
         const Real holeQfDrop = static_cast<Real>(holeQfDropLong);
-        const bool sentaurusExponential =
-            electronQuantumPotentialConfig_.enabled &&
-            usesFermiDirac(carrierStatistics_) &&
-            electronQuantumPotentialConfig_.transportCoupling ==
-                "sentaurus_exponential";
-        const Real exponentialWeight = sentaurusExponential
-            ? electronQuantumPotentialConfig_.transportCouplingWeight : 0.0;
         const Real quantum_i =
             solution.electronQuantumPotential.size() == solution.psi.size()
                 ? solution.electronQuantumPotential(i) : 0.0;
         const Real quantum_j =
             solution.electronQuantumPotential.size() == solution.psi.size()
                 ? solution.electronQuantumPotential(j) : 0.0;
-        const Real electronPsi_i = psi_i - electronReference_i
-            - (1.0 - exponentialWeight) * quantum_i;
-        const Real electronPsi_j = psi_j - electronReference_j
-            - (1.0 - exponentialWeight) * quantum_j;
+        const Real electronPsi_i = electronTransport.potential(psi_i - electronReference_i, quantum_i);
+        const Real electronPsi_j = electronTransport.potential(psi_j - electronReference_j, quantum_j);
         const Real holePsi_i = psi_i - holeReference_i;
         const Real holePsi_j = psi_j - holeReference_j;
         Real phip_i_forHole = phip_i;
@@ -634,7 +630,6 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
         const Index idxJ = edge.n1;
         const Real ni_i = ni_[idxI];
         const Real ni_j = ni_[idxJ];
-        const bool fermiDirac = usesFermiDirac(carrierStatistics_);
         const SGBoltzmannFluxPolicy policy{bgnEnabled_, compensatedEqualNiFlux_};
         const SGEdgeFlux electronSg{CarrierType::Electron, thermalVoltage_, policy};
         const SGEdgeFlux holeSg{CarrierType::Hole, thermalVoltage_, policy};

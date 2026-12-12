@@ -1882,3 +1882,39 @@ TEST_CASE("Fermi SG edge scatter agrees with continuity rows, contacts and Jacob
         }
     }
 }
+
+TEST_CASE("Frozen transport substitutions agree with the term ledger and do not leak",
+          "[sg][transport][operator_consistency]")
+{
+    const auto mesh = makeContactedSiliconSquareMesh(1.e-6);
+    const MaterialDatabase matdb;
+    DopingModel doping(mesh.numNodes());
+    CoupledDDAssembler dd(mesh, matdb, doping, constants::Vt_300,
+        mobilityModelConfig("constant"), recombinationModelConfig({"srh", "auger"}));
+    CoupledDDState state;
+    state.psi = (VectorXd(4) << 0.12, 0.15, 0.16, 0.11).finished();
+    state.phin = (VectorXd(4) << 0.01, 0.02, 0.03, 0.04).finished();
+    state.phip = (VectorXd(4) << 0.05, 0.06, 0.07, 0.08).finished();
+    const auto x = dd.pack(state);
+    const auto live = dd.residual(x, {});
+    CoupledDDFeedbackStateSubstitution trial;
+    trial.replaceElectronDensity = true;
+    trial.electronDensity = dd.electronDensity(x) * 1.5;
+    trial.replaceHoleQuasiFermi = true;
+    trial.holeQuasiFermi_V = state.phin;
+    const auto frozen = dd.feedbackSubstitutionResidual(x, {}, trial);
+    REQUIRE((live - frozen).norm() > 0.);
+    const auto ledger = dd.feedbackSubstitutionCarrierContinuityTermDiagnostics(x, {}, trial);
+    for (int i = 0; i < 4; ++i) {
+        REQUIRE(ledger[i].electronDensity_m3 == trial.electronDensity(i));
+        REQUIRE(ledger[i].electronRecombination == 0.);
+        REQUIRE(ledger[i].holeRecombination == 0.);
+        REQUIRE(frozen(4 + i) == Approx(ledger[i].electronResidual).epsilon(1.e-12));
+        REQUIRE(frozen(8 + i) == Approx(ledger[i].holeResidual).epsilon(1.e-12));
+    }
+    trial.electronDensity(0) = -1.;
+    REQUIRE_THROWS_AS(dd.feedbackSubstitutionResidual(x, {}, trial), std::invalid_argument);
+    REQUIRE_THROWS_AS(dd.feedbackSubstitutionCarrierContinuityTermDiagnostics(x, {}, trial),
+                      std::invalid_argument);
+    REQUIRE((dd.residual(x, {}) - live).isZero(0.));
+}

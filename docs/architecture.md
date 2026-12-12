@@ -24,6 +24,49 @@ decks and reference-case workflows. Optional pybind11 bindings expose a thin Pyt
 | Tools | `src/tools` | `vela_example_runner` CLI. |
 | Python | `bindings`, `python/vela` | Optional pybind11 wrapper and small Python helpers. |
 
+## SDevice section boundaries
+
+The [deck emitter](../scripts/vela_sdevice/deck_emit/__init__.py) coordinates
+the validated execution IR, the materials report, mesh qualification and
+profile overrides. It writes a solver configuration for each stage. The
+following boundaries apply to the supported command subset.
+
+| Section | Translation | Runtime responsibility |
+| --- | --- | --- |
+| Physics | [physics.py](../scripts/vela_sdevice/deck_emit/physics.py) maps effective models, material parameters and interface transport. | Carrier statistics, mobility, local recombination and impact ionization use the physical state at the current trial point. |
+| Math | [math_controls.py](../scripts/vela_sdevice/deck_emit/math_controls.py) applies precision, records numerical choices, and translates stopping criteria and avalanche derivative controls. | The solver controls convergence and matrix solution. Avalanche source evaluation and its Jacobian can be selected separately. |
+| Solve | [solve.py](../scripts/vela_sdevice/deck_emit/solve.py) groups initialization stages and converts normalized sweep steps and checkpoints to physical values. | The emitter chains the stages. The orchestrator runs them and propagates the accepted bias and state. |
+
+Shared [strategies](../scripts/vela_sdevice/deck_emit/strategies.py) still
+qualify combinations of sections. The emitter retains the order of profile
+and sidecar overrides, Save/Load handling and stage-specific solver dispatch.
+
+## Coupled transport state
+
+[TransportState](../src/equation/CoupledDDTransport.cpp) owns the carrier
+densities, physical potentials, referenced increments and mobility driving
+fields for one evaluation. Residual, continuity-term and SG edge diagnostics
+use this preparation. An oriented edge keeps its node-0 reference and
+transport drop separately. Edge workers read the prepared state. A trial
+point or feedback substitution gets fresh fields. The Jacobian retains
+worker-local perturbed endpoints and shares the avalanche field selection.
+The edge diagnostic evaluates mobility directly for an independent check.
+
+- [ElectronTransport](../include/vela/physics/ElectronTransport.h) applies the
+  same quantum coupling to the electron density and its eta derivative.
+  Terminal currents share its transport potential and retain their resolved
+  potential drops.
+- [RecombinationModel::localRate](../src/physics/RecombinationModel.cpp)
+  evaluates SRH and Auger before volume weighting in assembly, sweep totals
+  and contact continuity balance. A shifted SRH state or different SRH
+  electron population prevents reuse for generalized Auger.
+- `AvalancheFields` distinguishes nodal, direct edge, triangle and element
+  sources. Nodal electric driving uses one field for both carriers unless
+  separate quasi-Fermi gradients are requested. Edge-based models retain
+  their source mapping, component diagnostics and derivative stencils.
+  The residual requests coupled generation. Diagnostics can also request
+  postprocessed generation.
+
 ## SG edge flux
 
 [SGEdgeFlux](../include/vela/discretization/SGEdgeFlux.h) evaluates one carrier

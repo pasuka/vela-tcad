@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, field
-from decimal import Decimal, localcontext
 import json
 import math
 from pathlib import Path
@@ -20,6 +19,10 @@ from ..resources import resource_root
 from .bvmethods import apply_bvmethods_profile
 from .strategies import (BIPOLAR, THERMIONIC, population_metric, select_voltage_strategies,
                          supports_pn2d_population)
+from .common import DeckEmitError, _decimal, _decision, _finite
+from .math_controls import apply_precision, apply_stage_math, record_math_decisions
+from .physics import apply_interface_transport, emit_physics, v2_key, _slot_idvd_coefficients
+from .solve import _bias, _ordered_times, _voltage_steps, expand_times, group_stages
 
 REPO = resource_root()
 SCHEMA_ID = "vela.stage_plan.v1"
@@ -54,32 +57,6 @@ TDR_FIELDS = (
     "EffectiveIntrinsicDensity", "eEffectiveStateDensity", "hEffectiveStateDensity",
     "eEparallel", "hEparallel", "eEnormal", "hEnormal", "eGradQuasiFermi", "hGradQuasiFermi",
 )
-_SUFFIXES = (
-    ("_m2_V_s", "_cm2_V_s"), ("_m6_per_s", "_cm6_per_s"),
-    ("_m_per_s", "_cm_per_s"), ("_m_per_V", "_cm_per_V"),
-    ("_V_per_m", "_V_per_cm"), ("_m_inv", "_cm_inv"),
-    ("_m_s", "_cm_s"), ("_V_m", "_V_per_cm"), ("_m3", "_cm3"), ("_m2", "_cm2"),
-)
-_OLD_KEYS = {"ni": "ni_cm3", "mun": "mun_cm2_V_s", "mup": "mup_cm2_V_s",
-             "donors": "donors_cm3", "acceptors": "acceptors_cm3",
-             "contact_radius": "contact_radius_um", "depth_m": "depth_um",
-             "surface_recombination_velocity": "surface_recombination_velocity_cm_per_s"}
-_MESSAGES = {
-    "E401": "Electrode '{name}' has no matching contact in the mesh (contacts: {list})",
-    "E406": "Generated deck '{deck}' fails schema validation: {detail}",
-    "E407": "Stage chain is inconsistent: {detail}",
-    "E408": "Node-volume policy '{policy}' requires a non-obtuse mesh ({n} obtuse elements)",
-    "E409": "Sidecar '{file}' is invalid: {detail}",
-}
-
-
-class DeckEmitError(ValueError):
-    def __init__(self, message_id: str, **fields: object) -> None:
-        self.message_id = message_id
-        self.fields = fields
-        self.message = _MESSAGES.get(message_id, "{detail}").format(
-            **{"detail": message_id, **fields})
-        super().__init__(f"{message_id}: {self.message}")
 
 
 @dataclass(frozen=True)
@@ -107,153 +84,13 @@ class StagePlanResult:
     _context: dict = field(default_factory=dict, repr=False)
 
 
-def v2_key(path: str) -> str:
-    if path.startswith("solver.band_to_band."):
-        return path
-    parts = path.split(".")
-    key = parts[-1]
-    if key in _OLD_KEYS:
-        key = _OLD_KEYS[key]
-    else:
-        for old, new in _SUFFIXES:
-            if key.endswith(old):
-                key = key[:-len(old)] + new
-                break
-    return ".".join(parts[:-1] + [key])
-
-
-def _set(doc: dict, path: str, value: object) -> None:
-    keys = path.split(".")
-    for key in keys[:-1]:
-        if key in doc and not isinstance(doc[key], dict):
-            raise DeckEmitError("E407", detail=f"conflicting parameter path {path}")
-        doc = doc.setdefault(key, {})
-    doc[keys[-1]] = deepcopy(value)
-
-
-def _finite(value: object, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value):
-        raise DeckEmitError("E407", detail=f"{label} must be a finite number")
-    return value if isinstance(value, SourceNumber) else float(value)
-
-
 _SLOT_IDVD_PROFILE = "slot_population_phumob_fixed_bias_v1"
-
-
-def _slot_idvd_coefficients(report, temperature):
-    """Resolve authoritative PAR operands in the units of the emitted deck."""
-    result, auger = {}, {}
-    for row in report["solver_parameters"]:
-        path = v2_key(row["target"])
-        literal = row.get("decimal_par")
-        if literal is None or not path.startswith((
-                "solver.mobility.", "solver.impact_ionization.", "solver.bandgap_narrowing.",
-                "solver.srh_doping_dependence.", "solver.auger_")):
-            continue
-        value = Decimal(literal)
-        if row["section"] == "PhuMob" and row["parameter"] == "alpha1_g_k":
-            path = path.removesuffix(" = -source")
-            value = -value
-        if row["section"] == "Auger" and row["parameter"] in ("A", "B", "C"):
-            auger.setdefault((row["material"], path), {})[row["parameter"]] = value
-            continue
-        result[path.removeprefix("solver.")] = value
-        if row["section"] == "Scharfetter" and row["parameter"] == "taumax":
-            result["tau_n_s" if row["carrier"] == "electron" else "tau_p_s"] = value
-    with localcontext() as context:
-        context.prec = 50
-        ratio = _decimal(temperature) / Decimal(300)
-        for (_, path), parts in auger.items():
-            result[path.removeprefix("solver.")] = parts["A"] + ratio * (parts["B"] + ratio * parts["C"])
-    return {key: str(value) for key, value in result.items()}
-
-
-def _decimal(value: float) -> Decimal:
-    if isinstance(value, SourceNumber):
-        return Decimal(value.literal)
-    if isinstance(value, int):
-        return Decimal(value)
-    return Decimal.from_float(value)
-
-
-def _voltage_steps(v0, v1, controls, intervals, wide):
-    # The runner's nominal step adds regular mandatory landings. In a CMD
-    # ramp, MaxStep limits adaptive trials and only a full-range interval
-    # request defines a regular landing grid.
-    if not wide:
-        span = v1 - v0
-        delta = abs(span)
-        return (span / intervals if intervals else span,
-                *(delta * controls[key] for key in ("initial_step", "min_step", "max_step")),
-                1.0 / controls["decrement"])
-    with localcontext() as context:
-        context.prec = 80
-        span = _decimal(v1) - _decimal(v0)
-        nominal = span / intervals if intervals else span
-        absolute = [abs(span) * _decimal(controls[key]) for key in ("initial_step", "min_step", "max_step")]
-        return tuple(SourceNumber(str(value)) for value in (
-            nominal, *absolute, Decimal(1) / _decimal(controls["decrement"])))
 
 
 def _basename(value: str, label: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9._-]+", value) or value in (".", ".."):
         raise DeckEmitError("E407", detail=f"{label} must be an ASCII basename")
     return value
-
-
-def _ordered_times(values, wide):
-    if wide:
-        unique = {_decimal(_finite(value, "Time")): value for value in values}
-        return [unique[key] for key in sorted(unique)]
-    return sorted(set(_finite(value, "Time") for value in values))
-
-
-def expand_times(spec: dict | None, *, wide: bool = False) -> list[float]:
-    """Expand a C1 Time list/range with exact declared endpoints."""
-    if spec is None:
-        return []
-    if "list" in spec:
-        values = spec["list"]
-    else:
-        a, b = spec["range"]
-        count = spec["intervals"]
-        start, end = (_decimal(a), _decimal(b)) if wide else (a, b)
-        if isinstance(count, bool) or not isinstance(count, int) or count < 1 or start > end:
-            raise DeckEmitError("E407", detail="invalid Time range or interval count")
-        with localcontext() as context:
-            context.prec = 80
-            interior = [start + (end - start) * i / count for i in range(1, count)]
-        values = [a, *(SourceNumber(str(value)) for value in interior), b] if wide else [a, *interior, b]
-    result = _ordered_times(values, wide)
-    if not result or (wide and (_decimal(result[0]) < 0 or _decimal(result[-1]) > 1)) or (
-            not wide and (result[0] < 0 or result[-1] > 1)):
-        raise DeckEmitError("E407", detail="Time points must lie in [0,1]")
-    return result
-
-
-def _bias(v0: float, v1: float, t: float, *, wide: bool = False) -> float:
-    if wide:
-        with localcontext() as context:
-            context.prec = 80
-            start, end, position = _decimal(v0), _decimal(v1), _decimal(t)
-            if position == 0:
-                return v0
-            if position == 1:
-                return v1
-            return SourceNumber(str(start + position * (end - start)))
-    return v0 if t == 0 else v1 if t == 1 else v0 + t * (v1 - v0)
-
-
-def _decision(decisions: list, keyword: str, value: object, key: str | None,
-              mapped: object, note: str, message_id: str | None = None,
-              stage: int | None = None) -> None:
-    entry = {"keyword": keyword, "value": deepcopy(value), "vela_key": key,
-             "vela_value": deepcopy(mapped), "note": note}
-    if message_id:
-        entry["message_id"] = message_id
-    if stage is not None:
-        entry["stage"] = stage
-    decisions.append(entry)
 
 
 def _reference_phi(report: dict) -> float:
@@ -271,120 +108,6 @@ def _reference_phi(report: dict) -> float:
     # while the DOS ratio is evaluated at the simulation temperature. This
     # contact reference is separate from the physical C3 gap and intrinsic ni.
     return float(chi) + derivation["Eg_0_eV"] / 2 + derivation["kT_eV"] / 2 * math.log(nc_nv)
-
-
-def _physics(ir: dict, report: dict, decisions: list) -> dict:
-    deck = {"solver": {"mobility": {"model": "constant", "doping_concentration_basis": "total_impurity"}, "recombination": [],
-                       "impact_ionization": {"model": "none"}}}
-    solver = deck["solver"]
-    # Ordinary SDevice Ohmic electrodes pin both carrier quasi-Fermi levels
-    # to the applied voltage, including the minority carrier at high bias.
-    solver["contact_boundary_minority_electron_relaxation"] = False
-    suffixes = set()
-    for model in ir["physics"]["effective"]:
-        if model["status"] == "unsupported":
-            raise DeckEmitError(model.get("finding_id", "E106"), detail=model["key"])
-        mapping = model.get("vela")
-        if model["status"] != "supported" or not mapping:
-            _decision(decisions, model["key"], model["parameters"], None, None, "Metadata only")
-            continue
-        for operation in mapping.split(";"):
-            operation = operation.strip()
-            match = re.fullmatch(r"(solver\.[A-Za-z0-9_.]+)(\+=|=)([^=]+)", operation)
-            if not match:
-                raise DeckEmitError("E407", detail=f"unsupported Physics mapping {operation}")
-            path, op, raw = match.groups()
-            value = {"true": True, "false": False}.get(raw, raw)
-            if path == "solver.mobility.model" and op == "+=":
-                suffixes.add(raw)
-            elif path == "solver.recombination" and op == "+=":
-                if raw not in solver["recombination"]:
-                    solver["recombination"].append(raw)
-            elif path == "solver.bandgap_narrowing":
-                _set(deck, path + ".model", value)
-            elif path == "solver.srh_doping_dependence":
-                _set(deck, path + ".enabled", value)
-            else:
-                _set(deck, path, value)
-    solver["mobility"]["model"] += "".join(s for s in ("_field", "_lombardi") if s in suffixes)
-    # SDevice's Fermi correction belongs to the intrinsic-density law, not
-    # to carrier-statistics selection. Explicit NoFermi overrides the default
-    # without disabling Fermi populations, regardless of statement order.
-    bgn = solver.get("bandgap_narrowing", {})
-    if bgn.get("model") in ("old_slotboom", "bennett_wilson"):
-        correction = (solver.get("carrier_statistics", {}).get("model") == "fermi_dirac")
-        # Keep the qualified Boltzmann deck encoding unchanged. The C++ default
-        # is false; explicit NoFermi remains explicit, including with Fermi.
-        if correction:
-            bgn.setdefault("fermi_statistics_correction", True)
-        _decision(decisions, "EffectiveIntrinsicDensity.FermiCorrection",
-                  "Fermi + OldSlotboom; explicit NoFermi overrides"
-                  if bgn["model"] == "old_slotboom" else "Fermi + BennettWilson; explicit NoFermi overrides",
-                  "solver.bandgap_narrowing.fermi_statistics_correction",
-                  bgn.get("fermi_statistics_correction", False),
-                  "SDevice intrinsic-density correction; material dEg0 remains folded in ni")
-    if "_field" in suffixes:
-        solver["mobility"].setdefault("high_field_driving_force", "quasi_fermi_gradient")
-    if solver["impact_ionization"]["model"] != "none":
-        avalanche = solver["impact_ionization"]
-        avalanche.setdefault("driving_force", "quasi_fermi_gradient")
-        avalanche.update(generation="current_density", current_approximation="density_gradient")
-        _decision(decisions, "Avalanche", "SDevice drift-diffusion defaults",
-                  "solver.impact_ionization", avalanche,
-                  "Current-density source with explicit driving force; generic SG edge support")
-    values = {}
-    for row in report["solver_parameters"]:
-        if row.get("status") == "approximated" and not report.get("allow_lossy"):
-            raise DeckEmitError("E407", detail="lossy materials report is not authorized")
-        path = v2_key(row["target"])
-        value = row["value_si"] if path.startswith("solver.band_to_band.") else row["value_par"]
-        if row["section"] == "PhuMob" and row["parameter"] == "alpha1_g_k":
-            path = path.removesuffix(" = -source")
-            value = -value
-        if row["target"] in ("solver.auger_cn_m6_per_s", "solver.auger_cp_m6_per_s"):
-            # Older reports include the raw A/B/C rows as well as the combined row.
-            if row["parameter"] != "A+B(T/300)+C(T/300)^2":
-                continue
-            value = row["value_si"] * 1e12
-        _finite(value, path)
-        if path in values and values[path] != value:
-            raise DeckEmitError("E407", detail=f"material-dependent {path} cannot use a global solver value")
-        values[path] = value
-        _set(deck, path, value)
-        if row["section"] == "Scharfetter" and row["parameter"] == "taumax":
-            _set(deck, "solver.tau_n_s" if row["carrier"] == "electron" else "solver.tau_p_s", value)
-    # A parameter declaration does not activate a Physics option. The C++
-    # schema otherwise enables doping dependence whenever this object exists.
-    if "srh_doping_dependence" in solver:
-        solver["srh_doping_dependence"].setdefault("enabled", False)
-    if report.get("slot_idvd_population_coordinates"):
-        solver["state_variables"] = "potential_density"
-        solver["coupled_operator"] = "legacy"
-        solver["primary_variable_coordinates"] = "physical"
-        solver["carrier_statistics"].update(model="fermi_dirac_joyce_dixon", transport="effective_band_sg")
-        solver["normalization"] = {"reference_concentration_cm3": "auto"}
-        solver["auger_excess_product"] = "generalized_fermi"
-        solver["recombination_materials"] = ["Si"]
-        solver["recombination_volume_policy"] = "material_local_box"
-        solver["population_stopping_rule"] = "native_approx"
-        solver["population_update"] = {"protection": "local_nonpositive"}
-        solver["contact_preprojection"] = True
-        solver["contact_boundary_reconstruction"] = "legacy_node_local"
-        _decision(decisions, "SLOT IdVd Ohmic contacts", "local signed doping",
-                  "solver.contact_boundary_reconstruction", "legacy_node_local",
-                  "Preserve the local doping polarity on mixed source/body and gate contacts")
-        for key, literal in _slot_idvd_coefficients(report, ir["physics"]["temperature_K"] or 300).items():
-            _set(deck, "solver." + key, SourceNumber(literal))
-        _decision(decisions, "Fermi", True, "solver.carrier_statistics.model",
-                  "fermi_dirac_joyce_dixon", "Use the verified SLOT Fermi approximation")
-        _decision(decisions, "SLOT IdVd", "ExtendedPrecision with Fermi and PhuMob",
-                  "solver.state_variables", "potential_density",
-                  "Use Unit-scaled populations and effective-band SG")
-    solver["temperature_K"] = ir["physics"]["temperature_K"] or 300.0
-    if report.get("temperature_K") != solver["temperature_K"]:
-        raise DeckEmitError("E407", detail="IR and materials temperatures differ")
-    # OldSlotboom dEg0 is already in the material ni; retain only the doping law here.
-    return solver
 
 
 def _contacts(ir: dict, mesh: dict, report: dict, decisions: list) -> tuple[list, list]:
@@ -587,7 +310,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         solver.pop("arithmetic_precision", None)
         solver.pop("require_end_to_end_precision", None)
     else:
-        solver = _physics(ir, report, decisions)
+        solver = emit_physics(ir, report, decisions)
     if "grad_qf_contact_field" in ir["math"]:
         solver["grad_qf_contact_field"] = ir["math"]["grad_qf_contact_field"]
     solver_overrides = (sidecar or {}).get("solver", {})
@@ -626,44 +349,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                  or solver_overrides.get("quasi_fermi_reference", "none") != "none"
                  or solver_overrides.get("quasi_fermi_update_limit_V", 0.0) != 0.0)):
             raise DeckEmitError("E409", file="sidecar", detail="monolithic DG population coordinates require Unit scaling without QF controls")
-    if "arithmetic_precision" in ir["math"]:
-        solver["arithmetic_precision"] = ir["math"]["arithmetic_precision"]
-        if solver["arithmetic_precision"] == "extended80" and not options.pn2d_population:
-            solver["require_end_to_end_precision"] = True
-    interface_parallel_hfs = (
-        solver["mobility"].get("high_field_driving_force") == "electric_field_parallel_to_interface"
-    )
-    interface_reference = ir["math"].get("grad_qf_interface_hfs_reference_cm3", {})
-    if any(interface_reference.values()) and not interface_parallel_hfs:
-        raise DeckEmitError("E106", detail="GradQuasiFermi interpolation to the interface electric field")
-    if interface_reference:
-        _decision(decisions, "RefDens_*GradQuasiFermi_EparallelToInterface",
-                  interface_reference, None, None,
-                  "This interpolation applies to GradQuasiFermi high-field mobility")
-    if interface_parallel_hfs:
-        mobility = solver["mobility"]
-        if (mobility["model"] != "phumob_field_lombardi"
-                or solver["temperature_K"] != 300
-                or not {"Si", "SiO2"}.issubset(mesh["materials"])
-                or solver.get("arithmetic_precision", "double") != "double"
-                or solver.get("electron_quantum_potential", {}).get("enabled", False)):
-            raise DeckEmitError("E407", detail="EparallelToInterface requires 300 K classical Si/SiO2 PhuMob/Enormal")
-        mobility.update(edge_averaging="element_box_phumob",
-                        high_field_gradient_discretization="element_vertex_partial_layer",
-                        jacobian_field_derivatives=True,
-                        surface={"discretization": "element_distance_gradient"})
-        solver.setdefault("region_resolved_interface_assembly", {})["transport_edge_geometry"] = "element_box"
-        avalanche = solver["impact_ionization"]
-        if avalanche["model"] != "none":
-            if (avalanche["model"] != "van_overstraeten"
-                    or avalanche["driving_force"] != "quasi_fermi_gradient"):
-                raise DeckEmitError("E407", detail="EparallelToInterface element transport supports VanOverstraeten GradQuasiFermi avalanche")
-            avalanche.update(current_approximation="phumob_element_sg_best_vertex",
-                             quasi_fermi_gradient_discretization="cell_gradient",
-                             source_jacobian="local_ad", source_mapping_mode="element_vertex_box_measure")
-        _decision(decisions, "EparallelToInterface", "nearest Si/SiO2 interface",
-                  "solver.mobility.high_field_driving_force", mobility["high_field_driving_force"],
-                  "Use the electric field tangent to the interface in the element mobility calculation")
+    apply_precision(solver, ir["math"], pn2d_population=options.pn2d_population)
+    interface_parallel_hfs = apply_interface_transport(solver, ir["math"], mesh, decisions)
     contacts, electrodes = _contacts(ir, mesh, report, decisions)
     if mesh["angles"]["obtuse_element_count"]:
         _decision(decisions, "mesh.angles", mesh["angles"], "mesh_geometry.node_volume_policy",
@@ -717,23 +404,10 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     if igbt_breakdown:
         solver["impact_ionization"].update(sg_bernoulli_reference_density_cm3="material_ni",
                                           sg_vertex_reference_length_um=1.0)
-    for keyword in ("digits", "rel_err_control", "err_ref_poisson_V", "err_ref_electron_cm3", "err_ref_hole_cm3"):
-        if (math_cfg.get(keyword) is not None and not options.pn2d_population
-                and not population_strategy and not split_electron_initialization and not igbt_breakdown):
-            _decision(decisions, keyword, math_cfg[keyword], None, None,
-                      "Recorded without loosening Vela convergence tolerances", "W201")
-    for ignored in math_cfg["ignored"]:
-        _decision(decisions, ignored["keyword"], ignored["value"], None, None,
-                  "Recorded and ignored", ignored["finding_id"])
-    bank_rose_requested = any(active_bank_rose_threshold(stage, math_cfg) is not None
-                              for stage in ir["stages"])
-    if (not split_electron_initialization and not igbt_breakdown and not slot_idvd_population
-            and not options.pn2d_population and not bvmethods_strategy
-            and not (sidecar or {}).get("bvmethods_operator_profile")):
-        for key in ("line_search_damping", "not_damped"):
-            if key in math_cfg and not (key == "not_damped" and bank_rose_requested):
-                _decision(decisions, key, math_cfg[key], None, None,
-                          "Vendor damping is not implemented by the legacy emitter", "W201")
+    record_math_decisions(math_cfg, source_stages, strategies, decisions,
+                          pn2d_population=options.pn2d_population,
+                          slot_idvd_population=slot_idvd_population,
+                          bvmethods_profile=(sidecar or {}).get("bvmethods_operator_profile"))
     threads = options.threads if options.threads is not None else math_cfg["number_of_threads"]
     plan = {"schema": SCHEMA_ID, "cmd": {"path": cmd_name, "sha256": sha, "execution_ir": "execution_ir.json"},
             "work_dir": work_dir, "exit_on_failure": options.exit_on_failure or math_cfg["exit_on_failure"],
@@ -772,14 +446,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     voltages = {e["name"]: e["initial_voltage_V"] for e in electrodes}
     wide_stage_controls = solver.get("arithmetic_precision") == "extended80"
     slot_load_line = wide_stage_controls and slot_profile == "slot_population_bvds_v1"
-    sources = deepcopy(ir["stages"])
-    groups = []
-    for source in sources:
-        if (source["kind"] == "initial" and groups and groups[-1][-1]["kind"] == "initial"
-                and not (split_electron_initialization and source["index"] in (1, 2))):
-            groups[-1].append(source)
-        else:
-            groups.append([source])
+    groups = group_stages(source_stages, split_electron_initialization=split_electron_initialization)
     decks, snapshots = [], {}
     current_targets = {}
     statements = ir["solve"]["statements"]
@@ -1056,34 +723,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                 "stop_current_A_per_um": goal["current_A_per_um"], "step_V": 1.0,
                 "initial_step_V": 1.0, "min_step_V": 1.0, "max_step_V": 1.0,
                 "growth_factor": 1.0, "shrink_factor": 1.0}
-        if math_cfg["compute_ionization_integrals"]:
-            diag = {"enabled": True}
-            integral = math_cfg["break_at_ion_integral"]
-            if integral:
-                diag.update(break_rank=integral["rank"], break_value=integral["value"])
-                entry.setdefault("break", {})["ionization_integral"] = deepcopy(integral)
-            sweep.setdefault("diagnostics", {})["path_ionization_integrals"] = diag
-        criteria = math_cfg["break_criteria"]
-        if criteria:
-            if len(criteria) != 1:
-                raise DeckEmitError("E407", detail="runner supports only one Current break contact")
-            criterion = criteria[0]
-            entry.setdefault("break", {})["current"] = [{k: v for k, v in criterion.items()
-                if k in ("contact", "abs_val_A_per_um", "min_val_A_per_um", "max_val_A_per_um") and v is not None}]
-            breakdown = {"current_contact": criterion["contact"]}
-            for old, new in (("abs_val_A_per_um", "current_abs_A_per_um"),
-                             ("min_val_A_per_um", "current_min_A_per_um"), ("max_val_A_per_um", "current_max_A_per_um")):
-                if criterion.get(old) is not None:
-                    breakdown[new] = criterion[old]
-            sweep["breakdown"] = breakdown
-        if not math_cfg["aval_derivatives"] and "impact_ionization" in deck["solver"]:
-            deck["solver"]["impact_ionization"]["source_jacobian"] = "frozen"
-        if math_cfg.get("aval_postprocessing"):
-            deck["solver"]["impact_ionization"]["coupling_mode"] = "postprocess_only"
-            _decision(decisions, "AvalPostProcessing", True,
-                      "solver.impact_ionization.coupling_mode", "postprocess_only",
-                      "Evaluate impact ionization without adding an avalanche source to the continuity equations",
-                      stage=index)
+        apply_stage_math(math_cfg, deck["solver"], sweep, entry, decisions, index)
         if fixed_current:
             if deck["solver"]["method"] != "newton" or sweep.get("external_circuit") or entry["kind"] != "sweep":
                 raise DeckEmitError("E407", detail="Fixed terminal current requires an independent Newton voltage sweep")

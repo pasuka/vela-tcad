@@ -593,6 +593,7 @@ SweepRecombinationDiagnostics computeSweepRecombinationDiagnostics(
         sol.phinIncrement.size() == sol.phin.size();
     const bool referencedHoleQf =
         sol.phipIncrement.size() == sol.phip.size();
+    const auto statistics = carrierStatisticsModel(carrierStatistics);
     Real absSum = 0.0;
     for (Index i = 0; i < nodeCount; ++i) {
         const int row = static_cast<int>(i);
@@ -607,33 +608,12 @@ SweepRecombinationDiagnostics computeSweepRecombinationDiagnostics(
                     "sentaurus_default"
             ? electronDensity(
                 niElectron[i], Nc[i], sol.psi(row), sol.electronQuasiFermiAt(row),
-                Vt, carrierStatistics)
+                Vt, statistics)
             : n;
-        const Real dopingConcentration = recombination.srhDopingConcentration(
-            doping.donors(i), doping.acceptors(i));
-        Real rate = 0.0;
-        if (recombination.srhEnabled()) {
-            const GeneralizedSrhCarrierState srhState =
-                generalizedSrhCarrierState(
-                    nSrh, p, ni, Nc[i], Nv[i], dPhi, Vt, carrierStatistics,
-                    srhQuantumShiftAt(recombinationCfg.srhDopingDependence, sol, row));
-            rate += recombination.srhRateGeneralizedFromExcessProduct(
-                srhState.excessProduct, nSrh, p, ni, ni,
-                srhState.electronDegeneracy, srhState.holeDegeneracy,
-                dopingConcentration);
-        }
-        if (recombination.augerEnabled()) {
-            if (recombination.usesClassicalAugerExcessProduct()) {
-                rate += recombination.augerRate(n, p, ni);
-            } else {
-                const GeneralizedSrhCarrierState augerState =
-                    generalizedSrhCarrierState(
-                        n, p, ni, Nc[i], Nv[i], dPhi, Vt,
-                        carrierStatistics);
-                rate += recombination.augerRateFromExcessProduct(
-                    augerState.excessProduct, n, p);
-            }
-        }
+        Real rate = recombination.localRate({
+            n, nSrh, p, ni, Nc[i], Nv[i], dPhi, Vt, statistics,
+            srhQuantumShiftAt(recombinationCfg.srhDopingDependence, sol, row),
+            doping.donors(i), doping.acceptors(i)});
         if (!sourceMask[i]) rate=0.;
         const Real absRate = std::abs(rate);
         if (std::isfinite(absRate)) {
@@ -1073,6 +1053,7 @@ std::vector<ContinuityBalanceDiagnosticRow> computeContinuityBalanceDiagnostics(
 
     const auto recombinationVolumes=detail::recombinationNodeVolumes(
         mesh,cellMaterials,recombinationCfg.volumePolicy);
+    const auto statistics = carrierStatisticsModel(carrierStatistics);
     auto recombinationTerm = [&](Index node) {
         if (!sourceMask[node]) return Real{0.0};
         const int row = static_cast<int>(node);
@@ -1085,33 +1066,12 @@ std::vector<ContinuityBalanceDiagnosticRow> computeContinuityBalanceDiagnostics(
                     "sentaurus_default"
             ? electronDensity(
                 niElectron[node], Nc[node], sol.psi(row), sol.electronQuasiFermiAt(row),
-                Vt, carrierStatistics)
+                Vt, statistics)
             : sol.n(row);
-        const Real dopingConcentration = recombination.srhDopingConcentration(
-            doping.donors(node), doping.acceptors(node));
-        Real rate = 0.0;
-        if (recombination.srhEnabled()) {
-            const GeneralizedSrhCarrierState srhState =
-                generalizedSrhCarrierState(
-                    nSrh, sol.p(row), ni, Nc[node], Nv[node], dPhi, Vt, carrierStatistics,
-                    srhQuantumShiftAt(recombinationCfg.srhDopingDependence, sol, row));
-            rate += recombination.srhRateGeneralizedFromExcessProduct(
-                srhState.excessProduct, nSrh, sol.p(row), ni, ni,
-                srhState.electronDegeneracy, srhState.holeDegeneracy,
-                dopingConcentration);
-        }
-        if (recombination.augerEnabled()) {
-            if (recombination.usesClassicalAugerExcessProduct()) {
-                rate += recombination.augerRate(sol.n(row), sol.p(row), ni);
-            } else {
-                const GeneralizedSrhCarrierState augerState =
-                    generalizedSrhCarrierState(
-                        sol.n(row), sol.p(row), ni, Nc[node], Nv[node], dPhi, Vt,
-                        carrierStatistics);
-                rate += recombination.augerRateFromExcessProduct(
-                    augerState.excessProduct, sol.n(row), sol.p(row));
-            }
-        }
+        const Real rate = recombination.localRate({
+            sol.n(row), nSrh, sol.p(row), ni, Nc[node], Nv[node], dPhi, Vt, statistics,
+            srhQuantumShiftAt(recombinationCfg.srhDopingDependence, sol, row),
+            doping.donors(node), doping.acceptors(node)});
         return rate * recombinationVolumes[node];
     };
 

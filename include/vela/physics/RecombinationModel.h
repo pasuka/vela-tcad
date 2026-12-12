@@ -108,6 +108,17 @@ struct RecombinationModelConfig {
     std::vector<std::string> activeMaterials; ///< Empty: all; otherwise restrict nodal SRH/Auger.
 };
 
+/// One node in internal solver units. SRH may see a different electron
+/// population from Auger when a density-gradient correction is active.
+struct RecombinationPoint {
+    Real electrons, srhElectrons, holes;
+    Real ni, nc, nv;
+    Real splitting_V, vt;
+    CarrierStatisticsModel statistics;
+    Real srhShift_V;
+    Real donors, acceptors;
+};
+
 class RecombinationModel {
 public:
     explicit RecombinationModel(RecombinationModelConfig config = {});
@@ -122,6 +133,12 @@ public:
     }
     bool bandToBandEnabled() const { return bandToBand_.enabled(); }
     const BandToBandTunnelingModel& bandToBand() const { return bandToBand_; }
+
+    /// Local SRH + Auger source before volume weighting. Jacobian assembly
+    /// can supply the states already used to compute the derivatives.
+    Real localRate(const RecombinationPoint& point,
+                   const GeneralizedSrhCarrierState* srhState = nullptr,
+                   const GeneralizedSrhCarrierState* augerState = nullptr) const;
 
     Real electronLifetime(Real dopingConcentration) const;
     Real holeLifetime(Real dopingConcentration) const;

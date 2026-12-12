@@ -5,6 +5,7 @@
 #include "vela/material/MaterialDatabase.h"
 #include "vela/physics/BandgapNarrowing.h"
 #include "vela/physics/CarrierStatistics.h"
+#include "vela/physics/ElectronTransport.h"
 #include "vela/physics/RecombinationModel.h"
 #include "vela/physics/BandToBandTunnelingModel.h"
 #include "vela/equation/AssemblerUtils.h"
@@ -914,4 +915,58 @@ TEST_CASE("Classical Auger product and total rate agree beyond population satura
                 Catch::Approx(model.augerRate(n,p,ni)).epsilon(2e-12));
         }
     }
+}
+
+TEST_CASE("Electron quantum transport keeps its eta slope and the classical limit",
+          "[transport][statistics][quantum]")
+{
+    constexpr Real vt = 0.025, ni = 1.e16, nc = 2.e25;
+    constexpr Real psi = 0.56, q = 0.023, phin = 0.012;
+    DensityGradientQuantumPotentialConfig config;
+    config.enabled = true;
+    config.transportCoupling = "sentaurus_exponential";
+    config.transportCouplingWeight = 0.7;
+    for (auto model : {CarrierStatisticsModel::Boltzmann, CarrierStatisticsModel::FermiDirac,
+                       CarrierStatisticsModel::FermiDiracJoyceDixon}) {
+        const ElectronTransport law(model, config);
+        REQUIRE(law.density(ni, nc, psi, 0., phin, vt) ==
+                electronDensity(ni, nc, psi, phin, vt, model));
+        REQUIRE(law.density(ni, nc, psi, q, phin, vt) < law.density(ni, nc, psi, 0., phin, vt));
+        if (model == CarrierStatisticsModel::Boltzmann)
+            REQUIRE(law.potential(psi, q) == psi - q);
+        else
+            REQUIRE(law.potential(psi, q) == Catch::Approx(psi - 0.3 * q));
+        constexpr Real step = 1.e-5;
+        const Real slope = (law.density(ni, nc, psi + step * vt, q, phin, vt)
+                           - law.density(ni, nc, psi - step * vt, q, phin, vt)) / (2. * step);
+        REQUIRE(law.derivativeEta(ni, nc, psi, q, phin, vt) ==
+                Catch::Approx(slope).epsilon(2.e-7));
+    }
+}
+
+TEST_CASE("Local recombination separates shifted SRH and transported Auger populations",
+          "[transport][recombination][quantum]")
+{
+    RecombinationPoint point{2.e24, 3.e24, 5.e23, 1.e16, 2.e25, 1.e25, 0., 0.025,
+                             CarrierStatisticsModel::FermiDirac, 0.01, 1.e23, 0.};
+    const RecombinationModel both(recombinationModelConfig({"srh", "auger"}));
+    const RecombinationModel srh(recombinationModelConfig({"srh"}));
+    const RecombinationModel auger(recombinationModelConfig({"auger"}));
+    REQUIRE(both.localRate(point) == 0.);
+    point.splitting_V = 0.88;
+    const Real a = auger.localRate(point);
+    const Real r = srh.localRate(point);
+    REQUIRE(a > 0.);
+    REQUIRE(r > 0.);
+    REQUIRE(both.localRate(point) == Catch::Approx(a + r).epsilon(1.e-14));
+    point.srhElectrons = point.electrons;
+    REQUIRE(auger.localRate(point) == a);
+    const Real shifted = srh.localRate(point);
+    REQUIRE(shifted != r);
+    REQUIRE(both.localRate(point) == Catch::Approx(a + shifted).epsilon(1.e-14));
+    point.srhShift_V = 0.;
+    REQUIRE(srh.localRate(point) != shifted);
+    REQUIRE(both.localRate(point) == Catch::Approx(a + srh.localRate(point)).epsilon(1.e-14));
+    point.splitting_V = -1.e-10;
+    REQUIRE(both.localRate(point) < 0.);
 }

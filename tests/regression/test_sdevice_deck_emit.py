@@ -81,6 +81,40 @@ def emit(ir: dict, **kwargs):
         cmd_sha256=ir["source"]["sha256"], options=kwargs.pop("options", EmitOptions(allow_lossy=True)), **kwargs)
 
 
+class SectionBoundaryTests(unittest.TestCase):
+    def test_stage_math_does_not_mutate_the_physics_template(self):
+        from vela_sdevice.deck_emit.physics import emit_physics
+        from vela_sdevice.deck_emit.math_controls import apply_precision, apply_stage_math
+
+        ir = accepted("pn2d_sentaurus2018/pn2d_bv_sdevice.cmd")
+        template = emit_physics(ir, material_result(ir).report, [])
+        original = deepcopy(template)
+        solver = deepcopy(template)
+        math_cfg = dict(ir["math"], arithmetic_precision="extended80",
+                        aval_derivatives=False, aval_postprocessing=True)
+        apply_precision(solver, math_cfg, pn2d_population=False)
+        apply_stage_math(math_cfg, solver, {}, {}, [], 0)
+        self.assertTrue(solver["require_end_to_end_precision"])
+        self.assertEqual(solver["impact_ionization"]["model"], original["impact_ionization"]["model"])
+        self.assertEqual(solver["impact_ionization"]["source_jacobian"], "frozen")
+        self.assertEqual(solver["impact_ionization"]["coupling_mode"], "postprocess_only")
+        self.assertEqual(template, original)
+
+    def test_initialization_groups_preserve_original_solve_sequence(self):
+        from vela_sdevice.deck_emit.solve import group_stages
+
+        stages = [{"kind": kind, "index": i} for i, kind in
+                  enumerate(("initial", "initial", "initial", "sweep", "save", "load"))]
+        ordinary = group_stages(stages, split_electron_initialization=False)
+        split = group_stages(stages, split_electron_initialization=True)
+        self.assertEqual([len(g) for g in ordinary], [3, 1, 1, 1])
+        self.assertEqual([len(g) for g in split], [1] * 6)
+        self.assertEqual([s for group in ordinary for s in group], stages)
+        ordinary[0][0]["index"] = 99
+        self.assertEqual(stages[0]["index"], 0)
+        self.assertEqual(split[0][0]["index"], 0)
+
+
 class NumericalStrategyTests(unittest.TestCase):
     def test_frozen_effective_profiles_including_decimal_tokens(self):
         # Effective configurations at 5a1386e5, before factoring the presets.

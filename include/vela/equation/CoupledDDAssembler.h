@@ -9,6 +9,7 @@
 #include "vela/material/MaterialDatabase.h"
 #include "vela/physics/BandgapNarrowing.h"
 #include "vela/physics/CarrierStatistics.h"
+#include "vela/physics/ElectronTransport.h"
 #include "vela/physics/DopingModel.h"
 #include "vela/physics/DensityGradientQuantumPotential.h"
 #include "vela/physics/ImpactIonizationModel.h"
@@ -716,6 +717,8 @@ private:
         TotalImpurity,
         CellReconstructedTotalImpurity,
     };
+    struct TransportState;
+    struct AvalancheFields;
     struct ContinuityEdge;
     SGEdgeFlux sgFlux(CarrierType carrier) const;
     struct EdgeAssemblyKernel {
@@ -784,7 +787,6 @@ private:
         const VectorXd* holes = nullptr,
         const VectorXd* phin = nullptr, const VectorXd* phip = nullptr,
         const std::function<Real(Index)>* cellHighField = nullptr) const;
-    bool usesSentaurusExponentialQuantumCoupling() const;
     Real electronTransportPotential(Index node, Real psiRelative_V) const;
     Real electronDensityAt(Index node,
                            Real psiRelative_V,
@@ -830,7 +832,8 @@ private:
     const MaterialDatabase& matdb_;
     const DopingModel& doping_;
     double Vt_;
-    void refreshIalMobility(const VectorXd& x) const;
+    void refreshIalMobility(const VectorXd& x, const VectorXd* electrons = nullptr,
+                            const VectorXd* holes = nullptr) const;
     mutable MobilityModelConfig mobilityConfig_;
     std::unique_ptr<MobilityModel> mobility_;
     RecombinationModelConfig recombinationConfig_;
@@ -846,6 +849,7 @@ private:
     bool compensatedEqualNiFlux_ = false;
     CarrierStatisticsConfig carrierStatistics_;
     DensityGradientQuantumPotentialConfig electronQuantumPotentialConfig_;
+    ElectronTransport electronTransport_;
     VectorXd electronQuantumPotential_V_;
     /// Resolved once in the constructor; hot loops use this instead of the
     /// string-valued configuration. Numerically identical: only the model lookup is hoisted.

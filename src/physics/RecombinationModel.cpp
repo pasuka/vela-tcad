@@ -2,11 +2,65 @@
 #include "vela/physics/CarrierStatistics.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <bit>
+#include <cstdint>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
 
 namespace vela {
+
+Real RecombinationModel::localRate(
+    const RecombinationPoint& point,
+    const GeneralizedSrhCarrierState* srhState,
+    const GeneralizedSrhCarrierState* augerState) const
+{
+    const auto& [electronTransportDensity, electronSrhDensity, holeDensity, ni, nc, nv,
+                 quasiFermiSplitting_V, vt, statistics, shift, donors, acceptors] = point;
+    const Real dopingConcentration = srhDopingConcentration(donors, acceptors);
+    GeneralizedSrhCarrierState computedSrh;
+    GeneralizedSrhCarrierState computedAuger;
+    Real rate = 0.0;
+    if (srhEnabled()) {
+        if (srhState == nullptr) {
+            computedSrh = generalizedSrhCarrierState(
+                electronSrhDensity, holeDensity, ni, nc, nv,
+                quasiFermiSplitting_V, vt, statistics,
+                shift);
+            srhState = &computedSrh;
+        }
+        const GeneralizedSrhCarrierState& state = *srhState;
+        rate += srhRateGeneralizedFromExcessProduct(
+            state.excessProduct, electronSrhDensity, holeDensity, ni, ni,
+            state.electronDegeneracy, state.holeDegeneracy,
+            dopingConcentration);
+    }
+    if (augerEnabled()) {
+        if (usesClassicalAugerExcessProduct()) {
+            rate += augerRate(
+                electronTransportDensity, holeDensity, ni);
+        } else {
+            if (augerState == nullptr) {
+                // The other inputs are identical within this node evaluation.
+                // Keep distinct SRH/transport densities for quantum coupling.
+                if (srhState != nullptr && shift == 0.0 &&
+                    std::bit_cast<std::uint64_t>(electronTransportDensity) ==
+                        std::bit_cast<std::uint64_t>(electronSrhDensity)) {
+                    augerState = srhState;
+                } else {
+                    computedAuger = generalizedSrhCarrierState(
+                        electronTransportDensity, holeDensity, ni, nc, nv,
+                        quasiFermiSplitting_V, vt, statistics);
+                    augerState = &computedAuger;
+                }
+            }
+            const GeneralizedSrhCarrierState& state = *augerState;
+            rate += augerRateFromExcessProduct(
+                state.excessProduct, electronTransportDensity, holeDensity);
+        }
+    }
+    return rate;
+}
 
 namespace {
 

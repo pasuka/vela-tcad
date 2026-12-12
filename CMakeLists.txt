@@ -413,6 +413,7 @@ add_library(vela_core STATIC
     src/solver/PopulationNewtonSolver.cpp
     src/equation/AssemblyThreadBudget.cpp
     src/equation/CoupledDDAssembler.cpp
+    src/equation/CoupledDDTransport.cpp
     src/equation/SplitDDRuntime.cpp
     src/numerics/ResidualNorm.cpp
     src/numerics/LineSearch.cpp

@@ -9,7 +9,7 @@
 #include "vela/equation/SplitDDRuntime.h"
 #include "vela/equation/LegacyPopulationRuntime.h"
 #include "vela/equation/BvMethodsCoupledRuntime.h"
-#include "vela/equation/CoupledDDAssembler.h"
+#include "CoupledDDTransport.h"
 #include "vela/equation/detail/AssemblyThreadBudget.h"
 #include "vela/solver/SlotPopulationNumerics.h"
 #include "vela/physics/NonlocalPathSourceAssembly.h"
@@ -333,29 +333,8 @@ ElectronSgSecantFactors highPrecisionElectronSgSecantFactors(
     };
 }
 
-Real referencedValueRelativeTo(
-    Real reference_V,
-    Real increment_V,
-    Real anchorReference_V)
-{
-    return static_cast<Real>(
-        (static_cast<vela::ArithmeticReal>(reference_V) -
-         static_cast<vela::ArithmeticReal>(anchorReference_V)) +
-        static_cast<vela::ArithmeticReal>(increment_V));
-}
-
-Real referencedDifference(
-    Real reference0_V,
-    Real increment0_V,
-    Real reference1_V,
-    Real increment1_V)
-{
-    return static_cast<Real>(
-        (static_cast<vela::ArithmeticReal>(reference1_V) -
-         static_cast<vela::ArithmeticReal>(reference0_V)) +
-        (static_cast<vela::ArithmeticReal>(increment1_V) -
-         static_cast<vela::ArithmeticReal>(increment0_V)));
-}
+using detail::referencedValueRelativeTo;
+using detail::referencedDifference;
 
 bool transportMobilityDependsOnPotentials(const MobilityModelConfig& config)
 {
@@ -588,6 +567,7 @@ CoupledDDAssembler::CoupledDDAssembler(
               "compensated_log_expm1")
     , carrierStatistics_(carrierStatistics)
     , electronQuantumPotentialConfig_(electronQuantumPotential)
+    , electronTransport_(carrierStatisticsModel(carrierStatistics), electronQuantumPotential)
     , electronQuantumPotential_V_(VectorXd::Zero(static_cast<int>(mesh.numNodes())))
     , ni_(detail::buildValidatedEffectiveNodeNi(
           "CoupledDDAssembler",
@@ -1044,7 +1024,8 @@ void CoupledDDAssembler::buildNodalCurrentReconstructionKernels()
     }
 }
 
-void CoupledDDAssembler::refreshIalMobility(const VectorXd& x) const
+void CoupledDDAssembler::refreshIalMobility(
+    const VectorXd& x, const VectorXd* electrons, const VectorXd* holes) const
 {
     if (detail::usesIalElementAvalancheSource(impactIonizationConfig_) && mobilityConfig_.model!="ialmob")
         throw std::invalid_argument("Observed element source requires IALMob transport");
@@ -1068,7 +1049,10 @@ void CoupledDDAssembler::refreshIalMobility(const VectorXd& x) const
         qn[i]=referencedValueRelativeTo(electronQuasiFermiReferenceAt(i),qn[i],0.);
         qp[i]=referencedValueRelativeTo(holeQuasiFermiReferenceAt(i),qp[i],0.);
     }
-    updateIalTransportState(mobilityConfig_,mesh_,doping_,psi,electronDensity(x),holeDensity(x),qn,qp,dn,dp);
+    if (electrons && holes)
+        updateIalTransportState(mobilityConfig_, mesh_, doping_, psi, *electrons, *holes, qn, qp, dn, dp);
+    else
+        updateIalTransportState(mobilityConfig_, mesh_, doping_, psi, electronDensity(x), holeDensity(x), qn, qp, dn, dp);
 }
 
 Real CoupledDDAssembler::preparedBoxMasettiMobility(
@@ -1873,68 +1857,21 @@ void CoupledDDAssembler::setElectronQuantumPotential(const VectorXd& potential_V
     electronQuantumPotential_V_ = potential_V;
 }
 
-bool CoupledDDAssembler::usesSentaurusExponentialQuantumCoupling() const
+Real CoupledDDAssembler::electronTransportPotential(Index node, Real psi) const
 {
-    return electronQuantumPotentialConfig_.enabled && usesFermiDirac_ &&
-        electronQuantumPotentialConfig_.transportCoupling ==
-            "sentaurus_exponential";
+    return electronTransport_.potential(psi, electronQuantumPotential_V_(node));
 }
 
-Real CoupledDDAssembler::electronTransportPotential(
-    Index node,
-    Real psiRelative_V) const
+Real CoupledDDAssembler::electronDensityAt(Index node, Real psi, Real phin) const
 {
-    const Real exponentialWeight = usesSentaurusExponentialQuantumCoupling()
-        ? electronQuantumPotentialConfig_.transportCouplingWeight : 0.0;
-    return psiRelative_V - (1.0 - exponentialWeight) *
-        electronQuantumPotential_V_(static_cast<int>(node));
+    return electronTransport_.density(niElectron_[node], Nc_[node], psi,
+                                      electronQuantumPotential_V_(node), phin, Vt_);
 }
 
-Real CoupledDDAssembler::electronDensityAt(
-    Index node,
-    Real psiRelative_V,
-    Real phinIncrement_V) const
+Real CoupledDDAssembler::electronDensityDerivativeEtaAt(Index node, Real psi, Real phin) const
 {
-    const int ii = static_cast<int>(node);
-    if (usesSentaurusExponentialQuantumCoupling()) {
-        const Real exponentialWeight =
-            electronQuantumPotentialConfig_.transportCouplingWeight;
-        const Real classicalDensity = vela::electronDensity(
-            niElectron_[node], Nc_[node],
-            psiRelative_V - (1.0 - exponentialWeight) *
-                electronQuantumPotential_V_(ii),
-            phinIncrement_V, Vt_,
-            carrierStatisticsModel_);
-        return classicalDensity * limitedExp(
-            -exponentialWeight * electronQuantumPotential_V_(ii) / Vt_);
-    }
-    return vela::electronDensity(
-        niElectron_[node], Nc_[node],
-        psiRelative_V - electronQuantumPotential_V_(ii),
-        phinIncrement_V, Vt_, carrierStatisticsModel_);
-}
-
-Real CoupledDDAssembler::electronDensityDerivativeEtaAt(
-    Index node,
-    Real psiRelative_V,
-    Real phinIncrement_V) const
-{
-    const int ii = static_cast<int>(node);
-    if (usesSentaurusExponentialQuantumCoupling()) {
-        const Real exponentialWeight =
-            electronQuantumPotentialConfig_.transportCouplingWeight;
-        return electronDensityDerivativeEta(
-            niElectron_[node], Nc_[node],
-            psiRelative_V - (1.0 - exponentialWeight) *
-                electronQuantumPotential_V_(ii),
-            phinIncrement_V, Vt_,
-            carrierStatisticsModel_) * limitedExp(
-                -exponentialWeight * electronQuantumPotential_V_(ii) / Vt_);
-    }
-    return electronDensityDerivativeEta(
-        niElectron_[node], Nc_[node],
-        psiRelative_V - electronQuantumPotential_V_(ii),
-        phinIncrement_V, Vt_, carrierStatisticsModel_);
+    return electronTransport_.derivativeEta(niElectron_[node], Nc_[node], psi,
+                                            electronQuantumPotential_V_(node), phin, Vt_);
 }
 
 bool CoupledDDAssembler::usesSentaurusDefaultSrhDensityCoupling() const
@@ -1984,51 +1921,10 @@ Real CoupledDDAssembler::nodeRecombinationRate(
     const GeneralizedSrhCarrierState* augerState) const
 {
     if (!recombinationNodes_[node]) return 0.;
-    const Real ni = ni_[node];
-    const Real dopingConcentration = recombination_.srhDopingConcentration(
-        doping_.donors(node), doping_.acceptors(node));
-    GeneralizedSrhCarrierState computedSrh;
-    GeneralizedSrhCarrierState computedAuger;
-    Real rate = 0.0;
-    if (recombination_.srhEnabled()) {
-        if (srhState == nullptr) {
-            computedSrh = generalizedSrhCarrierState(
-                electronSrhDensity, holeDensity, ni, Nc_[node], Nv_[node],
-                quasiFermiSplitting_V, Vt_, carrierStatisticsModel_,
-                srhElectronBandEdgeShiftAt(node));
-            srhState = &computedSrh;
-        }
-        const GeneralizedSrhCarrierState& state = *srhState;
-        rate += recombination_.srhRateGeneralizedFromExcessProduct(
-            state.excessProduct, electronSrhDensity, holeDensity, ni, ni,
-            state.electronDegeneracy, state.holeDegeneracy,
-            dopingConcentration);
-    }
-    if (recombination_.augerEnabled()) {
-        if (recombination_.usesClassicalAugerExcessProduct()) {
-            rate += recombination_.augerRate(
-                electronTransportDensity, holeDensity, ni);
-        } else {
-            if (augerState == nullptr) {
-                // The other inputs are identical within this node evaluation.
-                // Keep distinct SRH/transport densities for quantum coupling.
-                if (srhState != nullptr && srhElectronBandEdgeShiftAt(node) == 0.0 &&
-                    std::bit_cast<std::uint64_t>(electronTransportDensity) ==
-                        std::bit_cast<std::uint64_t>(electronSrhDensity)) {
-                    augerState = srhState;
-                } else {
-                    computedAuger = generalizedSrhCarrierState(
-                        electronTransportDensity, holeDensity, ni, Nc_[node], Nv_[node],
-                        quasiFermiSplitting_V, Vt_, carrierStatisticsModel_);
-                    augerState = &computedAuger;
-                }
-            }
-            const GeneralizedSrhCarrierState& state = *augerState;
-            rate += recombination_.augerRateFromExcessProduct(
-                state.excessProduct, electronTransportDensity, holeDensity);
-        }
-    }
-    return rate;
+    return recombination_.localRate({
+        electronTransportDensity, electronSrhDensity, holeDensity, ni_[node], Nc_[node], Nv_[node],
+        quasiFermiSplitting_V, Vt_, carrierStatisticsModel_, srhElectronBandEdgeShiftAt(node),
+        doping_.donors(node), doping_.acceptors(node)}, srhState, augerState);
 }
 
 VectorXd CoupledDDAssembler::electronDensity(const VectorXd& x) const
@@ -3194,145 +3090,34 @@ VectorXd CoupledDDAssembler::residualImpl(
         }
     }
 
-    // n and p are needed for Poisson source and configured recombination.
-    VectorXd n = electronDensity(state);
-    VectorXd p = holeDensity(state);
-    refreshIalMobility(x);
-    const auto validateSubstitutionVector = [N](
-        const VectorXd& values,
-        const char* name,
-        bool requirePositive) {
-        if (values.size() != N) {
-            throw std::invalid_argument(
-                std::string("CoupledDDAssembler feedback substitution ") + name +
-                " size mismatch.");
-        }
-        for (int i = 0; i < N; ++i) {
-            if (!std::isfinite(values(i)) ||
-                (requirePositive && values(i) <= 0.0)) {
-                throw std::invalid_argument(
-                    std::string("CoupledDDAssembler feedback substitution ") + name +
-                    " must be finite" + (requirePositive ? " and positive." : "."));
-            }
-        }
-    };
-    if (substitution != nullptr && substitution->replaceElectronDensity) {
-        validateSubstitutionVector(
-            substitution->electronDensity, "electron density", true);
-        n = substitution->electronDensity;
-    }
-    if (substitution != nullptr && substitution->replaceHoleDensity) {
-        validateSubstitutionVector(
-            substitution->holeDensity, "hole density", true);
-        p = substitution->holeDensity;
-    }
-    const Real potentialScale = scaling_.enabled ? scaling_.V0 : 1.0;
-    const Real fieldFactor = scaling_.enabled ? scaling_.fieldFromCoordinateDeltaFactor : 1.0;
-    const VectorXd psi = x.segment(psiOffset(), N) * potentialScale;
-    if (surfaceMobilityEnabled_) {
-        detail::updateSurfaceMobilityCellGeometry(
-            mobilityConfig_, mesh_, edgeCells_, psi,
-            mobilityConfig_.surface.coordinateFieldFactor, &cellMaterials_);
-    }
-
-    const std::vector<Real> nodeElectricFields =
-        impactIonizationCoupled_
-        ? detail::computeNodeElectricFields(psi, mesh_, fieldFactor)
-        : std::vector<Real>{};
+    const TransportState fields(*this, state, x, substitution);
+    const auto& n = fields.n;
+    const auto& p = fields.p;
+    const auto& psi = fields.psi;
+    const auto& phinPhysical = fields.phin;
+    const auto& phipPhysical = fields.phip;
+    const Real potentialScale = fields.potentialScale;
+    const Real fieldFactor = fields.fieldFactor;
+    const AvalancheFields avalanche(*this, impactIonizationCoupled_, psi, phinPhysical, phipPhysical,
+                                   n, p, fieldFactor);
     const std::vector<Real> bandToBandSourceIntegrals =
         recombination_.bandToBandEnabled()
         ? detail::bandToBandGenerationNodeSourceIntegrals(
               recombination_.bandToBand(), scaling_.unitSystem, mesh_,
               cellMaterials_, psi, fieldFactor)
         : std::vector<Real>{};
-    const bool qfImpact =
-        detail::usesQuasiFermiAvalancheDrivingForce(impactIonizationConfig_);
-    VectorXd phinIncrement = x.segment(phinOffset(), N) * potentialScale;
-    VectorXd phipIncrement = x.segment(phipOffset(), N) * potentialScale;
-    VectorXd phinPhysical(N);
-    VectorXd phipPhysical(N);
-    for (int i = 0; i < N; ++i) {
-        const Index node = static_cast<Index>(i);
-        phinPhysical(i) = referencedValueRelativeTo(
-            electronQuasiFermiReferenceAt(node), phinIncrement(i), 0.0);
-        phipPhysical(i) = referencedValueRelativeTo(
-            holeQuasiFermiReferenceAt(node), phipIncrement(i), 0.0);
-    }
-    if (substitution != nullptr && substitution->replaceElectronQuasiFermi) {
-        validateSubstitutionVector(
-            substitution->electronQuasiFermi_V,
-            "electron quasi-Fermi potential",
-            false);
-        phinPhysical = substitution->electronQuasiFermi_V;
-        for (int i = 0; i < N; ++i)
-            phinIncrement(i) = phinPhysical(i)
-                - electronQuasiFermiReferenceAt(static_cast<Index>(i));
-    }
-    if (substitution != nullptr && substitution->replaceHoleQuasiFermi) {
-        validateSubstitutionVector(
-            substitution->holeQuasiFermi_V,
-            "hole quasi-Fermi potential",
-            false);
-        phipPhysical = substitution->holeQuasiFermi_V;
-        for (int i = 0; i < N; ++i)
-            phipIncrement(i) = phipPhysical(i)
-                - holeQuasiFermiReferenceAt(static_cast<Index>(i));
-    }
-    const std::vector<Real> nodeElectronDrivingFields = (impactIonizationCoupled_ && qfImpact)
-        ? detail::computeElectronAvalancheNodeQuasiFermiDrivingFields(
-            impactIonizationConfig_, mesh_, nodeCells_, psi, phinPhysical, n, ni_, Vt_, fieldFactor)
-        : nodeElectricFields;
-    const std::vector<Real> nodeHoleDrivingFields = (impactIonizationCoupled_ && qfImpact)
-        ? detail::computeHoleAvalancheNodeQuasiFermiDrivingFields(
-            impactIonizationConfig_, mesh_, nodeCells_, psi, phipPhysical, p, ni_, Vt_, fieldFactor)
-        : nodeElectricFields;
     const bool qfMobility = qfMobilityEnabled_;
-    const bool vectorQfMobility = vectorQfMobilityEnabled_;
     const bool elementQfCurrent =
         mobilityConfig_.carrierCurrentDiscretization ==
             "element_qf_gradient";
-    const std::vector<Real> electronVectorMobilityFields = vectorQfMobility
-        ? (substitution != nullptr && substitution->replaceElectronQuasiFermi
-           ? detail::cellHighFieldMagnitudes(detail::computeCellScalarGradientCache(
-                 mesh_, [&](Index node) { return phinPhysical(node); }), fieldFactor)
-           : detail::cellReferencedHighFieldMagnitudes(
-              mesh_,
-              [&](Index node) { return electronQuasiFermiReferenceAt(node); },
-              [&](Index node) { return static_cast<vela::ArithmeticReal>(x(phinOffset() + node)) * potentialScale; },
-              fieldFactor))
-        : std::vector<Real>{};
-    const std::vector<Real> holeVectorMobilityFields = vectorQfMobility
-        ? (substitution != nullptr && substitution->replaceHoleQuasiFermi
-           ? detail::cellHighFieldMagnitudes(detail::computeCellScalarGradientCache(
-                 mesh_, [&](Index node) { return phipPhysical(node); }), fieldFactor)
-           : detail::cellReferencedHighFieldMagnitudes(
-              mesh_,
-              [&](Index node) { return holeQuasiFermiReferenceAt(node); },
-              [&](Index node) { return static_cast<vela::ArithmeticReal>(x(phipOffset() + node)) * potentialScale; },
-              fieldFactor))
-        : std::vector<Real>{};
-    const std::function<Real(Index)> electronCellDrive =
-        [&](Index cell) { return electronVectorMobilityFields[cell]; };
-    const std::function<Real(Index)> holeCellDrive =
-        [&](Index cell) { return holeVectorMobilityFields[cell]; };
-    const std::vector<Real> contactElectricMobilityFields =
-        mobilityConfig_.useElectricFieldAtGradQfContacts()
-        ? detail::contactCellElectricFieldEdgeMagnitudesForMobility(
-              mobilityConfig_, mesh_, edgeCells_, cellMaterials_, psi, fieldFactor)
-        : std::vector<Real>{};
     const Real chargeAreaFactor = scaling_.enabled ? scaling_.chargeAreaFactor : 1.0;
     const Real sourceIntegralFactor = scaling_.enabled
         ? scaling_.unitSystem.continuitySourceIntegralFactor()
         : 1.0;
-    const bool sgCurrentAvalanche = impactIonizationCoupled_ &&
-        detail::usesEdgeCurrentAvalancheSource(impactIonizationConfig_);
+    const bool sgCurrentAvalanche = avalanche.edgeCurrent;
     std::vector<Real> sgAvalancheSourceIntegrals;
     if (sgCurrentAvalanche) {
-        const bool directSgSource =
-            !detail::usesElementLocalAvalancheSource(
-                impactIonizationConfig_) &&
-            !detail::usesTriangleGssAvalancheSource(
-                impactIonizationConfig_);
+        const bool directSgSource = !avalanche.element && !avalanche.triangle;
         if (directSgSource) {
             const auto records = detail::sgEdgeCurrentAvalancheSourceRecords(
                 impactIonizationConfig_,
@@ -3440,46 +3225,15 @@ VectorXd CoupledDDAssembler::residualImpl(
         const int j = static_cast<int>(edge.n1);
         const int wellOrientation = terminalWell
             ? int((*terminalWell)[i]) - int((*terminalWell)[j]) : 0;
-        const Real psi_i = x(psiOffset() + i) * potentialScale;
-        const Real psi_j = x(psiOffset() + j) * potentialScale;
-        const Real electronPsi_i = electronTransportPotential(edge.n0, psi_i);
-        const Real electronPsi_j = electronTransportPotential(edge.n1, psi_j);
-        const Real phin_i = phinIncrement(i);
-        const Real electronReference_i =
-            electronQuasiFermiReferenceAt(edge.n0);
-        const Real electronReference_j =
-            electronQuasiFermiReferenceAt(edge.n1);
-        const Real phin_j = referencedValueRelativeTo(
-            electronReference_j, phinIncrement(j), electronReference_i);
-        const Real phip_i = phipIncrement(i);
-        const Real holeReference_i = holeQuasiFermiReferenceAt(edge.n0);
-        const Real holeReference_j = holeQuasiFermiReferenceAt(edge.n1);
-        const Real phip_j = referencedValueRelativeTo(
-            holeReference_j, phipIncrement(j), holeReference_i);
-        const Real electronPsiRelative_i =
-            electronPsi_i - electronReference_i;
-        const Real electronPsiRelative_j =
-            electronPsi_j - electronReference_i;
-        const Real holePsiRelative_i = psi_i - holeReference_i;
-        const Real holePsiRelative_j = psi_j - holeReference_i;
-        const Real dpsi = psi_j - psi_i;
-        const ContinuityEdge transport{*this, edgeKernel, x, potentialScale, {psi_i, psi_j}};
-        const Real electricField = std::abs(dpsi / h) * fieldFactor;
-        const Real electronMobilityField = detail::mobilityHighFieldDrivingField(
-            mobilityConfig_, e,
-            std::abs((phin_j - phin_i) / h) * fieldFactor,
-            electricField, contactElectricMobilityFields);
-        const Real holeMobilityField = detail::mobilityHighFieldDrivingField(
-            mobilityConfig_, e,
-            std::abs((phip_j - phip_i) / h) * fieldFactor,
-            electricField, contactElectricMobilityFields);
+        const auto values = fields.edge(e);
+        const ContinuityEdge transport{*this, edgeKernel, x, potentialScale, values.psi};
 
         // The existing kernel uses a strict length guard. Preserve the generic
         // residual's inclusive endpoint at exactly 1e-30 coordinate units.
         const Real G = h > 1.0e-30
             ? edgeKernel.poissonCoupling
             : poissonConductance(e);
-        const Real psiFlux = G * (psi_i - psi_j);
+        const Real psiFlux = G * (values.psi.left - values.psi.right);
         addEdge(psiOffset() + i, psiFlux);
         addEdge(psiOffset() + j, -(psiFlux));
 
@@ -3487,16 +3241,13 @@ VectorXd CoupledDDAssembler::residualImpl(
             return;
         const Real mun = frozenTransportMobility
             ? substitution->electronEdgeMobility(static_cast<int>(e))
-            : cachedEdgeMobility(e, CarrierType::Electron, electronMobilityField,
-                                 &psi, n(i), n(j), p(i), p(j), &n, &p, &phinPhysical, &phipPhysical,
-                vectorQfMobility ? &electronCellDrive : nullptr);
+            : fields.mobility(e, CarrierType::Electron, values);
         if (mun > 0.0) {
             markElectron(i, j);
 
             const Real coef = mun * Vt_ * fieldFactor * couple[e] / h;
             const Real nFlux = transport.flux(CarrierType::Electron,
-                {electronPsiRelative_i, electronPsiRelative_j}, {phin_i, phin_j},
-                {n(i), n(j)}, electronPsi_j - electronPsi_i, coef);
+                values.electronRelative, values.phin, {n(i), n(j)}, values.electronDrop, coef);
             addEdge(phinOffset() + i, nFlux);
             addEdge(phinOffset() + j, -(nFlux));
             if (wellOrientation)
@@ -3505,16 +3256,13 @@ VectorXd CoupledDDAssembler::residualImpl(
 
         const Real mup = frozenTransportMobility
             ? substitution->holeEdgeMobility(static_cast<int>(e))
-            : cachedEdgeMobility(e, CarrierType::Hole, holeMobilityField,
-                                 &psi, n(i), n(j), p(i), p(j), &n, &p, &phinPhysical, &phipPhysical,
-                vectorQfMobility ? &holeCellDrive : nullptr);
+            : fields.mobility(e, CarrierType::Hole, values);
         if (mup > 0.0) {
             markHole(i, j);
 
             const Real coef = mup * Vt_ * fieldFactor * couple[e] / h;
             const Real pFlux = transport.flux(CarrierType::Hole,
-                {holePsiRelative_i, holePsiRelative_j}, {phip_i, phip_j},
-                {p(i), p(j)}, dpsi, coef);
+                values.holeRelative, values.phip, {p(i), p(j)}, values.holeDrop, coef);
             addEdge(phipOffset() + i, pFlux);
             addEdge(phipOffset() + j, -(pFlux));
             if (wellOrientation)
@@ -3530,7 +3278,7 @@ VectorXd CoupledDDAssembler::residualImpl(
         hasHoleContribution[static_cast<std::size_t>(j)] = true;
     };
     const Index edgeWorkers = (!audit && !terminalWell && !substitution && !nonlocal &&
-        !vectorQfMobility && !elementQfCurrent && !impactIonizationEnabled_)
+        !vectorQfMobilityEnabled_ && !elementQfCurrent && !impactIonizationEnabled_)
         ? igbtAssemblyWorkers(mobilityConfig_) : 1;
     {
         ScopedPerformanceTimer edgeTimer("dd.residual_edges");
@@ -3665,29 +3413,7 @@ VectorXd CoupledDDAssembler::residualImpl(
             continue;
 
         if (recombination_.srhEnabled() || recombination_.augerEnabled()) {
-            // Compute n*p - ni^2 via the identity n*p = ni^2 * exp((phip-phin)/Vt),
-            // i.e. n*p - ni^2 = ni^2 * expm1((phip-phin)/Vt). This avoids
-            // catastrophic cancellation when phip ~= phin (near equilibrium), where
-            // the naive form n*p - ni^2 is dominated by floating-point rounding
-            // in exp(+u) * exp(-u) != 1.
-            const bool substitutedQuasiFermi =
-                substitution != nullptr &&
-                (substitution->replaceElectronQuasiFermi ||
-                 substitution->replaceHoleQuasiFermi);
-            const Real dPhi = substitutedQuasiFermi
-                ? phipPhysical(ii) - phinPhysical(ii)
-                : referencedDifference(
-                    electronQuasiFermiReferenceAt(i), phinIncrement(ii),
-                    holeQuasiFermiReferenceAt(i), phipIncrement(ii));
-            // Preserve the independent quantum SRH population only for the
-            // explicit coupling policy. Otherwise use the same transported
-            // (possibly frozen) population as the term ledger and Auger path.
-            const Real nSrh = usesSentaurusDefaultSrhDensityCoupling()
-                ? electronSrhDensityAt(
-                    i, psi(ii) - electronQuasiFermiReferenceAt(i), phinIncrement(ii))
-                : n(ii);
-            const Real R = nodeRecombinationRate(
-                i, n(ii), nSrh, p(ii), dPhi);
+            const Real R = fields.recombination(i);
             if (R != 0.0) {
                 add(phinOffset() + ii, R * recombinationVol_[i] * sourceIntegralFactor);
                 add(phipOffset() + ii, R * recombinationVol_[i] * sourceIntegralFactor);
@@ -3731,21 +3457,7 @@ VectorXd CoupledDDAssembler::residualImpl(
                 hasHoleContribution[static_cast<std::size_t>(ii)] = true;
             }
         } else if (impactIonizationCoupled_) {
-            const Real G = detail::impactIonizationGenerationRate(
-                impactIonizationConfig_,
-                *impactIonization_,
-                mobilityConfig_,
-                *mobility_,
-                nodeCells_,
-                mesh_,
-                doping_,
-                cellMaterials_,
-                i,
-                nodeElectricFields[i],
-                nodeElectronDrivingFields[i],
-                nodeHoleDrivingFields[i],
-                n(ii),
-                p(ii));
+            const Real G = fields.avalanche(i, avalanche);
             if (G != 0.0) {
                 add(phinOffset() + ii, -(G * vol_[i] * sourceIntegralFactor));
                 add(phipOffset() + ii, -(G * vol_[i] * sourceIntegralFactor));
@@ -3982,137 +3694,30 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
     for (Index i = 0; i < Nidx; ++i)
         terms[i].nodeId = i;
 
-    VectorXd n = electronDensity(state);
-    VectorXd p = holeDensity(state);
-    refreshIalMobility(x);
-    const auto validateSubstitutionVector = [N](
-        const VectorXd& values,
-        const char* name,
-        bool requirePositive) {
-        if (values.size() != N) {
-            throw std::invalid_argument(
-                std::string("CoupledDDAssembler feedback substitution ") + name +
-                " size mismatch.");
-        }
-        for (int i = 0; i < N; ++i) {
-            if (!std::isfinite(values(i)) ||
-                (requirePositive && values(i) <= 0.0)) {
-                throw std::invalid_argument(
-                    std::string("CoupledDDAssembler feedback substitution ") + name +
-                    " must be finite" + (requirePositive ? " and positive." : "."));
-            }
-        }
-    };
-    if (substitution != nullptr && substitution->replaceElectronDensity) {
-        validateSubstitutionVector(
-            substitution->electronDensity, "electron density", true);
-        n = substitution->electronDensity;
-    }
-    if (substitution != nullptr && substitution->replaceHoleDensity) {
-        validateSubstitutionVector(
-            substitution->holeDensity, "hole density", true);
-        p = substitution->holeDensity;
-    }
-    for (int i = 0; i < N; ++i) {
-        terms[static_cast<std::size_t>(i)].electronDensity_m3 = n(i);
-        terms[static_cast<std::size_t>(i)].holeDensity_m3 = p(i);
-    }
-    const Real potentialScale = scaling_.enabled ? scaling_.V0 : 1.0;
-    const Real fieldFactor = scaling_.enabled ? scaling_.fieldFromCoordinateDeltaFactor : 1.0;
-    const VectorXd psi = x.segment(psiOffset(), N) * potentialScale;
-    if (surfaceMobilityEnabled_) {
-        detail::updateSurfaceMobilityCellGeometry(
-            mobilityConfig_, mesh_, edgeCells_, psi,
-            mobilityConfig_.surface.coordinateFieldFactor, &cellMaterials_);
-    }
-
-    const std::vector<Real> nodeElectricFields =
-        includeImpactIonization
-        ? detail::computeNodeElectricFields(psi, mesh_, fieldFactor)
-        : std::vector<Real>{};
+    const TransportState fields(*this, state, x, substitution);
+    const auto& n = fields.n;
+    const auto& p = fields.p;
+    const auto& psi = fields.psi;
+    const auto& phinPhysical = fields.phin;
+    const auto& phipPhysical = fields.phip;
+    const Real potentialScale = fields.potentialScale;
+    const Real fieldFactor = fields.fieldFactor;
+    const AvalancheFields avalanche(*this, includeImpactIonization, psi, phinPhysical, phipPhysical,
+                                   n, p, fieldFactor);
     const std::vector<Real> bandToBandSourceIntegrals =
         recombination_.bandToBandEnabled()
         ? detail::bandToBandGenerationNodeSourceIntegrals(
               recombination_.bandToBand(), scaling_.unitSystem, mesh_,
               cellMaterials_, psi, fieldFactor)
         : std::vector<Real>{};
-    const bool qfImpact =
-        detail::usesQuasiFermiAvalancheDrivingForce(impactIonizationConfig_);
-    VectorXd phinIncrement = x.segment(phinOffset(), N) * potentialScale;
-    VectorXd phipIncrement = x.segment(phipOffset(), N) * potentialScale;
-    VectorXd phinPhysical(N);
-    VectorXd phipPhysical(N);
     for (int i = 0; i < N; ++i) {
-        const Index node = static_cast<Index>(i);
-        phinPhysical(i) = referencedValueRelativeTo(
-            electronQuasiFermiReferenceAt(node), phinIncrement(i), 0.0);
-        phipPhysical(i) = referencedValueRelativeTo(
-            holeQuasiFermiReferenceAt(node), phipIncrement(i), 0.0);
+        terms[static_cast<std::size_t>(i)].electronDensity_m3 = n(i);
+        terms[static_cast<std::size_t>(i)].holeDensity_m3 = p(i);
     }
-    if (substitution != nullptr && substitution->replaceElectronQuasiFermi) {
-        validateSubstitutionVector(
-            substitution->electronQuasiFermi_V,
-            "electron quasi-Fermi potential",
-            false);
-        phinPhysical = substitution->electronQuasiFermi_V;
-        for (int i = 0; i < N; ++i)
-            phinIncrement(i) = phinPhysical(i)
-                - electronQuasiFermiReferenceAt(static_cast<Index>(i));
-    }
-    if (substitution != nullptr && substitution->replaceHoleQuasiFermi) {
-        validateSubstitutionVector(
-            substitution->holeQuasiFermi_V,
-            "hole quasi-Fermi potential",
-            false);
-        phipPhysical = substitution->holeQuasiFermi_V;
-        for (int i = 0; i < N; ++i)
-            phipIncrement(i) = phipPhysical(i)
-                - holeQuasiFermiReferenceAt(static_cast<Index>(i));
-    }
-    const std::vector<Real> nodeElectronDrivingFields = (includeImpactIonization && qfImpact)
-        ? detail::computeElectronAvalancheNodeQuasiFermiDrivingFields(
-            impactIonizationConfig_, mesh_, nodeCells_, psi, phinPhysical, n, ni_, Vt_, fieldFactor)
-        : nodeElectricFields;
-    const std::vector<Real> nodeHoleDrivingFields = (includeImpactIonization && qfImpact)
-        ? detail::computeHoleAvalancheNodeQuasiFermiDrivingFields(
-            impactIonizationConfig_, mesh_, nodeCells_, psi, phipPhysical, p, ni_, Vt_, fieldFactor)
-        : nodeElectricFields;
-    const bool qfMobility = qfMobilityEnabled_;
-    const bool vectorQfMobility = vectorQfMobilityEnabled_;
-    const std::vector<Real> electronVectorMobilityFields = vectorQfMobility
-        ? (substitution != nullptr && substitution->replaceElectronQuasiFermi
-           ? detail::cellHighFieldMagnitudes(detail::computeCellScalarGradientCache(
-                 mesh_, [&](Index node) { return phinPhysical(node); }), fieldFactor)
-           : detail::cellReferencedHighFieldMagnitudes(
-              mesh_,
-              [&](Index node) { return electronQuasiFermiReferenceAt(node); },
-              [&](Index node) { return static_cast<vela::ArithmeticReal>(x(phinOffset() + node)) * potentialScale; },
-              fieldFactor))
-        : std::vector<Real>{};
-    const std::vector<Real> holeVectorMobilityFields = vectorQfMobility
-        ? (substitution != nullptr && substitution->replaceHoleQuasiFermi
-           ? detail::cellHighFieldMagnitudes(detail::computeCellScalarGradientCache(
-                 mesh_, [&](Index node) { return phipPhysical(node); }), fieldFactor)
-           : detail::cellReferencedHighFieldMagnitudes(
-              mesh_,
-              [&](Index node) { return holeQuasiFermiReferenceAt(node); },
-              [&](Index node) { return static_cast<vela::ArithmeticReal>(x(phipOffset() + node)) * potentialScale; },
-              fieldFactor))
-        : std::vector<Real>{};
-    const std::function<Real(Index)> electronCellDrive =
-        [&](Index cell) { return electronVectorMobilityFields[cell]; };
-    const std::function<Real(Index)> holeCellDrive =
-        [&](Index cell) { return holeVectorMobilityFields[cell]; };
-    const std::vector<Real> contactElectricMobilityFields =
-        mobilityConfig_.useElectricFieldAtGradQfContacts()
-        ? detail::contactCellElectricFieldEdgeMagnitudesForMobility(
-              mobilityConfig_, mesh_, edgeCells_, cellMaterials_, psi, fieldFactor)
-        : std::vector<Real>{};
     const Real sourceIntegralFactor = scaling_.enabled
         ? scaling_.unitSystem.continuitySourceIntegralFactor()
         : 1.0;
-    const bool sgCurrentAvalanche = includeImpactIonization &&
-        detail::usesEdgeCurrentAvalancheSource(impactIonizationConfig_);
+    const bool sgCurrentAvalanche = avalanche.edgeCurrent;
     const detail::SgAvalancheSourceComponentIntegrals sgAvalancheSourceComponents =
         sgCurrentAvalanche
         ? detail::currentDensityAvalancheSourceComponentIntegrals(
@@ -4158,66 +3763,28 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
 
         const int i = static_cast<int>(edge.n0);
         const int j = static_cast<int>(edge.n1);
-        const Real psi_i = x(psiOffset() + i) * potentialScale;
-        const Real psi_j = x(psiOffset() + j) * potentialScale;
-        const Real electronPsi_i = electronTransportPotential(edge.n0, psi_i);
-        const Real electronPsi_j = electronTransportPotential(edge.n1, psi_j);
-        const Real phin_i = phinIncrement(i);
-        const Real electronReference_i =
-            electronQuasiFermiReferenceAt(edge.n0);
-        const Real electronReference_j =
-            electronQuasiFermiReferenceAt(edge.n1);
-        const Real phin_j = referencedValueRelativeTo(
-            electronReference_j, phinIncrement(j), electronReference_i);
-        const Real phip_i = phipIncrement(i);
-        const Real holeReference_i = holeQuasiFermiReferenceAt(edge.n0);
-        const Real holeReference_j = holeQuasiFermiReferenceAt(edge.n1);
-        const Real phip_j = referencedValueRelativeTo(
-            holeReference_j, phipIncrement(j), holeReference_i);
-        const Real electronPsiRelative_i =
-            electronPsi_i - electronReference_i;
-        const Real electronPsiRelative_j =
-            electronPsi_j - electronReference_i;
-        const Real holePsiRelative_i = psi_i - holeReference_i;
-        const Real holePsiRelative_j = psi_j - holeReference_i;
-        const Real dpsi = psi_j - psi_i;
-        const ContinuityEdge transport{*this, edgeKernel, x, potentialScale, {psi_i, psi_j}};
-        const Real electricField = std::abs(dpsi / h) * fieldFactor;
-        const Real electronMobilityField = detail::mobilityHighFieldDrivingField(
-            mobilityConfig_, e,
-            std::abs((phin_j - phin_i) / h) * fieldFactor,
-            electricField, contactElectricMobilityFields);
-        const Real holeMobilityField = detail::mobilityHighFieldDrivingField(
-            mobilityConfig_, e,
-            std::abs((phip_j - phip_i) / h) * fieldFactor,
-            electricField, contactElectricMobilityFields);
-
-        const Real mun = cachedEdgeMobility(e, CarrierType::Electron,
-            electronMobilityField, &psi, n(i), n(j), p(i), p(j), &n, &p, &phinPhysical, &phipPhysical,
-                vectorQfMobility ? &electronCellDrive : nullptr);
+        const auto values = fields.edge(e);
+        const ContinuityEdge transport{*this, edgeKernel, x, potentialScale, values.psi};
+        const Real mun = fields.mobility(e, CarrierType::Electron, values);
         if (mun > 0.0) {
             hasElectronContribution[static_cast<std::size_t>(i)] = true;
             hasElectronContribution[static_cast<std::size_t>(j)] = true;
             const Real coef = mun * Vt_ * fieldFactor * couple_[e] / h;
             const Real nFlux = transport.flux(CarrierType::Electron,
-                {electronPsiRelative_i, electronPsiRelative_j}, {phin_i, phin_j},
-                {n(i), n(j)}, electronPsi_j - electronPsi_i, coef);
+                values.electronRelative, values.phin, {n(i), n(j)}, values.electronDrop, coef);
             addFlux(i, true, nFlux);
             addFlux(j, true, -nFlux);
             terms[static_cast<Index>(i)].electronFluxAbsSum += std::abs(nFlux);
             terms[static_cast<Index>(j)].electronFluxAbsSum += std::abs(nFlux);
         }
 
-        const Real mup = cachedEdgeMobility(e, CarrierType::Hole,
-            holeMobilityField, &psi, n(i), n(j), p(i), p(j), &n, &p, &phinPhysical, &phipPhysical,
-                vectorQfMobility ? &holeCellDrive : nullptr);
+        const Real mup = fields.mobility(e, CarrierType::Hole, values);
         if (mup > 0.0) {
             hasHoleContribution[static_cast<std::size_t>(i)] = true;
             hasHoleContribution[static_cast<std::size_t>(j)] = true;
             const Real coef = mup * Vt_ * fieldFactor * couple_[e] / h;
             const Real pFlux = transport.flux(CarrierType::Hole,
-                {holePsiRelative_i, holePsiRelative_j}, {phip_i, phip_j},
-                {p(i), p(j)}, dpsi, coef);
+                values.holeRelative, values.phip, {p(i), p(j)}, values.holeDrop, coef);
             addFlux(i, false, pFlux);
             addFlux(j, false, -pFlux);
             terms[static_cast<Index>(i)].holeFluxAbsSum += std::abs(pFlux);
@@ -4239,23 +3806,7 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
             continue;
 
         if (recombination_.srhEnabled() || recombination_.augerEnabled()) {
-            const bool substitutedQuasiFermi =
-                substitution != nullptr &&
-                (substitution->replaceElectronQuasiFermi ||
-                 substitution->replaceHoleQuasiFermi);
-            const Real dPhi = substitutedQuasiFermi
-                ? phipPhysical(ii) - phinPhysical(ii)
-                : referencedDifference(
-                    electronQuasiFermiReferenceAt(i), phinIncrement(ii),
-                    holeQuasiFermiReferenceAt(i), phipIncrement(ii));
-            const Real nSrh = usesSentaurusDefaultSrhDensityCoupling()
-                ? electronSrhDensityAt(
-                    i,
-                    psi(ii) - electronQuasiFermiReferenceAt(i),
-                    phinIncrement(ii))
-                : n(ii);
-            const Real R = nodeRecombinationRate(
-                i, n(ii), nSrh, p(ii), dPhi);
+            const Real R = fields.recombination(i);
             if (R != 0.0) {
                 const Real contribution = R * recombinationVol_[i] * sourceIntegralFactor;
                 terms[i].electronRecombination += contribution;
@@ -4292,21 +3843,7 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
                 hasHoleContribution[static_cast<std::size_t>(ii)] = true;
             }
         } else if (includeImpactIonization) {
-            const Real G = detail::impactIonizationGenerationRate(
-                impactIonizationConfig_,
-                *impactIonization_,
-                mobilityConfig_,
-                *mobility_,
-                nodeCells_,
-                mesh_,
-                doping_,
-                cellMaterials_,
-                i,
-                nodeElectricFields[i],
-                nodeElectronDrivingFields[i],
-                nodeHoleDrivingFields[i],
-                n(ii),
-                p(ii));
+            const Real G = fields.avalanche(i, avalanche);
             if (G != 0.0) {
                 const Real contribution = -G * vol_[i] * sourceIntegralFactor;
                 terms[i].electronImpact += contribution;
@@ -4450,56 +3987,11 @@ CoupledDDAssembler::sgEdgeFluxDiagnostics(
         throw std::invalid_argument(
             "CoupledDDAssembler::sgEdgeFluxDiagnostics: vector size mismatch.");
 
-    const Real potentialScale = scaling_.enabled ? scaling_.V0 : 1.0;
-    const Real fieldFactor = scaling_.enabled ? scaling_.fieldFromCoordinateDeltaFactor : 1.0;
-    const VectorXd psi = x.segment(psiOffset(), N) * potentialScale;
-    if (surfaceMobilityEnabled_) {
-        // Probes are callable without a preceding residual evaluation.  Set
-        // up the same lazily cached interface geometry here so Enormal edge
-        // mobility is independent of diagnostic call order.
-        detail::updateSurfaceMobilityCellGeometry(
-            mobilityConfig_, mesh_, edgeCells_, psi,
-            mobilityConfig_.surface.coordinateFieldFactor, &cellMaterials_);
-    }
-    const VectorXd n = electronDensity(state);
-    const VectorXd p = holeDensity(state);
-    refreshIalMobility(x);
-
-    const bool qfMobility = qfMobilityEnabled_;
-    const bool vectorQfMobility = vectorQfMobilityEnabled_;
-    VectorXd phinField = x.segment(phinOffset(), N) * potentialScale;
-    VectorXd phipField = x.segment(phipOffset(), N) * potentialScale;
-    for (int i = 0; i < N; ++i) {
-        phinField(i) = referencedValueRelativeTo(
-            electronQuasiFermiReferenceAt(static_cast<Index>(i)),
-            phinField(i), 0.0);
-        phipField(i) = referencedValueRelativeTo(
-            holeQuasiFermiReferenceAt(static_cast<Index>(i)),
-            phipField(i), 0.0);
-    }
-    const std::vector<Real> electronVectorMobilityFields = vectorQfMobility
-        ? detail::cellReferencedHighFieldMagnitudes(
-              mesh_,
-              [&](Index node) { return electronQuasiFermiReferenceAt(node); },
-              [&](Index node) { return static_cast<vela::ArithmeticReal>(x(phinOffset() + node)) * potentialScale; },
-              fieldFactor)
-        : std::vector<Real>{};
-    const std::vector<Real> holeVectorMobilityFields = vectorQfMobility
-        ? detail::cellReferencedHighFieldMagnitudes(
-              mesh_,
-              [&](Index node) { return holeQuasiFermiReferenceAt(node); },
-              [&](Index node) { return static_cast<vela::ArithmeticReal>(x(phipOffset() + node)) * potentialScale; },
-              fieldFactor)
-        : std::vector<Real>{};
-    const std::function<Real(Index)> electronCellDrive =
-        [&](Index cell) { return electronVectorMobilityFields[cell]; };
-    const std::function<Real(Index)> holeCellDrive =
-        [&](Index cell) { return holeVectorMobilityFields[cell]; };
-    const std::vector<Real> contactElectricMobilityFields =
-        mobilityConfig_.useElectricFieldAtGradQfContacts()
-        ? detail::contactCellElectricFieldEdgeMagnitudesForMobility(
-              mobilityConfig_, mesh_, edgeCells_, cellMaterials_, psi, fieldFactor)
-        : std::vector<Real>{};
+    const TransportState fields(*this, state, x);
+    const auto& n = fields.n;
+    const auto& p = fields.p;
+    const Real potentialScale = fields.potentialScale;
+    const Real fieldFactor = fields.fieldFactor;
     const Real continuityScale =
         scaling_.enabled ? (scaling_.C0 * scaling_.D0) : 1.0;
 
@@ -4516,56 +4008,19 @@ CoupledDDAssembler::sgEdgeFluxDiagnostics(
         const int j = static_cast<int>(edge.n1);
         const Index idxI = static_cast<Index>(i);
         const Index idxJ = static_cast<Index>(j);
-        const Real psi_i = x(psiOffset() + i) * potentialScale;
-        const Real psi_j = x(psiOffset() + j) * potentialScale;
-        const Real electronPsi_i = electronTransportPotential(edge.n0, psi_i);
-        const Real electronPsi_j = electronTransportPotential(edge.n1, psi_j);
-        const Real electronReference_i =
-            electronQuasiFermiReferenceAt(edge.n0);
-        const Real electronReference_j =
-            electronQuasiFermiReferenceAt(edge.n1);
+        const auto values = fields.edge(e);
+        const auto [psi_i, psi_j] = values.psi;
+        const auto [phin_i, phin_j] = values.phin;
+        const auto [phip_i, phip_j] = values.phip;
+        const auto [electronPsiRelative_i, electronPsiRelative_j] = values.electronRelative;
+        const Real electronReference_i = electronQuasiFermiReferenceAt(edge.n0);
+        const Real electronReference_j = electronQuasiFermiReferenceAt(edge.n1);
         const Real holeReference_i = holeQuasiFermiReferenceAt(edge.n0);
-        const Real holeReference_j = holeQuasiFermiReferenceAt(edge.n1);
-        const Real phin_i = x(phinOffset() + i) * potentialScale;
-        const Real phin_j = referencedValueRelativeTo(
-            electronReference_j,
-            x(phinOffset() + j) * potentialScale,
-            electronReference_i);
-        const Real phip_i = x(phipOffset() + i) * potentialScale;
-        const Real phip_j = referencedValueRelativeTo(
-            holeReference_j,
-            x(phipOffset() + j) * potentialScale,
-            holeReference_i);
-        const Real electronPsiRelative_i =
-            electronPsi_i - electronReference_i;
-        const Real electronPsiRelative_j =
-            electronPsi_j - electronReference_i;
-        const Real holePsiRelative_i = psi_i - holeReference_i;
-        const Real holePsiRelative_j = psi_j - holeReference_i;
-        const Real dpsi = psi_j - psi_i;
-        const Real electricField = std::abs(dpsi / h) * fieldFactor;
-        const Real electronMobilityField = detail::mobilityHighFieldDrivingField(
-            mobilityConfig_, e,
-            std::abs((phin_j - phin_i) / h) * fieldFactor,
-            electricField, contactElectricMobilityFields);
-        const Real holeMobilityField = detail::mobilityHighFieldDrivingField(
-            mobilityConfig_, e,
-            std::abs((phip_j - phip_i) / h) * fieldFactor,
-            electricField, contactElectricMobilityFields);
-
-        const detail::EdgeMobilityCarrierState mobilityState{
-            n(i), n(j), p(i), p(j), &n, &p, &phinField, &phipField,
-            vectorQfMobility ? &electronCellDrive : nullptr};
-        auto holeMobilityState = mobilityState;
-        holeMobilityState.cellHighField = vectorQfMobility ? &holeCellDrive : nullptr;
-        const Real mun = detail::edgeMobility(
-            edgeCells_, mesh_, doping_, *mobility_, cellMaterials_, e,
-            CarrierType::Electron, electronMobilityField, &mobilityConfig_, &psi,
-            &mobilityState);
-        const Real mup = detail::edgeMobility(
-            edgeCells_, mesh_, doping_, *mobility_, cellMaterials_, e,
-            CarrierType::Hole, holeMobilityField, &mobilityConfig_, &psi,
-            &holeMobilityState);
+        const Real electricField = values.electricField;
+        const Real electronMobilityField = values.electronDrive;
+        constexpr auto probe = TransportState::MobilityEvaluation::Diagnostic;
+        const Real mun = fields.mobility(e, CarrierType::Electron, values, probe);
+        const Real mup = fields.mobility(e, CarrierType::Hole, values, probe);
 
         const ContinuityEdge transport{*this, edgeAssemblyKernels_[e], x, potentialScale, {psi_i, psi_j}};
         const SGPair electronRelative{electronPsiRelative_i, electronPsiRelative_j};
@@ -4624,8 +4079,7 @@ CoupledDDAssembler::sgEdgeFluxDiagnostics(
             const Real coef = mup * Vt_ * fieldFactor * couple_[e] / h;
             const auto holeFlux = [&](Real coefficient, ContinuityEdge::Evaluation mode) {
                 return transport.flux(CarrierType::Hole,
-                    {holePsiRelative_i, holePsiRelative_j}, {phip_i, phip_j},
-                    {p(i), p(j)}, dpsi, coefficient, mode);
+                    values.holeRelative, values.phip, {p(i), p(j)}, values.holeDrop, coefficient, mode);
             };
             pFlux = holeFlux(coef, ContinuityEdge::Evaluation::Physical);
             pFluxPerInternalCouple = couple_[e] > 0.0 ? pFlux / couple_[e]
@@ -5913,7 +5367,10 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
           (mobilityConfig_.edgeAveraging == "legacy" || mobilityConfig_.edgeAveraging == "auto") &&
           !mobilityConfig_.useElectricFieldAtGradQfContacts() && !carrierDiagonalFloor_.enabled));
     experimental::AssemblyPopulationCaptureScope::record(x, n, p);
-    refreshIalMobility(x);
+    if (&state == &x)
+        refreshIalMobility(x, &n, &p);
+    else
+        refreshIalMobility(x);
     const Real potentialScale = scaling_.enabled ? scaling_.V0 : 1.0;
     const Real fieldFactor = scaling_.enabled ? scaling_.fieldFromCoordinateDeltaFactor : 1.0;
     const VectorXd psi = x.segment(psiOffset(), N) * potentialScale;
@@ -5932,12 +5389,10 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             holeQuasiFermiReferenceAt(static_cast<Index>(i)),
             phipState(i), 0.0);
     }
-    const std::vector<Real> nodeElectricFields =
-        (impactIonizationCoupled_ || recombination_.bandToBandEnabled())
-        ? detail::computeNodeElectricFields(psi, mesh_, fieldFactor)
-        : std::vector<Real>{};
-    const bool qfImpact =
-        detail::usesQuasiFermiAvalancheDrivingForce(impactIonizationConfig_);
+    const AvalancheFields avalanche(*this, impactIonizationCoupled_, psi, phinState, phipState,
+                                    n, p, fieldFactor, recombination_.bandToBandEnabled());
+    const auto& nodeElectricFields = avalanche.electric;
+    const bool qfImpact = avalanche.quasiFermi;
     const bool currentAlignedImpact =
         !impactIonizationConfig_.debugRawVanOverstraeten &&
         detail::usesCurrentAlignedAvalancheDrivingForce(impactIonizationConfig_);
@@ -6011,14 +5466,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
     const bool avalancheFluxProxyUsesMidpoint =
         avalancheFluxProxyMode == AvalancheFluxProxyMode::PsiGradient ||
         avalancheFluxProxyMode == AvalancheFluxProxyMode::CellReconstructed;
-    const std::vector<Real> nodeElectronDrivingFields = (impactIonizationCoupled_ && qfImpact)
-        ? detail::computeElectronAvalancheNodeQuasiFermiDrivingFields(
-            impactIonizationConfig_, mesh_, nodeCells_, psi, phinState, n, ni_, Vt_, fieldFactor)
-        : nodeElectricFields;
-    const std::vector<Real> nodeHoleDrivingFields = (impactIonizationCoupled_ && qfImpact)
-        ? detail::computeHoleAvalancheNodeQuasiFermiDrivingFields(
-            impactIonizationConfig_, mesh_, nodeCells_, psi, phipState, p, ni_, Vt_, fieldFactor)
-        : nodeElectricFields;
+    const auto& nodeElectronDrivingFields = avalanche.electron();
+    const auto& nodeHoleDrivingFields = avalanche.hole();
     const bool qfMobility = qfMobilityEnabled_;
     const bool vectorQfMobility = vectorQfMobilityEnabled_;
     const bool elementQfCurrent =
@@ -6151,13 +5600,9 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
     const bool stableBgnPsiDerivative = bgnEnabled_ &&
         !highFieldMobilityEnabled_ && !surfaceMobilityEnabled_ &&
         !isPhuMobModel(mobilityConfig_);
-    const bool sgCurrentAvalanche = impactIonizationCoupled_ &&
-        detail::usesEdgeCurrentAvalancheSource(impactIonizationConfig_);
-    const bool triangleGssAvalanche = sgCurrentAvalanche &&
-        detail::usesTriangleGssAvalancheSource(impactIonizationConfig_);
-    const bool elementEdgeGssLauxAvalanche = sgCurrentAvalanche &&
-        detail::usesElementLocalAvalancheSource(
-            impactIonizationConfig_);
+    const bool sgCurrentAvalanche = avalanche.edgeCurrent;
+    const bool triangleGssAvalanche = avalanche.triangle;
+    const bool elementEdgeGssLauxAvalanche = avalanche.element;
     const bool cellLocalAvalanche =
         triangleGssAvalanche || elementEdgeGssLauxAvalanche;
     const bool directionalEdgePartition =
