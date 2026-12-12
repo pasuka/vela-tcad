@@ -178,11 +178,11 @@ struct BvMethodsCoupledRuntime::Impl {
             for(int k=0;k<3;++k){volumes[cell.node_ids[k]]+=w[k];active[cell.node_ids[k]]=true;}
         }
         VectorXd seed=VectorXd::Zero(3*n);
-        if(a.usesPopulationState())for(int i=0;i<n;++i)if(active[i])seed[n+i]=seed[2*n+i]=a.ni_[i];
+        if(a.usesPopulationState())for(int i=0;i<n;++i)if(active[i])seed[n+i]=seed[2*n+i]=a.bands_.ni[i];
         auto state=makeState(seed);
         const auto& u=context.newton.inputScaling.unitSystem();
         const double line=u.currentDensityAM2PerInternal()*u.lengthMPerInternal()*continuity;
-        element=std::make_unique<detail::BvMethodsTri3Operator>(context,state,a.Nc_,a.Nv_,scale,line,a.Vt_,a.ni_,a.scaling_.populationSgCurrent=="band_population");
+        element=std::make_unique<detail::BvMethodsTri3Operator>(context,state,a.bands_.Nc,a.bands_.Nv,scale,line,a.Vt_,a.bands_.ni,a.scaling_.populationSgCurrent=="band_population");
         observePerformanceValue("bvmethods.tri3.mobility_significand_bits",
                                 std::numeric_limits<ArithmeticReal>::digits);
     }
@@ -365,7 +365,7 @@ struct BvMethodsCoupledRuntime::Impl {
             const double tangentN=columns?(*columns)[n+i]:(owner.usesPopulationState() && s.n[i]<std::sqrt(std::numeric_limits<double>::min())?s.n[i]:1.);
             const double tangentP=columns?(*columns)[2*n+i]:(owner.usesPopulationState() && s.p[i]<std::sqrt(std::numeric_limits<double>::min())?s.p[i]:1.);
             auto population=[&](bool electron){
-                const double v=electron?s.n[i]:s.p[i],dos=electron?owner.Nc_[i]:owner.Nv_[i];
+                const double v=electron?s.n[i]:s.p[i],dos=electron?owner.bands_.Nc[i]:owner.bands_.Nv[i];
                 AvJet a(v);
                 if(owner.usesPopulationState())a.derivative[electron?1:2]=(electron?tangentN:tangentP)/scale;
                 else {const double d=densitySlope(v,dos)/vt;a.derivative[0]=electron?d:-d;a.derivative[electron?1:2]=electron?-d:d;}
@@ -391,24 +391,24 @@ struct BvMethodsCoupledRuntime::Impl {
                     g.derivative[k]=g.value*logGammaSlope*(p.derivative[k]/dos);
                 return g;
             };
-            const auto gn=gamma(nj,owner.Nc_[i]),gp=gamma(pj,owner.Nv_[i]);
+            const auto gn=gamma(nj,owner.bands_.Nc[i]),gp=gamma(pj,owner.bands_.Nv[i]);
             AvJet excess;
             if(owner.usesPopulationState()) {
-                excess=experimental::populationRecombinationExcess(nj,pj,gn,gp,owner.ni_[i]);
+                excess=experimental::populationRecombinationExcess(nj,pj,gn,gp,owner.bands_.ni[i]);
             } else {
                 const auto fn=AvJet::variable(s.phin[i],1),fp=AvJet::variable(s.phip[i],2);
                 const auto splitting=(fp-fn)/AvJet(vt);
                 // Positive splitting must not materialize exp(+splitting).
                 excess=splitting.value>=0.
                     ? nj*pj*(-detail::dualExpm1(-splitting))
-                    : gn*gp*AvJet(owner.ni_[i]*owner.ni_[i])*detail::dualExpm1(splitting);
+                    : gn*gp*AvJet(owner.bands_.ni[i]*owner.bands_.ni[i])*detail::dualExpm1(splitting);
             }
             const double dop=owner.recombination_.srhDopingConcentration(owner.doping_.donors(i),owner.doping_.acceptors(i));
             const double rate=owner.recombination_.srhRateGeneralizedFromExcessProduct(excess.value,nj.value,pj.value,
-                owner.ni_[i],owner.ni_[i],gn.value,gp.value,dop);
+                owner.bands_.ni[i],owner.bands_.ni[i],gn.value,gp.value,dop);
             const double measure=volumes[i]*sourceFactor;out.srh[n+i]=out.srh[2*n+i]=rate*measure;
             if(jac){const auto d=owner.recombination_.srhRateGeneralizedDerivativesFromExcessProduct(excess.value,
-                nj.value,pj.value,owner.ni_[i],owner.ni_[i],gn.value,gp.value,dop);
+                nj.value,pj.value,owner.bands_.ni[i],owner.bands_.ni[i],gn.value,gp.value,dop);
                 for(int k=0;k<3;++k){const double value=((d.dRateDn*nj.derivative[k]+d.dRateDp*pj.derivative[k]+
                     (d.dRateDExcess==0.?0.:d.dRateDExcess*excess.derivative[k])+d.dRateDElectronDegeneracy*gn.derivative[k]+
                     d.dRateDHoleDegeneracy*gp.derivative[k])*measure*scale);
@@ -459,7 +459,7 @@ struct BvMethodsCoupledRuntime::Impl {
                 if(!bc.contains(i))continue;
                 r[row]=(block==1?s.phin[i]:s.phip[i])/scale-bc.at(i);
                 if(derivatives) {
-                    const double c=block==1?s.n[i]:s.p[i],dos=block==1?owner.Nc_[i]:owner.Nv_[i];
+                    const double c=block==1?s.n[i]:s.p[i],dos=block==1?owner.bands_.Nc[i]:owner.bands_.Nv[i];
                     const double slope=densitySlope(c,dos);
                     entries.emplace_back(row,i,columns?(*columns)[i]:1.);
                     entries.emplace_back(row,row,columns?((block==1?-1.:1.)*((*columns)[row]/slope))*owner.Vt_/scale:(block==1?-1.:1.)*owner.Vt_/slope/scale);
@@ -600,8 +600,8 @@ std::vector<CoupledDDPoissonTermDiagnostic> BvMethodsCoupledRuntime::populationP
     const double area=a.scaling_.enabled?a.scaling_.chargeAreaFactor:1.;
     std::vector<CoupledDDPoissonTermDiagnostic> rows(n);
     for(int i=0;i<n;++i) {
-        auto& t=rows[i];t.nodeId=i;t.intrinsicDensity=a.ni_[i];
-        t.electronDensityOfStates=a.Nc_[i];t.holeDensityOfStates=a.Nv_[i];
+        auto& t=rows[i];t.nodeId=i;t.intrinsicDensity=a.bands_.ni[i];
+        t.electronDensityOfStates=a.bands_.Nc[i];t.holeDensityOfStates=a.bands_.Nv[i];
         t.suppliedElectronDensity=t.reconstructedElectronDensity=s.n[i];
         t.suppliedHoleDensity=t.reconstructedHoleDensity=s.p[i];t.hasSuppliedCarrierState=true;
         t.electronRequiredQuasiFermiPotential=s.phin[i];t.holeRequiredQuasiFermiPotential=s.phip[i];

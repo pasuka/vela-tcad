@@ -67,6 +67,35 @@ The edge diagnostic evaluates mobility directly for an independent check.
   The residual requests coupled generation. Diagnostics can also request
   postprocessed generation.
 
+## Assembly and sweep ownership
+
+The coupled DD equations keep one public assembler and split the implementation
+by the data each calculation needs. New models should start in physics and use
+the existing assembly entry points.
+
+| Scope | Owner |
+| --- | --- |
+| Material data for a fixed mesh, doping and temperature | [NodeBandData](../include/vela/equation/NodeBandData.h) supplies effective intrinsic density, separate electron and hole prefactors and density of states to DD, contact currents and sweep diagnostics. The sweep keeps the original BGN temperature conversion and diagnostic thermal voltage. |
+| Local band-to-band generation | [BandToBandSource](../src/equation/BandToBandSource.cpp) converts units and integrates the model on semiconductor cells or transport nodes. Nonlocal tunneling has its own path integration. |
+| Packed unknowns, quasi-Fermi references and density transforms | [CoupledDDState](../src/equation/CoupledDDState.cpp) |
+| Prepared edge and cell coefficients | [CoupledDDKernels](../src/equation/CoupledDDKernels.cpp) |
+| Residual and boundary rows | [CoupledDDAssembler](../src/equation/CoupledDDAssembler.cpp) |
+| Source residuals and source derivatives | [CoupledDDSources](../src/equation/CoupledDDSources.cpp) |
+| Sparse structure and numeric values | [CoupledDDJacobianPattern](../src/equation/CoupledDDJacobianPattern.cpp) owns the pattern and offsets. [CoupledDDJacobian](../src/equation/CoupledDDJacobian.cpp) fills the matrix. |
+| Term and edge audits | [CoupledDDDiagnostics](../src/equation/CoupledDDDiagnostics.cpp) and [compensated population diagnostics](../src/equation/CoupledDDPopulationDiagnostics.cpp) |
+
+[Parallel range dispatch](../src/equation/CoupledDDParallel.h) is shared across
+the residual, Jacobian and population probes. The optional dispatch experiment
+uses the same compile definition for these translation units.
+
+[NewtonConfig](../src/solver/NewtonConfig.cpp) parses and validates controls.
+[NewtonProblem](../src/solver/NewtonProblem.cpp) builds boundaries, initial
+states and physical scales. Carrier-row recovery shares the scaling calculation
+and keeps its original operator settings. [Sweep configuration](../src/simulation/DCSweepConfigParsing.cpp)
+resolves contacts and continuation controls before stepping.
+[Sweep diagnostics](../src/simulation/DCSweepDiagnostics.cpp) reuse the fixed
+material data across accepted points. Trial-dependent fields are recomputed.
+
 ## SG edge flux
 
 [SGEdgeFlux](../include/vela/discretization/SGEdgeFlux.h) evaluates one carrier

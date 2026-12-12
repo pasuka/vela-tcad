@@ -136,20 +136,8 @@ DDAssembler::DDAssembler(const DeviceMesh&               mesh,
           impactIonizationConfig.model != "none" &&
           impactIonizationConfig.couplingMode == "self_consistent")
     , carrierStatistics_(carrierStatistics)
-    , ni_(detail::buildValidatedEffectiveNodeNi(
-          "DDAssembler",
-          mesh,
-          matdb,
-          doping,
-          bandgapNarrowingConfig,
-          Vt, carrierStatisticsModel(carrierStatistics)))
-    , intrinsicReference_(detail::buildNodeIntrinsicReference(mesh,matdb,Vt * constants::q / constants::kb))
-    , niElectron_(detail::carrierReferencePrefactor(ni_,intrinsicReference_,Vt,true))
-    , niHole_(detail::carrierReferencePrefactor(ni_,intrinsicReference_,Vt,false))
-    , Nc_(detail::buildNodeDensityOfStates(
-          mesh, matdb, Vt * constants::q / constants::kb, true))
-    , Nv_(detail::buildNodeDensityOfStates(
-          mesh, matdb, Vt * constants::q / constants::kb, false))
+    , bands_("DDAssembler", mesh, matdb, doping, bandgapNarrowingConfig,
+             Vt, Vt * constants::q / constants::kb, carrierStatisticsModel(carrierStatistics))
     , cellMaterials_(detail::buildCellMaterials(
           mesh, matdb, Vt * constants::q / constants::kb))
     , edgeCells_(detail::buildEdgeCellMap(mesh))
@@ -198,7 +186,7 @@ DDAssembler::DDAssembler(const DeviceMesh&               mesh,
         throw std::invalid_argument("DDAssembler: explicit charge/transport geometry requires CoupledDDAssembler (Newton).");
     if (usesFermiDirac(carrierStatistics_)) {
         for (Index node = 0; node < mesh_.numNodes(); ++node) {
-            if (ni_[node] > 0.0 && (!(Nc_[node] > 0.0) || !(Nv_[node] > 0.0))) {
+            if (bands_.ni[node] > 0.0 && (!(bands_.Nc[node] > 0.0) || !(bands_.Nv[node] > 0.0))) {
                 throw std::invalid_argument(
                     "DDAssembler: Fermi-Dirac statistics require Nc_m3 and Nv_m3 "
                     "for every transport node.");
@@ -294,8 +282,8 @@ void DDAssembler::assemblePoissonWithCarriers(const VectorXd& n,
         Real electronDerivativeEta = ni_v;
         Real holeDerivativeEta = pi_v;
         if (usesFermiDirac(carrierStatistics_)) {
-            electronDerivativeEta = fermiDensityDerivativeEtaFromDensity(ni_v, Nc_[i]);
-            holeDerivativeEta = fermiDensityDerivativeEtaFromDensity(pi_v, Nv_[i]);
+            electronDerivativeEta = fermiDensityDerivativeEtaFromDensity(ni_v, bands_.Nc[i]);
+            holeDerivativeEta = fermiDensityDerivativeEtaFromDensity(pi_v, bands_.Nv[i]);
         }
         const Real diagCarrier = constants::q *
             (electronDerivativeEta + holeDerivativeEta) / Vt_ * vol_i * chargeAreaFactor;
@@ -368,10 +356,10 @@ void DDAssembler::assembleElectronContinuity(const VectorXd& psi,
     const VectorXd pForMobility = scaling_.enabled ? (p_old * scaling_.C0) : p_old;
     const VectorXd phinForMobility =
         electronQuasiFermiFromDensity(
-            psiForMobility, n_old, niElectron_, Nc_, Vt_, scaling_, carrierStatistics_);
+            psiForMobility, n_old, bands_.niElectron, bands_.Nc, Vt_, scaling_, carrierStatistics_);
     if (mobilityConfig_.model == "ialmob") {
         const VectorXd phipForMobility = holeQuasiFermiFromDensity(
-            psiForMobility,p_old,niHole_,Nv_,Vt_,scaling_,carrierStatistics_);
+            psiForMobility,p_old,bands_.niHole,bands_.Nv,Vt_,scaling_,carrierStatistics_);
         const Real densityScale=scaling_.enabled?scaling_.C0:1.;
         updateIalTransportState(mobilityConfig_,mesh_,doping_,psiForMobility,
             n_old*densityScale,p_old*densityScale,phinForMobility,phipForMobility);
@@ -432,12 +420,12 @@ void DDAssembler::assembleElectronContinuity(const VectorXd& psi,
         if (usesFermiDirac(carrierStatistics_)) {
             const Real n0 = scaling_.enabled ? n_old(i) * scaling_.C0 : n_old(i);
             const Real n1 = scaling_.enabled ? n_old(j) * scaling_.C0 : n_old(j);
-            const Real eta0 = reducedFermiEnergyFromDensity(n0, Nc_[edge.n0]);
-            const Real eta1 = reducedFermiEnergyFromDensity(n1, Nc_[edge.n1]);
+            const Real eta0 = reducedFermiEnergyFromDensity(n0, bands_.Nc[edge.n0]);
+            const Real eta1 = reducedFermiEnergyFromDensity(n1, bands_.Nc[edge.n1]);
             const Real factor = sgGeneralizedEinsteinFactor(n0, n1, eta0, eta1);
             const Real driftPotential = (psi1 - psi0) + Vt_ * std::log(
-                (niElectron_[edge.n1] / Nc_[edge.n1]) /
-                (niElectron_[edge.n0] / Nc_[edge.n0]));
+                (bands_.niElectron[edge.n1] / bands_.Nc[edge.n1]) /
+                (bands_.niElectron[edge.n0] / bands_.Nc[edge.n0]));
             weights = sgEdgeWeights(driftPotential, Vt_ * factor);
             coef *= factor;
         } else {
@@ -478,16 +466,16 @@ void DDAssembler::assembleElectronContinuity(const VectorXd& psi,
         detail::usesQuasiFermiAvalancheDrivingForce(impactIonizationConfig_);
     const VectorXd phipForImpact =
         holeQuasiFermiFromDensity(
-            psi_si, p_old, niHole_, Nv_, Vt_, scaling_, carrierStatistics_);
+            psi_si, p_old, bands_.niHole, bands_.Nv, Vt_, scaling_, carrierStatistics_);
     const std::vector<Real> nodeElectronDrivingFields = (impactIonizationCoupled_ && qfImpact)
         ? detail::computeElectronAvalancheNodeQuasiFermiDrivingFields(
             impactIonizationConfig_, mesh_, nodeCells_, psi_si, phinForMobility,
-            n_physical, ni_, Vt_, fieldFactor)
+            n_physical, bands_.ni, Vt_, fieldFactor)
         : nodeElectricFields;
     const std::vector<Real> nodeHoleDrivingFields = (impactIonizationCoupled_ && qfImpact)
         ? detail::computeHoleAvalancheNodeQuasiFermiDrivingFields(
             impactIonizationConfig_, mesh_, nodeCells_, psi_si, phipForImpact,
-            p_physical, ni_, Vt_, fieldFactor)
+            p_physical, bands_.ni, Vt_, fieldFactor)
         : nodeElectricFields;
     const bool sgCurrentAvalanche = impactIonizationCoupled_ &&
         detail::usesEdgeCurrentAvalancheSource(impactIonizationConfig_);
@@ -506,19 +494,19 @@ void DDAssembler::assembleElectronContinuity(const VectorXd& psi,
             phipForImpact,
             n_physical,
             p_physical,
-            ni_,
+            bands_.ni,
             Vt_,
             fieldFactor,
             carrierStatistics_,
-            Nc_,
-            Nv_)
+            bands_.Nc,
+            bands_.Nv)
         : std::vector<Real>{};
 
     // Recombination source term linearised w.r.t. n.
     // Positive source derivatives move to the LHS diagonal; constants move to RHS.
     for (Index i = 0; i < N; ++i) {
         const int  ii    = static_cast<int>(i);
-        const Real ni_i  = ni_[i];
+        const Real ni_i  = bands_.ni[i];
         const Real n_v   = scaling_.enabled ? n_old(ii) * scaling_.C0 : n_old(ii);
         const Real p_v   = scaling_.enabled ? p_old(ii) * scaling_.C0 : p_old(ii);
         const Real vol_i = vol_[i];
@@ -529,7 +517,7 @@ void DDAssembler::assembleElectronContinuity(const VectorXd& psi,
         Real recombinationNi = ni_i;
         if (usesFermiDirac(carrierStatistics_)) {
             const Real product = equilibriumCarrierProduct(
-                n_v, p_v, ni_i, Nc_[i], Nv_[i], Vt_, carrierStatistics_);
+                n_v, p_v, ni_i, bands_.Nc[i], bands_.Nv[i], Vt_, carrierStatistics_);
             recombinationNi = std::sqrt(std::max<Real>(product, 0.0));
         }
         const RecombinationLinearization linearization = !recombinationNodes_[i] ? RecombinationLinearization{} :
@@ -616,10 +604,10 @@ void DDAssembler::assembleHoleContinuity(const VectorXd& psi,
     const VectorXd pForMobility = scaling_.enabled ? (p_old * scaling_.C0) : p_old;
     const VectorXd phipForMobility =
         holeQuasiFermiFromDensity(
-            psiForMobility, p_old, niHole_, Nv_, Vt_, scaling_, carrierStatistics_);
+            psiForMobility, p_old, bands_.niHole, bands_.Nv, Vt_, scaling_, carrierStatistics_);
     if (mobilityConfig_.model == "ialmob") {
         const VectorXd phinForMobility = electronQuasiFermiFromDensity(
-            psiForMobility,n_old,niElectron_,Nc_,Vt_,scaling_,carrierStatistics_);
+            psiForMobility,n_old,bands_.niElectron,bands_.Nc,Vt_,scaling_,carrierStatistics_);
         const Real densityScale=scaling_.enabled?scaling_.C0:1.;
         updateIalTransportState(mobilityConfig_,mesh_,doping_,psiForMobility,
             n_old*densityScale,p_old*densityScale,phinForMobility,phipForMobility);
@@ -680,12 +668,12 @@ void DDAssembler::assembleHoleContinuity(const VectorXd& psi,
         if (usesFermiDirac(carrierStatistics_)) {
             const Real p0 = scaling_.enabled ? p_old(i) * scaling_.C0 : p_old(i);
             const Real p1 = scaling_.enabled ? p_old(j) * scaling_.C0 : p_old(j);
-            const Real eta0 = reducedFermiEnergyFromDensity(p0, Nv_[edge.n0]);
-            const Real eta1 = reducedFermiEnergyFromDensity(p1, Nv_[edge.n1]);
+            const Real eta0 = reducedFermiEnergyFromDensity(p0, bands_.Nv[edge.n0]);
+            const Real eta1 = reducedFermiEnergyFromDensity(p1, bands_.Nv[edge.n1]);
             const Real factor = sgGeneralizedEinsteinFactor(p0, p1, eta0, eta1);
             const Real driftPotential = (psi1 - psi0) + Vt_ * std::log(
-                (niHole_[edge.n0] / Nv_[edge.n0]) /
-                (niHole_[edge.n1] / Nv_[edge.n1]));
+                (bands_.niHole[edge.n0] / bands_.Nv[edge.n0]) /
+                (bands_.niHole[edge.n1] / bands_.Nv[edge.n1]));
             weights = sgEdgeWeights(driftPotential, Vt_ * factor);
             coef *= factor;
         } else {
@@ -726,16 +714,16 @@ void DDAssembler::assembleHoleContinuity(const VectorXd& psi,
         detail::usesQuasiFermiAvalancheDrivingForce(impactIonizationConfig_);
     const VectorXd phinForImpact =
         electronQuasiFermiFromDensity(
-            psi_si, n_old, niElectron_, Nc_, Vt_, scaling_, carrierStatistics_);
+            psi_si, n_old, bands_.niElectron, bands_.Nc, Vt_, scaling_, carrierStatistics_);
     const std::vector<Real> nodeElectronDrivingFields = (impactIonizationCoupled_ && qfImpact)
         ? detail::computeElectronAvalancheNodeQuasiFermiDrivingFields(
             impactIonizationConfig_, mesh_, nodeCells_, psi_si, phinForImpact,
-            n_physical, ni_, Vt_, fieldFactor)
+            n_physical, bands_.ni, Vt_, fieldFactor)
         : nodeElectricFields;
     const std::vector<Real> nodeHoleDrivingFields = (impactIonizationCoupled_ && qfImpact)
         ? detail::computeHoleAvalancheNodeQuasiFermiDrivingFields(
             impactIonizationConfig_, mesh_, nodeCells_, psi_si, phipForMobility,
-            p_physical, ni_, Vt_, fieldFactor)
+            p_physical, bands_.ni, Vt_, fieldFactor)
         : nodeElectricFields;
     const bool sgCurrentAvalanche = impactIonizationCoupled_ &&
         detail::usesEdgeCurrentAvalancheSource(impactIonizationConfig_);
@@ -754,19 +742,19 @@ void DDAssembler::assembleHoleContinuity(const VectorXd& psi,
             phipForMobility,
             n_physical,
             p_physical,
-            ni_,
+            bands_.ni,
             Vt_,
             fieldFactor,
             carrierStatistics_,
-            Nc_,
-            Nv_)
+            bands_.Nc,
+            bands_.Nv)
         : std::vector<Real>{};
 
     // Recombination source term linearised w.r.t. p.
     // Positive source derivatives move to the LHS diagonal; constants move to RHS.
     for (Index i = 0; i < N; ++i) {
         const int  ii    = static_cast<int>(i);
-        const Real ni_i  = ni_[i];
+        const Real ni_i  = bands_.ni[i];
         const Real n_v   = scaling_.enabled ? n_old(ii) * scaling_.C0 : n_old(ii);
         const Real p_v   = scaling_.enabled ? p_old(ii) * scaling_.C0 : p_old(ii);
         const Real vol_i = vol_[i];
@@ -777,7 +765,7 @@ void DDAssembler::assembleHoleContinuity(const VectorXd& psi,
         Real recombinationNi = ni_i;
         if (usesFermiDirac(carrierStatistics_)) {
             const Real product = equilibriumCarrierProduct(
-                n_v, p_v, ni_i, Nc_[i], Nv_[i], Vt_, carrierStatistics_);
+                n_v, p_v, ni_i, bands_.Nc[i], bands_.Nv[i], Vt_, carrierStatistics_);
             recombinationNi = std::sqrt(std::max<Real>(product, 0.0));
         }
         const RecombinationLinearization linearization = !recombinationNodes_[i] ? RecombinationLinearization{} :

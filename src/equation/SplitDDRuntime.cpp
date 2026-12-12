@@ -515,9 +515,9 @@ std::shared_ptr<SplitDDRuntime> CoupledDDAssembler::buildSplitRuntime() const {
     nlohmann::json j={{"schema","vela.split-dd-operator.v1"},{"temperature_K",300.},{"potential_scale",scale},{"gauge_policy","encoded_reference"}};
     nlohmann::json geometry=nlohmann::json::array();
     for(int i=0;i<N;++i){const auto& node=mesh_.getNode(i);geometry.push_back({node.x,node.y});
-        j["nodes"].push_back({0.,0.,0.,0.,0.,0.,scale,electronQuasiFermiReferenceAt(i),holeQuasiFermiReferenceAt(i),ni_[i],Vt_,doping_.netDoping(i),poissonElectronVol_[i],poissonHoleVol_[i],poissonDopantVol_[i],constants::q,area,scaling_.enabled?scaling_.permittivityReference_F_per_m*scaling_.V0:1.,fixedInterfaceChargeRhs_(i)});
+        j["nodes"].push_back({0.,0.,0.,0.,0.,0.,scale,electronQuasiFermiReferenceAt(i),holeQuasiFermiReferenceAt(i),bands_.ni[i],Vt_,doping_.netDoping(i),poissonElectronVol_[i],poissonHoleVol_[i],poissonDopantVol_[i],constants::q,area,scaling_.enabled?scaling_.permittivityReference_F_per_m*scaling_.V0:1.,fixedInterfaceChargeRhs_(i)});
         Real doping=recombination_.srhDopingConcentration(doping_.donors(i),doping_.acceptors(i));j["node_physics"].push_back({doping_.donors(i),doping_.acceptors(i),recombination_.electronLifetime(doping),recombination_.holeLifetime(doping),(ial?recombinationVol_[i]:srhVol_[i])*sourceFactor/cs});
-        if(ial){j["population_prefactors"].push_back({niElectron_[i],niHole_[i]});j["node_physics"].back().push_back(bool(recombinationNodes_[i]));}}
+        if(ial){j["population_prefactors"].push_back({bands_.niElectron[i],bands_.niHole[i]});j["node_physics"].back().push_back(bool(recombinationNodes_[i]));}}
     std::shared_ptr< const MobilityModelConfig > ialConfig;
     if(ial) {
         auto prepared=mobilityConfig_;prepareIalTransportGeometry(prepared,mesh_);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "vela/equation/NodeBandData.h"
+
 #include "vela/discretization/SgFluxArithmetic.h"
 
 #include "vela/core/PhysicalConstants.h"
@@ -155,11 +157,8 @@ private:
     BandgapNarrowingConfig bandgapConfig_;
     bool bgnEnabled_ = false;
     bool compensatedEqualNiFlux_ = false;
-    std::vector<Real> ni_;
-    std::vector<Real> intrinsicReference_, niElectron_, niHole_;
+    detail::NodeBandData bands_;
     std::vector<detail::SgBandOffset> sgBandOffsets_;
-    std::vector<Real> Nc_;
-    std::vector<Real> Nv_;
     CarrierStatisticsConfig carrierStatistics_;
     DensityGradientQuantumPotentialConfig electronQuantumPotentialConfig_;
 };

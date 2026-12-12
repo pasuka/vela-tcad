@@ -24,9 +24,9 @@ CoupledDDAssembler::AvalancheFields::AvalancheFields(
         electric = detail::computeNodeElectricFields(psi, dd.mesh_, fieldFactor);
     if (nodal && quasiFermi) {
         electronQf = detail::computeElectronAvalancheNodeQuasiFermiDrivingFields(
-            config, dd.mesh_, dd.nodeCells_, psi, phin, n, dd.ni_, dd.Vt_, fieldFactor);
+            config, dd.mesh_, dd.nodeCells_, psi, phin, n, dd.bands_.ni, dd.Vt_, fieldFactor);
         holeQf = detail::computeHoleAvalancheNodeQuasiFermiDrivingFields(
-            config, dd.mesh_, dd.nodeCells_, psi, phip, p, dd.ni_, dd.Vt_, fieldFactor);
+            config, dd.mesh_, dd.nodeCells_, psi, phip, p, dd.bands_.ni, dd.Vt_, fieldFactor);
     }
 }
 

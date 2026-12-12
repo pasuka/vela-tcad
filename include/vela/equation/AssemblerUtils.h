@@ -1,4 +1,8 @@
 #pragma once
+#include "vela/discretization/CellScalarGradient.h"
+#include "vela/equation/CellMaterials.h"
+#include "vela/equation/NodeBandData.h"
+#include "vela/equation/BandToBandSource.h"
 #include "vela/core/ArithmeticPrecision.h"
 #include "vela/equation/IalTransport.h"
 
@@ -1165,21 +1169,6 @@ inline Real edgeAvgMaterialProp(
 }
 
 
-/// Build one temperature-adjusted material per mesh cell for hot-path reuse.
-inline std::vector<Material> buildCellMaterials(const DeviceMesh&       mesh,
-                                                const MaterialDatabase& matdb,
-                                                Real                    temperature_K)
-{
-    std::vector<Material> materials;
-    materials.reserve(mesh.numCells());
-    for (Index c = 0; c < mesh.numCells(); ++c) {
-        const auto& region = mesh.getRegion(mesh.getCell(c).region_id);
-        materials.push_back(matdb.getMaterial(region.material, temperature_K));
-    }
-    return materials;
-}
-
-
 inline Real cellCentroidPotential(const DeviceMesh& mesh, const VectorXd& psi, Index cellId)
 {
     const Cell& cell = mesh.getCell(cellId);
@@ -1274,14 +1263,6 @@ inline Real estimateSurfaceDistance(const DeviceMesh& mesh,
     return std::abs((cx - mx) * normalX + (cy - my) * normalY);
 }
 
-template <typename ValueAt>
-inline Point2 cellScalarGradient(
-    const DeviceMesh& mesh,
-    const Cell&       cell,
-    ValueAt&&         valueAt,
-    bool&             valid,
-    Real&             area);
-
 inline std::pair<Real, Real> nearestSurfaceFieldAndDistanceForCell(
     const DeviceMesh& mesh,
     const std::vector<std::vector<Index>>& edgeCells,
@@ -1353,8 +1334,6 @@ inline std::pair<Real, Real> nearestSurfaceFieldAndDistanceForCell(
     }
     return {nearestField, nearestDistance};
 }
-
-inline bool isTransportMaterial(const Material& material);
 
 inline void updateElementHighFieldGeometry(MobilityModelConfig& config,
     const DeviceMesh& mesh,const std::vector<std::vector<Index>>& edgeCells,
@@ -3512,159 +3491,10 @@ struct EdgeAvalancheDirectionalWeights {
     Real holeNode1 = 0.5;
 };
 
-struct CellScalarGradientCache {
-    std::vector<Point2> gradients;
-    std::vector<Real> areas;
-    std::vector<bool> valid;
-};
-
-template <typename ValueAt>
-inline Point2 cellScalarGradient(
-    const DeviceMesh& mesh,
-    const Cell&       cell,
-    ValueAt&&         valueAt,
-    bool&             valid,
-    Real&             area)
-{
-    valid = false;
-    area = 0.0;
-    if (cell.type != CellType::Tri3 || cell.node_ids.size() != 3)
-        return Point2::Zero();
-
-    const Index n0 = cell.node_ids[0];
-    const Index n1 = cell.node_ids[1];
-    const Index n2 = cell.node_ids[2];
-    const Node& p0 = mesh.getNode(n0);
-    const Node& p1 = mesh.getNode(n1);
-    const Node& p2 = mesh.getNode(n2);
-    const Real dx10 = p1.x - p0.x;
-    const Real dy10 = p1.y - p0.y;
-    const Real dx20 = p2.x - p0.x;
-    const Real dy20 = p2.y - p0.y;
-    const Real det = dx10 * dy20 - dy10 * dx20;
-    if (std::abs(det) <= 1.0e-300)
-        return Point2::Zero();
-
-    const Real dv10 = valueAt(n1) - valueAt(n0);
-    const Real dv20 = valueAt(n2) - valueAt(n0);
-    valid = true;
-    area = 0.5 * std::abs(det);
-    return Point2{
-        (dv10 * dy20 - dv20 * dy10) / det,
-        (dx10 * dv20 - dx20 * dv10) / det,
-    };
-}
-
-template <typename ValueAt>
-inline CellScalarGradientCache computeCellScalarGradientCache(
-    const DeviceMesh& mesh,
-    ValueAt&&         valueAt)
-{
-    CellScalarGradientCache cache;
-    cache.gradients.assign(static_cast<std::size_t>(mesh.numCells()), Point2::Zero());
-    cache.areas.assign(static_cast<std::size_t>(mesh.numCells()), 0.0);
-    cache.valid.assign(static_cast<std::size_t>(mesh.numCells()), false);
-
-    for (Index cellId = 0; cellId < mesh.numCells(); ++cellId) {
-        bool valid = false;
-        Real area = 0.0;
-        cache.gradients[cellId] = cellScalarGradient(
-            mesh, mesh.getCell(cellId), valueAt, valid, area);
-        cache.areas[cellId] = area;
-        cache.valid[cellId] = valid;
-    }
-    return cache;
-}
-
-// Keep reference differences and increments separate until after subtracting
-// a cell-local anchor. Materializing reference + increment as Real first loses
-// sub-ULP QF variations in a biased frame, before the gradient can see them.
-template <typename ReferenceAt, typename IncrementAt>
-inline Point2 cellReferencedScalarGradient(
-    const DeviceMesh& mesh, const Cell& cell,
-    ReferenceAt&& referenceAt, IncrementAt&& incrementAt,
-    bool& valid, Real& area)
-{
-    if (cell.node_ids.empty()) {
-        valid = false;
-        area = 0.0;
-        return Point2::Zero();
-    }
-    const Index anchor = cell.node_ids.front();
-    return cellScalarGradient(mesh, cell, [&](Index node) {
-        return static_cast<Real>(
-            (static_cast<vela::ArithmeticReal>(referenceAt(node)) -
-             static_cast<vela::ArithmeticReal>(referenceAt(anchor))) +
-            (static_cast<vela::ArithmeticReal>(incrementAt(node)) -
-             static_cast<vela::ArithmeticReal>(incrementAt(anchor))));
-    }, valid, area);
-}
-
-template <typename ValueAt>
-inline Point2 edgeAveragedCellScalarGradient(
-    const std::vector<std::vector<Index>>& edgeCells,
-    const DeviceMesh&                      mesh,
-    Index                                  edgeId,
-    ValueAt&&                              valueAt,
-    bool&                                  valid)
-{
-    valid = false;
-    if (edgeId >= edgeCells.size())
-        return Point2::Zero();
-
-    Point2 weightedGradient = Point2::Zero();
-    Real totalArea = 0.0;
-    for (const Index cellId : edgeCells[edgeId]) {
-        bool cellValid = false;
-        Real area = 0.0;
-        const Point2 gradient = cellScalarGradient(
-            mesh, mesh.getCell(cellId), valueAt, cellValid, area);
-        if (!cellValid || area <= 0.0)
-            continue;
-        weightedGradient += area * gradient;
-        totalArea += area;
-    }
-
-    if (totalArea <= 0.0)
-        return Point2::Zero();
-    valid = true;
-    return weightedGradient / totalArea;
-}
-
-inline Point2 edgeAveragedCellScalarGradient(
-    const std::vector<std::vector<Index>>& edgeCells,
-    Index                                  edgeId,
-    const CellScalarGradientCache&         cache,
-    bool&                                  valid)
-{
-    valid = false;
-    if (edgeId >= edgeCells.size())
-        return Point2::Zero();
-
-    Point2 weightedGradient = Point2::Zero();
-    Real totalArea = 0.0;
-    for (const Index cellId : edgeCells[edgeId]) {
-        if (cellId >= cache.valid.size() || !cache.valid[cellId])
-            continue;
-        const Real area = cache.areas[cellId];
-        if (area <= 0.0)
-            continue;
-        weightedGradient += area * cache.gradients[cellId];
-        totalArea += area;
-    }
-
-    if (totalArea <= 0.0)
-        return Point2::Zero();
-    valid = true;
-    return weightedGradient / totalArea;
-}
-
 struct NodalScalarGradientCache {
     std::vector<Point2> gradients;
     std::vector<bool> valid;
 };
-
-inline bool isTransportMaterial(const Material& material);
 
 /// Recover a P1 nodal gradient over the complete transport-material vertex
 /// star.  Sentaurus exposes vertex fields after this wider recovery rather
@@ -3870,22 +3700,6 @@ inline std::vector<Real> computeNodeElectricFields(const VectorXd& psi, const De
     for (Real& field : fields)
         field *= fieldFactor;
     return fields;
-}
-
-inline Real bandToBandGenerationRateInternal(
-    const BandToBandTunnelingModel& model,
-    const PhysicalUnitSystem& unitSystem,
-    Real electricFieldInternal)
-{
-    const Real field_V_per_m =
-        unitSystem.internalElectricFieldToVPerM(electricFieldInternal);
-    const Real generation_m3_per_s = model.generationRate(field_V_per_m);
-    return unitSystem.m3ToInternalConcentration(generation_m3_per_s);
-}
-
-inline bool isTransportMaterial(const Material& material)
-{
-    return material.ni > 0.0 || material.mun > 0.0 || material.mup > 0.0;
 }
 
 /// Restrict nodal SRH/Auger to explicitly selected materials, preserving the
@@ -4134,121 +3948,6 @@ inline Real mobilityHighFieldDrivingField(
         return contactElectricFields[edgeId];
     }
     return quasiFermiField;
-}
-
-/**
- * Integrate local BTBT generation over semiconductor triangles and lump one
- * third of each cell source to its vertices.  Computing the field per
- * semiconductor cell is important at shared Si/oxide nodes: an unrestricted
- * nodal least-squares gradient mixes the oxide field into a silicon-only
- * material model and can exponentially over-predict E2 generation.
- */
-inline std::vector<Real> bandToBandGenerationNodeSourceIntegrals(
-    const BandToBandTunnelingModel& model,
-    const PhysicalUnitSystem&       unitSystem,
-    const DeviceMesh&               mesh,
-    const std::vector<Material>&    cellMaterials,
-    const VectorXd&                 psi,
-    Real                            fieldFactor)
-{
-    std::vector<Real> sources(static_cast<std::size_t>(mesh.numNodes()), 0.0);
-    if (!model.enabled())
-        return sources;
-
-    const CellScalarGradientCache gradients = computeCellScalarGradientCache(
-        mesh, [&](Index node) { return psi(static_cast<int>(node)); });
-    if (model.config().sourceIntegration == "transport_node_lumped") {
-        std::vector<std::unordered_set<Index>> transportNeighbors(mesh.numNodes());
-        std::vector<std::vector<Index>> transportNodeCells(mesh.numNodes());
-        std::vector<Real> transportNodeAreas(mesh.numNodes(), 0.0);
-
-        for (Index cellId = 0; cellId < mesh.numCells(); ++cellId) {
-            if (cellId >= cellMaterials.size() ||
-                !isTransportMaterial(cellMaterials[cellId]) ||
-                cellId >= gradients.valid.size() || !gradients.valid[cellId] ||
-                gradients.areas[cellId] <= 0.0) {
-                continue;
-            }
-            const Cell& cell = mesh.getCell(cellId);
-            if (cell.node_ids.empty())
-                continue;
-            const Real lumpedArea = gradients.areas[cellId] /
-                static_cast<Real>(cell.node_ids.size());
-            for (const Index node : cell.node_ids) {
-                transportNodeCells[node].push_back(cellId);
-                transportNodeAreas[node] += lumpedArea;
-                for (const Index neighbor : cell.node_ids) {
-                    if (neighbor != node)
-                        transportNeighbors[node].insert(neighbor);
-                }
-            }
-        }
-
-        for (Index nodeId = 0; nodeId < mesh.numNodes(); ++nodeId) {
-            if (transportNodeAreas[nodeId] <= 0.0)
-                continue;
-            const Node& center = mesh.getNode(nodeId);
-            const Real centerValue = psi(static_cast<int>(nodeId));
-            Real sxx = 0.0;
-            Real sxy = 0.0;
-            Real syy = 0.0;
-            Real sxv = 0.0;
-            Real syv = 0.0;
-            for (const Index neighborId : transportNeighbors[nodeId]) {
-                const Node& neighbor = mesh.getNode(neighborId);
-                const Real dx = neighbor.x - center.x;
-                const Real dy = neighbor.y - center.y;
-                const Real distance = std::hypot(dx, dy);
-                if (distance <= 1.0e-30)
-                    continue;
-                const Real weight = 1.0 / distance;
-                const Real dv = psi(static_cast<int>(neighborId)) - centerValue;
-                sxx += weight * dx * dx;
-                sxy += weight * dx * dy;
-                syy += weight * dy * dy;
-                sxv += weight * dx * dv;
-                syv += weight * dy * dv;
-            }
-
-            Point2 gradient = Point2::Zero();
-            const Real det = sxx * syy - sxy * sxy;
-            if (std::abs(det) > 1.0e-60) {
-                gradient.x() = (sxv * syy - syv * sxy) / det;
-                gradient.y() = (sxx * syv - sxy * sxv) / det;
-            } else {
-                Real totalArea = 0.0;
-                for (const Index cellId : transportNodeCells[nodeId]) {
-                    const Real area = gradients.areas[cellId];
-                    gradient += area * gradients.gradients[cellId];
-                    totalArea += area;
-                }
-                if (totalArea > 0.0)
-                    gradient /= totalArea;
-            }
-            const Real generation = bandToBandGenerationRateInternal(
-                model, unitSystem, gradient.norm() * fieldFactor);
-            sources[nodeId] = generation * transportNodeAreas[nodeId];
-        }
-        return sources;
-    }
-
-    for (Index cellId = 0; cellId < mesh.numCells(); ++cellId) {
-        if (cellId >= cellMaterials.size() ||
-            !isTransportMaterial(cellMaterials[cellId]) ||
-            cellId >= gradients.valid.size() || !gradients.valid[cellId]) {
-            continue;
-        }
-        const Cell& cell = mesh.getCell(cellId);
-        if (cell.node_ids.empty() || gradients.areas[cellId] <= 0.0)
-            continue;
-        const Real generation = bandToBandGenerationRateInternal(
-            model, unitSystem, gradients.gradients[cellId].norm() * fieldFactor);
-        const Real lumped = generation * gradients.areas[cellId] /
-            static_cast<Real>(cell.node_ids.size());
-        for (Index node : cell.node_ids)
-            sources[node] += lumped;
-    }
-    return sources;
 }
 
 inline std::vector<Real> transportNodeLumpedAreas(
@@ -6209,190 +5908,6 @@ inline Real poissonEdgeCoefficient(const DeviceMesh& mesh,
 // ---------------------------------------------------------------------------
 // Per-node ni vector
 // ---------------------------------------------------------------------------
-
-/// Build per-node intrinsic concentration vector from the material database.
-/// At semiconductor/insulator interfaces, prefer the transport-capable material
-/// so an ordering where oxide cells precede silicon cells cannot assign ni=0 to
-/// an Ohmic contact or semiconductor interface node.  Preserve first-found
-/// semantics between materials of the same transport class.
-inline std::vector<Real> buildNodeNi(const DeviceMesh&       mesh,
-                                     const MaterialDatabase& matdb,
-                                     Real                    temperature_K = constants::T0)
-{
-    const Index N = mesh.numNodes();
-    std::vector<Real> ni_v(N, 0.0);
-    std::vector<bool> found(N, false);
-    std::vector<bool> transportFound(N, false);
-    for (Index c = 0; c < mesh.numCells(); ++c) {
-        const auto& cell   = mesh.getCell(c);
-        const auto& region = mesh.getRegion(cell.region_id);
-        const Material material = matdb.getMaterial(region.material, temperature_K);
-        const Real ni_mat = material.ni;
-        const bool isTransportMaterial =
-            material.ni > 0.0 || material.mun > 0.0 || material.mup > 0.0;
-        for (Index nid : cell.node_ids) {
-            if (!found[nid] || (!transportFound[nid] && isTransportMaterial)) {
-                ni_v[nid]  = ni_mat;
-                found[nid] = true;
-                transportFound[nid] = isTransportMaterial;
-            }
-        }
-    }
-    return ni_v;
-}
-
-/// Material reference for disconnected, isothermal semiconductor components.
-/// A shared semiconductor node cannot have two different intrinsic references;
-/// this implementation does not approximate a heterojunction interface law.
-inline std::vector<Real> buildNodeIntrinsicReference(
-    const DeviceMesh& mesh, const MaterialDatabase& matdb, Real temperature_K)
-{
-    std::vector<Real> result(mesh.numNodes(),0.);
-    std::vector<bool> found(mesh.numNodes(),false);
-    for (const auto& cell:mesh.cells()) {
-        const auto material=matdb.getMaterial(mesh.getRegion(cell.region_id).material,temperature_K);
-        if (!isTransportMaterial(material)) continue;
-        const Real offset=material.intrinsic_reference_potential_V;
-        if (!std::isfinite(offset)) throw std::invalid_argument("Nonfinite intrinsic reference");
-        if (offset!=0. && std::abs(temperature_K-300.)>1e-8)
-            throw std::invalid_argument("Intrinsic reference currently requires isothermal 300 K");
-        for (Index node:cell.node_ids) {
-            if (found[node] && result[node]!=offset)
-                throw std::invalid_argument("Mixed semiconductor intrinsic references are unsupported");
-            found[node]=true;result[node]=offset;
-        }
-    }
-    return result;
-}
-
-/// Carrier-specific Boltzmann prefactors. Their product remains ni^2, so the
-/// physical intrinsic density used by recombination is never changed.
-inline std::vector<Real> carrierReferencePrefactor(
-    const std::vector<Real>& ni,const std::vector<Real>& offsets,Real vt,bool electrons)
-{
-    std::vector<Real> result=ni;
-    for (std::size_t i=0;i<ni.size();++i) {
-        if (offsets.at(i)==0. || ni[i]==0.) continue;
-        result[i]*=std::exp((electrons?-1.:1.)*offsets[i]/vt);
-        if (!(result[i]>0.) || !std::isfinite(result[i]))
-            throw std::invalid_argument("Intrinsic reference overflows carrier prefactor");
-    }
-    return result;
-}
-
-/// Build per-node effective conduction/valence density of states.  Shared
-/// semiconductor/insulator nodes use the transport-capable material, matching
-/// buildNodeNi ownership semantics.
-inline std::vector<Real> buildNodeDensityOfStates(
-    const DeviceMesh& mesh,
-    const MaterialDatabase& matdb,
-    Real temperature_K,
-    bool electrons)
-{
-    const Index N = mesh.numNodes();
-    std::vector<Real> values(N, 0.0);
-    std::vector<bool> found(N, false);
-    std::vector<bool> transportFound(N, false);
-    for (Index c = 0; c < mesh.numCells(); ++c) {
-        const auto& cell = mesh.getCell(c);
-        const auto& region = mesh.getRegion(cell.region_id);
-        const Material material = matdb.getMaterial(region.material, temperature_K);
-        const bool transport = material.ni > 0.0 || material.mun > 0.0 || material.mup > 0.0;
-        const auto& property = electrons ? material.Nc_m3 : material.Nv_m3;
-        const Real value = property.value_or(0.0);
-        for (Index node : cell.node_ids) {
-            if (!found[node] || (!transportFound[node] && transport)) {
-                values[node] = value;
-                found[node] = true;
-                transportFound[node] = transport;
-            }
-        }
-    }
-    return values;
-}
-
-/// Validate that the doping model has one entry per mesh node.
-inline void validateDopingMeshSize(const DeviceMesh& mesh,
-                                   const DopingModel& doping,
-                                   const std::string& context)
-{
-    if (doping.numNodes() != mesh.numNodes())
-        throw std::invalid_argument(
-            context + ": doping model size does not match mesh node count.");
-}
-
-inline std::vector<SgBandOffset> buildSeparateSgBandOffsets(
-    const DeviceMesh& mesh, const DopingModel& doping, const std::vector<Material>& materials,
-    const BandgapNarrowingConfig& config, Real thermalVoltage)
-{
-    if (!config.sentaurusSgAffinity_eV)
-        return {};
-    const Real affinity = *config.sentaurusSgAffinity_eV;
-    if (!std::isfinite(affinity) || affinity <= 0.0 || config.model != "old_slotboom" ||
-        config.fermiStatisticsCorrection || !(thermalVoltage > 0.0))
-        throw std::invalid_argument("Separate SG bands require finite affinity and classical OldSlotboom.");
-    for (const auto& cell : mesh.cells())
-        if (isTransportMaterial(materials.at(cell.id)) &&
-            mesh.getRegion(cell.region_id).material != "Si")
-            throw std::invalid_argument("Separate SG bands require a silicon transport region.");
-    const auto narrowing = makeBandgapNarrowingModel(config);
-    const Real base = affinity / thermalVoltage;
-    std::vector<SgBandOffset> result(mesh.numNodes());
-    for (Index node = 0; node < mesh.numNodes(); ++node) {
-        const Real delta = narrowing->deltaEg(doping.totalImpurity(node), 0.0, 0.0);
-        result[node] = {base + (0.5 * delta) / thermalVoltage, delta / thermalVoltage};
-    }
-    return result;
-}
-
-/// Build per-node effective intrinsic concentration including bandgap narrowing.
-inline std::vector<Real> buildEffectiveNodeNi(const DeviceMesh&       mesh,
-                                              const MaterialDatabase& matdb,
-                                              const DopingModel&      doping,
-                                              const BandgapNarrowingConfig& config,
-                                              Real                    thermalVoltage,
-                                              CarrierStatisticsModel statistics = CarrierStatisticsModel::FermiDirac)
-{
-    const Real temperature_K = thermalVoltage * constants::q / constants::kb;
-    std::vector<Real> ni_v = buildNodeNi(mesh, matdb, temperature_K);
-    const auto bgn = makeBandgapNarrowingModel(config);
-    std::vector<Real> Nc300;
-    std::vector<Real> Nv300;
-    if (config.fermiStatisticsCorrection) {
-        Nc300 = buildNodeDensityOfStates(mesh, matdb, constants::T0, true);
-        Nv300 = buildNodeDensityOfStates(mesh, matdb, constants::T0, false);
-    }
-    const Real thermalVoltage300 = constants::kb * constants::T0 / constants::q;
-    for (Index i = 0; i < mesh.numNodes(); ++i) {
-        Real delta = bgn->deltaEg(doping.totalImpurity(i), 0.0, 0.0);
-        if (config.fermiStatisticsCorrection && ni_v[i] > 0.0) {
-            delta += fermiStatisticsBandgapCorrection(
-                doping.donors(i), doping.acceptors(i), Nc300[i], Nv300[i],
-                thermalVoltage300, statistics);
-        }
-        ni_v[i] = effectiveIntrinsicDensity(ni_v[i], thermalVoltage, delta);
-    }
-    return ni_v;
-}
-
-/// Validate inputs before building effective intrinsic concentrations.
-inline std::vector<Real> buildValidatedEffectiveNodeNi(
-    const std::string&             context,
-    const DeviceMesh&              mesh,
-    const MaterialDatabase&        matdb,
-    const DopingModel&             doping,
-    const BandgapNarrowingConfig&  bandgapNarrowingConfig,
-    Real                           thermalVoltage,
-    CarrierStatisticsModel statistics = CarrierStatisticsModel::FermiDirac)
-{
-    validateDopingMeshSize(mesh, doping, context);
-    return buildEffectiveNodeNi(
-        mesh,
-        matdb,
-        doping,
-        bandgapNarrowingConfig,
-        thermalVoltage, statistics);
-}
 
 // ---------------------------------------------------------------------------
 // Dirichlet boundary conditions

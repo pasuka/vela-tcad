@@ -1,5 +1,7 @@
 #pragma once
 
+#include "vela/equation/NodeBandData.h"
+
 #include "vela/core/ArithmeticPrecision.h"
 #include "vela/core/Types.h"
 #include "vela/equation/ChargeSpec.h"
@@ -631,12 +633,12 @@ public:
 
     bool hasPositiveFiniteCarriers(const VectorXd& x) const;
     Index numNodes() const { return mesh_.numNodes(); }
-    const std::vector<Real>& intrinsicDensity() const { return ni_; }
-    const std::vector<Real>& intrinsicReferencePotential() const { return intrinsicReference_; }
-    const std::vector<Real>& electronReferencePrefactor() const { return niElectron_; }
-    const std::vector<Real>& holeReferencePrefactor() const { return niHole_; }
-    const std::vector<Real>& electronDensityOfStates() const { return Nc_; }
-    const std::vector<Real>& holeDensityOfStates() const { return Nv_; }
+    const std::vector<Real>& intrinsicDensity() const { return bands_.ni; }
+    const std::vector<Real>& intrinsicReferencePotential() const { return bands_.reference; }
+    const std::vector<Real>& electronReferencePrefactor() const { return bands_.niElectron; }
+    const std::vector<Real>& holeReferencePrefactor() const { return bands_.niHole; }
+    const std::vector<Real>& electronDensityOfStates() const { return bands_.Nc; }
+    const std::vector<Real>& holeDensityOfStates() const { return bands_.Nv; }
     const CarrierStatisticsConfig& carrierStatistics() const { return carrierStatistics_; }
     bool usesScaledState() const { return scaling_.enabled; }
     Real potentialScale() const { return scaling_.V0; }
@@ -857,7 +859,7 @@ private:
     bool usesFermiDirac_ = false;
     bool effectiveBandSg_ = false;
     bool extendedPoissonResidual_ = false;
-    std::vector<Real> ni_;
+    detail::NodeBandData bands_;
     mutable VectorXd authoritativeElectronDensity_, authoritativeHoleDensity_;
     Real separateSgBandArgument(Index i, Index j, Real psi0, Real psi1, bool electron) const;
     Real legacyPopulationContinuityFlux(Index i, Index j, Real psi0, Real psi1,
@@ -867,9 +869,6 @@ private:
             mobilityConfig_.model == "ialmob" &&
             mobilityConfig_.carrierCurrentDiscretization == "scharfetter_gummel_edge";
     }
-    std::vector<Real> intrinsicReference_, niElectron_, niHole_;
-    std::vector<Real> Nc_;
-    std::vector<Real> Nv_;
     std::vector<Material> cellMaterials_;
 
     // Mesh-derived quantities cached at construction time.

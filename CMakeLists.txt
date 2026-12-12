@@ -392,6 +392,8 @@ add_library(vela_core STATIC
     src/equation/LatticeBandEdgeWork.cpp
     src/equation/ElectrothermalAssembler.cpp
     src/equation/DDAssembler.cpp
+    src/equation/NodeBandData.cpp
+    src/equation/BandToBandSource.cpp
     src/equation/BVProcessProbe.cpp
     src/equation/FixedStateOperatorAudit.cpp
     src/discretization/Bernoulli.cpp
@@ -409,10 +411,19 @@ add_library(vela_core STATIC
     src/post/TerminalCharge.cpp
     src/post/StoredCharge.cpp
     src/solver/NewtonSolver.cpp
+    src/solver/NewtonConfig.cpp
+    src/solver/NewtonProblem.cpp
     src/solver/GlobalContinuityAudit.cpp
     src/solver/PopulationNewtonSolver.cpp
     src/equation/AssemblyThreadBudget.cpp
     src/equation/CoupledDDAssembler.cpp
+    src/equation/CoupledDDState.cpp
+    src/equation/CoupledDDKernels.cpp
+    src/equation/CoupledDDJacobianPattern.cpp
+    src/equation/CoupledDDDiagnostics.cpp
+    src/equation/CoupledDDSources.cpp
+    src/equation/CoupledDDJacobian.cpp
+    src/equation/CoupledDDPopulationDiagnostics.cpp
     src/equation/CoupledDDTransport.cpp
     src/equation/SplitDDRuntime.cpp
     src/numerics/ResidualNorm.cpp
@@ -425,6 +436,8 @@ add_library(vela_core STATIC
     src/simulation/ElectrothermalSimulation.cpp
     src/simulation/ElectrothermalSweep.cpp
     src/simulation/DCSweep.cpp
+    src/simulation/DCSweepConfigParsing.cpp
+    src/simulation/DCSweepDiagnostics.cpp
     src/simulation/DCSweepStepControl.cpp
     src/simulation/ExtendedBorderedLoadLine.cpp
 )
@@ -1156,7 +1169,9 @@ if(VELA_ENABLE_JACOBIAN_DISPATCH_EXPERIMENT)
     add_library(vela_jacobian_dispatch STATIC src/equation/JacobianParallelDispatch.cpp)
     target_link_libraries(vela_jacobian_dispatch PRIVATE OpenMP::OpenMP_CXX TBB::tbb)
     target_link_libraries(vela_core PRIVATE vela_jacobian_dispatch)
-    set_property(SOURCE src/equation/CoupledDDAssembler.cpp APPEND
+    set_property(SOURCE src/equation/CoupledDDAssembler.cpp
+                        src/equation/CoupledDDJacobian.cpp
+                        src/equation/CoupledDDPopulationDiagnostics.cpp APPEND
         PROPERTY COMPILE_DEFINITIONS VELA_HAS_JACOBIAN_DISPATCH_EXPERIMENT=1)
     target_compile_definitions(test_newton_solver PRIVATE VELA_TEST_JACOBIAN_DISPATCH=1)
 endif()

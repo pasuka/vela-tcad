@@ -27,8 +27,7 @@ struct LegacyPopulationRuntime::Impl {
             a.carrierStatistics_,a.electronQuantumPotentialConfig_);
         // Preserve the already resolved physical charge and statistical inputs.
         qf->fixedInterfaceChargeRhs_=a.fixedInterfaceChargeRhs_;
-        qf->ni_=a.ni_;qf->niElectron_=a.niElectron_;qf->niHole_=a.niHole_;
-        qf->intrinsicReference_=a.intrinsicReference_;qf->Nc_=a.Nc_;qf->Nv_=a.Nv_;
+        qf->bands_ = a.bands_;
         qf->setLegacyEdgeJacobianSteps(a.legacyTransportJacobianStep_,a.legacyAvalancheJacobianStep_);
     }
     VectorXd bind(const VectorXd& y,const CoupledDDBoundaryConditions& b) const {
@@ -36,10 +35,10 @@ struct LegacyPopulationRuntime::Impl {
             throw std::invalid_argument("legacy population contacts require classical Ohmic constraints");
         const auto s=owner.unpack(y);
         const Real scale=owner.scaling_.enabled?owner.scaling_.V0:1.;
-        for(int i=0;i<s.n.size();++i)if(owner.ni_[i]>0.) {
-            const Real n=vela::electronDensity(owner.niElectron_[i],owner.Nc_[i],
+        for(int i=0;i<s.n.size();++i)if(owner.bands_.ni[i]>0.) {
+            const Real n=vela::electronDensity(owner.bands_.niElectron[i],owner.bands_.Nc[i],
                 s.psi[i]*scale,s.phin[i]*scale,owner.Vt_,owner.carrierStatisticsModel_);
-            const Real p=vela::holeDensity(owner.niHole_[i],owner.Nv_[i],
+            const Real p=vela::holeDensity(owner.bands_.niHole[i],owner.bands_.Nv[i],
                 s.psi[i]*scale,s.phip[i]*scale,owner.Vt_,owner.carrierStatisticsModel_);
             if(!std::isfinite(n) || !std::isfinite(p) || n<=0. || p<=0. ||
                std::abs((static_cast<long double>(n)-s.n[i])/s.n[i])>=1e-7L ||
@@ -149,8 +148,8 @@ struct LegacyPopulationRuntime::Impl {
                                 convert(m,cell,k)));
                     }
                 };
-                fluxColumns(true,transport.electronEdges[e],s.n,owner.niElectron_,activeN);
-                fluxColumns(false,transport.holeEdges[e],s.p,owner.niHole_,activeP);
+                fluxColumns(true,transport.electronEdges[e],s.n,owner.bands_.niElectron,activeN);
+                fluxColumns(false,transport.holeEdges[e],s.p,owner.bands_.niHole,activeP);
             }
         }
         if (owner.impactIonizationCoupled_) {
@@ -176,7 +175,7 @@ struct LegacyPopulationRuntime::Impl {
         }
         if (!sourceOnly) {
             for (int i=0;i<count;++i) {
-                if (owner.ni_[i]>0. &&
+                if (owner.bands_.ni[i]>0. &&
                     (owner.recombination_.srhEnabled() || owner.recombination_.augerEnabled())) {
                     const auto r=qf->nodeRecombinationDifferential(i,x,s.n[i],s.p[i],true);
                     if (r.rate!=0. || activeN[i] || activeP[i]) {
@@ -190,7 +189,7 @@ struct LegacyPopulationRuntime::Impl {
                 }
                 const auto constraint=[&](int offset, bool electron, bool active, bool pinned) {
                     if (active && !pinned) return;
-                    if (owner.ni_[i]>0.) {
+                    if (owner.bands_.ni[i]>0.) {
                         entries.emplace_back(offset+i,i,1.);
                         entries.emplace_back(offset+i,offset+i,
                             (electron?-1.:1.)*owner.Vt_/scale/(electron?s.n[i]:s.p[i]));
@@ -228,7 +227,7 @@ struct LegacyPopulationRuntime::Impl {
         }
         for (int i=0;i<count;++i) {
             if (b.psi.contains(i)) entries.emplace_back(i,i,1.);
-            else if (owner.ni_[i]>0.) {
+            else if (owner.bands_.ni[i]>0.) {
                 entries.emplace_back(i,count+i,constants::q*owner.poissonElectronVol_[i]*area/rowScale);
                 entries.emplace_back(i,2*count+i,-constants::q*owner.poissonHoleVol_[i]*area/rowScale);
             }
@@ -242,11 +241,11 @@ struct LegacyPopulationRuntime::Impl {
         for(int j=0;j<a.outerSize();++j)for(SparseMatrixd::InnerIterator v(a,j);v;++v) {
             if(v.value()==0.)continue;
             if(poisson && v.row()<n)continue;
-            if(v.col()<n || owner.ni_[v.col()%n]<=0.) {
+            if(v.col()<n || owner.bands_.ni[v.col()%n]<=0.) {
                 t.emplace_back(v.row(),v.col(),v.value());continue;
             }
             const int i=v.col()%n;const bool electron=v.col()<2*n;
-            const Real density=y[v.col()],dos=electron?owner.Nc_[i]:owner.Nv_[i];
+            const Real density=y[v.col()],dos=electron?owner.bands_.Nc[i]:owner.bands_.Nv[i];
             long double logarithmicSlope=1.;
             if(owner.usesFermiDirac_) {
                 const auto model=owner.carrierStatisticsModel_;

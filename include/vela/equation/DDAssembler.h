@@ -1,4 +1,6 @@
 #pragma once
+
+#include "vela/equation/NodeBandData.h"
 #include "vela/equation/BvMethodsNumericalOptions.h"
 
 #include "vela/core/Types.h"
@@ -200,10 +202,7 @@ private:
     bool impactIonizationCoupled_ = false;
 
     CarrierStatisticsConfig carrierStatistics_;
-    std::vector<Real> ni_; ///< Per-node intrinsic concentration [m^-3]
-    std::vector<Real> intrinsicReference_, niElectron_, niHole_;
-    std::vector<Real> Nc_; ///< Per-node electron density of states [m^-3]
-    std::vector<Real> Nv_; ///< Per-node hole density of states [m^-3]
+    detail::NodeBandData bands_;
 
     // Mesh-derived quantities cached at construction time.
     std::vector<Material> cellMaterials_;

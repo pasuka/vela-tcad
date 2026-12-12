@@ -108,18 +108,8 @@ ContactCurrent::ContactCurrent(const DeviceMesh& mesh,
     , compensatedEqualNiFlux_(
           bandgapNarrowingConfig.equalNiFluxEvaluation ==
               "compensated_log_expm1")
-    , ni_(detail::buildValidatedEffectiveNodeNi(
-          "ContactCurrent",
-          mesh,
-          matdb,
-          doping,
-          bandgapNarrowingConfig,
-          validatedThermalVoltage(temperature_K), carrierStatisticsModel(carrierStatistics)))
-    , intrinsicReference_(detail::buildNodeIntrinsicReference(mesh,matdb,temperature_K))
-    , niElectron_(detail::carrierReferencePrefactor(ni_,intrinsicReference_,validatedThermalVoltage(temperature_K),true))
-    , niHole_(detail::carrierReferencePrefactor(ni_,intrinsicReference_,validatedThermalVoltage(temperature_K),false))
-    , Nc_(detail::buildNodeDensityOfStates(mesh, matdb, temperature_K, true))
-    , Nv_(detail::buildNodeDensityOfStates(mesh, matdb, temperature_K, false))
+    , bands_("ContactCurrent", mesh, matdb, doping, bandgapNarrowingConfig,
+             thermalVoltage_, temperature_K, carrierStatisticsModel(carrierStatistics))
     , carrierStatistics_(std::move(carrierStatistics))
     , electronQuantumPotentialConfig_(std::move(electronQuantumPotential))
 {
@@ -628,15 +618,15 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
         // Use the same SG flux as the coupled continuity residual.
         const Index idxI = edge.n0;
         const Index idxJ = edge.n1;
-        const Real ni_i = ni_[idxI];
-        const Real ni_j = ni_[idxJ];
+        const Real ni_i = bands_.ni[idxI];
+        const Real ni_j = bands_.ni[idxJ];
         const SGBoltzmannFluxPolicy policy{bgnEnabled_, compensatedEqualNiFlux_};
         const SGEdgeFlux electronSg{CarrierType::Electron, thermalVoltage_, policy};
         const SGEdgeFlux holeSg{CarrierType::Hole, thermalVoltage_, policy};
         const auto terminalBoltzmann = [&](const SGEdgeFlux& sg, SGPair density,
                                            SGPair psi, SGPair qf, Real qfDrop, Real coef) {
             const bool electron = sg.carrier == CarrierType::Electron;
-            const auto& intrinsic = electron ? niElectron_ : niHole_;
+            const auto& intrinsic = electron ? bands_.niElectron : bands_.niHole;
             const SGPair ni{intrinsic[idxI], intrinsic[idxJ]};
             // A diagnostic hole-drop override explicitly requests the QF law.
             if (solution.stateVariables == "potential_density" &&
@@ -668,16 +658,16 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
             const Real coef = mun * thermalVoltage_ * fieldFactor / edgeLength;
             if (fermiDirac) {
                 const Real etaI = (electronPsi_i - phin_i) / thermalVoltage_
-                    + std::log(niElectron_[idxI] / Nc_[idxI]);
+                    + std::log(bands_.niElectron[idxI] / bands_.Nc[idxI]);
                 const Real etaJ = (electronPsi_j - phin_j) / thermalVoltage_
-                    + std::log(niElectron_[idxJ] / Nc_[idxJ]);
+                    + std::log(bands_.niElectron[idxJ] / bands_.Nc[idxJ]);
                 const Real driftPotential =
                     (psi_j - psi_i) -
                     (1.0 - exponentialWeight) * (quantum_j - quantum_i)
                     + thermalVoltage_ * std::log(
-                        (niElectron_[idxJ] / Nc_[idxJ]) / (niElectron_[idxI] / Nc_[idxI]));
-                const Real fermiDensityI = scaledFermiDiracHalf(Nc_[idxI], etaI);
-                const Real fermiDensityJ = scaledFermiDiracHalf(Nc_[idxJ], etaJ);
+                        (bands_.niElectron[idxJ] / bands_.Nc[idxJ]) / (bands_.niElectron[idxI] / bands_.Nc[idxI]));
+                const Real fermiDensityI = scaledFermiDiracHalf(bands_.Nc[idxI], etaI);
+                const Real fermiDensityJ = scaledFermiDiracHalf(bands_.Nc[idxJ], etaJ);
                 electronGeneralizedFactor = sgGeneralizedEinsteinFactor(
                     fermiDensityI, fermiDensityJ, etaI, etaJ);
                 electronGeneralizedArgument = driftPotential /
@@ -711,12 +701,12 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
             const Real coef = mup * thermalVoltage_ * fieldFactor / edgeLength;
             if (fermiDirac) {
                 const Real etaI = (phip_i_forHole - holePsi_i) / thermalVoltage_
-                    + std::log(niHole_[idxI] / Nv_[idxI]);
+                    + std::log(bands_.niHole[idxI] / bands_.Nv[idxI]);
                 const Real etaJ = (phip_j_forHole - holePsi_j) / thermalVoltage_
-                    + std::log(niHole_[idxJ] / Nv_[idxJ]);
+                    + std::log(bands_.niHole[idxJ] / bands_.Nv[idxJ]);
                 const Real driftPotential = psi_j - psi_i + electrostaticTailDrop
                     + thermalVoltage_ * std::log(
-                        (niHole_[idxI] / Nv_[idxI]) / (niHole_[idxJ] / Nv_[idxJ]));
+                        (bands_.niHole[idxI] / bands_.Nv[idxI]) / (bands_.niHole[idxJ] / bands_.Nv[idxJ]));
                 holeGeneralizedFactor = sgGeneralizedEinsteinFactor(
                     p_i, p_j, etaI, etaJ);
                 holeGeneralizedArgument = driftPotential /

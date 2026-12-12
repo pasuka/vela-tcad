@@ -6,6 +6,7 @@
 #include "vela/core/PhysicalConstants.h"
 #include "vela/core/UnitScalingSystem.h"
 #include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/NodeBandData.h"
 #include "vela/equation/CoupledDDAssembler.h"
 #include "vela/equation/DDAssembler.h"
 #include "vela/material/MaterialDatabase.h"
@@ -1917,4 +1918,72 @@ TEST_CASE("Frozen transport substitutions agree with the term ledger and do not 
     REQUIRE_THROWS_AS(dd.feedbackSubstitutionCarrierContinuityTermDiagnostics(x, {}, trial),
                       std::invalid_argument);
     REQUIRE((dd.residual(x, {}) - live).isZero(0.));
+}
+
+TEST_CASE("Band narrowing changes intrinsic density independently of the material reference",
+          "[sg][bandgap][transport]")
+{
+    const auto mesh = makeContactedSiliconSquareMesh(1.0e-6);
+    MaterialDatabase materials;
+    auto silicon = materials.getMaterial("Si");
+    silicon.intrinsic_reference_potential_V = 0.032;
+    materials.addMaterial(silicon);
+    DopingModel doping(mesh.numNodes());
+    for (Index i = 0; i < mesh.numNodes(); ++i)
+        doping.setNodeDoping(i, i == 0 ? 1.0e22 : 1.0e25, 0.0);
+
+    const Real vt = constants::thermalVoltage(300.0);
+    BandgapNarrowingConfig bgn;
+    const auto evaluate = [&] {
+        return detail::NodeBandData("test", mesh, materials, doping, bgn, vt, 300.0,
+                                    CarrierStatisticsModel::Boltzmann);
+    };
+    const auto original = evaluate();
+    bgn.model = "slotboom";
+    const auto narrowed = evaluate();
+    REQUIRE(narrowed.ni[1] > narrowed.ni[0]);
+    REQUIRE(narrowed.ni[1] > original.ni[1]);
+    REQUIRE(narrowed.Nc == original.Nc);
+    REQUIRE(narrowed.Nv == original.Nv);
+    for (Index i = 0; i < mesh.numNodes(); ++i) {
+        REQUIRE(narrowed.niElectron[i] < narrowed.ni[i]);
+        REQUIRE(narrowed.niHole[i] > narrowed.ni[i]);
+        REQUIRE(narrowed.niElectron[i] * narrowed.niHole[i] ==
+                Approx(narrowed.ni[i] * narrowed.ni[i]).epsilon(1.0e-13));
+    }
+}
+
+TEST_CASE("Transport bands at an interface are independent of oxide cell order",
+          "[sg][bandgap][interface]")
+{
+    const auto square = makeContactedSiliconSquareMesh(1.0e-6);
+    MaterialDatabase materials;
+    const Material silicon = materials.getMaterial("Si", 300.0);
+    for (bool oxideFirst : {false, true}) {
+        CAPTURE(oxideFirst);
+        DeviceMesh mesh;
+        for (Index i = 0; i < square.numNodes(); ++i)
+            mesh.addNode(square.getNode(i));
+        for (Index i = 0; i < 2; ++i) {
+            const Index id = oxideFirst ? 1 - i : i;
+            auto cell = square.getCell(id);
+            cell.id = i;
+            cell.region_id = i;
+            mesh.addCell(cell);
+            Region region;
+            region.id = i;
+            region.name = region.material = id == 0 ? "Si" : "SiO2";
+            region.cell_ids = {i};
+            mesh.addRegion(region);
+        }
+        const DopingModel doping(mesh.numNodes());
+        const detail::NodeBandData bands("interface", mesh, materials, doping, {},
+            constants::thermalVoltage(300.0), 300.0, CarrierStatisticsModel::Boltzmann);
+        for (Index i : {0, 1, 2}) {
+            REQUIRE(bands.ni[i] == Approx(silicon.ni));
+            REQUIRE(bands.Nc[i] == Approx(silicon.Nc_m3.value()));
+            REQUIRE(bands.Nv[i] == Approx(silicon.Nv_m3.value()));
+        }
+        REQUIRE(bands.ni[3] == 0.0);
+    }
 }
