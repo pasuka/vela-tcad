@@ -457,7 +457,9 @@ and diagnostics remain available for separate fixed-state analysis. Keep
 these recordings private and outside version control.
 
 When comparing different invocations, retain the original profile name
-and command arguments. BJT M1 now uses `--population-linear-defect eft`.
+and command arguments. The three BJT runs now use
+`--population-linear-defect eft`. M0 and the held-current reference also
+request `--bipolar-population`.
 The ABA and voltage-to-current tests request `--coupled-operator tri3_qf`,
 `--basic-state-plot` and `--diagnostic solver-history` explicitly. The four TransportModels sweeps use
 `--mos-box-transport`, with compensation requested explicitly for the

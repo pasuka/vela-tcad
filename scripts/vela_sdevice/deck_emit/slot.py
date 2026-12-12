@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 from .common import DeckEmitError, StageControls, _decision
-from .strategies import population_metric
+from ..transport_controls import population_metric
 
 
 def apply_idvd_controls(stage: StageControls, avalanche_model):

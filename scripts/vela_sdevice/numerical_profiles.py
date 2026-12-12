@@ -2,6 +2,7 @@
 
 import json
 
+from .bipolar_transport import bipolar_controls
 from .box_transport import transport_dd, transport_dg
 
 
@@ -24,112 +25,10 @@ def tri3_qf_controls(*, basic_state=False, history=False):
 
 # Keep decimal tokens intact when loading effective solver controls.
 PROFILES = {
-    "bjt-m1-v1": """{
-  "schema": "vela.sdevice_sidecar.v1",
-  "solver": {
-    "population_linear_defect": "eft"
-  }
-}""",
-    "bjt-m0-v1": """{
-  "schema": "vela.sdevice_sidecar.v1",
-  "sentaurus_step_control": true,
-  "solver": {
-    "method": "newton",
-    "reltol": 1e-08,
-    "line_search": false,
-    "warm_start": true,
-    "state_variables": "potential_density",
-    "primary_variable_coordinates": "unit",
-    "population_stopping_rule": "native_approx",
-    "population_update_convergence": {
-      "digits": 5,
-      "electron_reference_cm3": 10000000.0,
-      "hole_reference_cm3": 10000000.0
-    },
-    "global_continuity_closure": {
-      "mode": "report",
-      "tolerance": 0.01,
-      "source_floor": 1e-14
-    },
-    "quasi_fermi_reference": "none",
-    "continuity_row_scaling": {
-      "enabled": false
-    },
-    "quasi_fermi_update_limit_V": 0.0,
-    "abstol": 1e-09,
-    "population_linear_defect": "eft",
-    "carrier_row_convergence": {
-      "mode": "report",
-      "eps_row": 0.001,
-      "scale_floor": 1e-30,
-      "min_source_scale": 1e-18,
-      "min_source_scale_fraction": 0.001,
-      "min_source_global_fraction": 1e-06,
-      "min_flux_scale_fraction": 1e-06,
-      "min_flux_scale": 0.0,
-      "min_newton_max_iter": 200,
-      "min_carrier_density_cm3": 1e+16
-    }
-  },
-  "sweep": {
-    "vtk_fields": [
-      "ElectrostaticPotential"
-    ],
-    "diagnostics": {
-      "terminal_balance": {
-        "enabled": true,
-        "contacts": [
-          "emitter",
-          "base",
-          "collector"
-        ]
-      }
-    }
-  }
-}""",
-    "bjt-current-bc-v1": """{
-  "schema": "vela.sdevice_sidecar.v1",
-  "sentaurus_step_control": true,
-  "high_field_gradient_discretization": "element_box_vertex",
-  "mesh_geometry": {
-    "cell_box_policy": "delaunay_transfer",
-    "poisson_permittivity_policy": "cell_material"
-  },
-  "solver": {
-    "method": "newton",
-    "mobility": {
-      "edge_averaging": "element_box",
-      "contact_electric_field_fallback": true
-    },
-    "region_resolved_interface_assembly": {
-      "transport_edge_geometry": "element_box",
-      "poisson_charge_node_volume": "signed_transport"
-    },
-    "state_variables": "potential_density",
-    "primary_variable_coordinates": "unit",
-    "reltol": 1e-09,
-    "abstol": 1e-10,
-    "auger_with_generation": false,
-    "auger_excess_product": "classical_np",
-    "population_linear_defect": "eft",
-    "quasi_fermi_reference": "none",
-    "quasi_fermi_update_limit_V": 0.0,
-    "continuity_row_scaling": {
-      "enabled": false
-    },
-    "population_update_convergence": {
-      "digits": 5,
-      "electron_reference_cm3": 10000000.0,
-      "hole_reference_cm3": 10000000.0
-    },
-    "population_stopping_rule": "native_approx"
-  },
-  "sweep": {
-    "voltage_to_current": {
-      "max_inner_voltage_step_V": 0.01
-    }
-  }
-}""",
+    "bjt-m1-v1": _encode({"schema": "vela.sdevice_sidecar.v1", "solver": {"population_linear_defect": "eft"}}),
+    "bjt-m0-v1": _encode(bipolar_controls(current=False, contacts=("emitter", "base", "collector"),
+                                           math={"digits": 5}, defect="eft")),
+    "bjt-current-bc-v1": _encode(bipolar_controls(current=True, contacts=(), math={"digits": 5}, defect="eft")),
     "bvmethods-method-v1": _encode(tri3_qf_controls(basic_state=True, history=True)),
     "singledevice-idvg-v1": _encode(transport_dg(single_device=True)),
     "transport-idvd-v1": _encode(transport_dd()),

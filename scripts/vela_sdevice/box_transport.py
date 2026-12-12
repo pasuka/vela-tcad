@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .transport_controls import coupled_sweeps, transport_contacts
+
 
 @dataclass(frozen=True)
 class BoxTransport:
@@ -13,16 +15,7 @@ class BoxTransport:
 
     @classmethod
     def from_command(cls, ir, *, compensated=False):
-        if not ir or not ir["verdict"]["accepted"]:
-            raise ValueError("--mos-box-transport requires an accepted CMD")
-        electrodes = ir["electrodes"]
-        names = tuple(e["name"] for e in electrodes)
-        if len(names) != 4 or len(set(names)) != 4 or any(e["attributes"] for e in electrodes):
-            raise ValueError("MOS box transport requires four distinct voltage contacts without contact overrides")
-        math = ir["math"]
-        if (math.get("arithmetic_precision", "double") != "double" or not math["rel_err_control"]
-                or math["break_criteria"] or math["compute_ionization_integrals"]):
-            raise ValueError("MOS box transport requires double precision and RelErrControl without breakdown controls")
+        names = transport_contacts(ir, 4)
         physics = ir["physics"]
         models = {item["key"] for item in physics["effective"]}
         required = {"Fermi", "EffectiveIntrinsicDensity.OldSlotboom", "Mobility.DopingDependence",
@@ -33,23 +26,23 @@ class BoxTransport:
                 or physics.get("scoped")):
             raise ValueError("MOS box transport requires uniform 300 K Fermi/OldSlotboom, "
                              "doping-dependent high-field mobility with Enormal, and SRH")
-        stages = ir["stages"]
-        initial = {"Poisson", "eQuantumPotential"} if quantum else {"Poisson"}
-        coupled = initial | {"Electron", "Hole"}
-        if (len(stages) not in (3, 4) or [s["kind"] for s in stages[:2]] != ["initial", "initial"]
-                or set(stages[0]["equations"]) != initial or set(stages[1]["equations"]) != coupled
-                or any(s.get("current_mode_contacts") for s in stages)):
-            raise ValueError("MOS box transport requires Poisson and coupled initialization before voltage sweeps")
+        sweeps = coupled_sweeps(ir["stages"], quantum=quantum)
+        if len(sweeps) not in (1, 2) or any(s.get("current_mode_contacts") for s in sweeps):
+            raise ValueError("MOS box transport requires one or two voltage sweeps")
         ramps = []
-        for stage in stages[2:]:
+        for stage in sweeps:
             goal = stage.get("goal") or {}
-            if (stage["kind"] != "sweep" or set(stage["equations"]) != coupled or "voltage_V" not in goal
+            if ("voltage_V" not in goal
                     or goal.get("contact") not in names or goal["contact"] in ramps):
                 raise ValueError("MOS box transport requires distinct coupled voltage goals")
             ramps.append(goal["contact"])
         if compensated and (quantum or len(ramps) != 2):
             raise ValueError("Compensated MOS box transport requires a classical gate sweep")
         return cls(names, quantum, tuple(ramps), compensated)
+
+    def provenance(self):
+        return {"transport_discretization": "element_box", "voltage_goals": list(self.ramps),
+                "quantum": self.quantum, "compensated": self.compensated}
 
     def controls(self):
         gate = len(self.ramps) == 2

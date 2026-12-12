@@ -42,20 +42,19 @@ CASES = {
 }
 
 
-NUMERICS_PROFILES = {
-    "bjt_m0_des": "bjt-m0-v1",
-    "bjtcurrentbc_des": "bjt-current-bc-v1",
-    "singledevice_idvg": "singledevice-idvg-v1",
-}
-
-
-def numerics_arguments(stem):
-    if stem == "bjt_m1_des":
-        return ["--population-linear-defect", "eft"]
-    if stem in {"pp12_des", "pp13_des", "pp6_des", "pp7_des", "pp6_deep_off"}:
-        return ["--mos-box-transport"] + (["--compensated-population"] if stem == "pp6_deep_off" else [])
-    profile = NUMERICS_PROFILES.get(stem)
-    return ["--numerics-profile", profile] if profile else []
+def numerics_arguments(case, *, deep_off=False):
+    """Reference controls belong to the requested measurement, independent of CMD filenames."""
+    if deep_off and case != "transportmodels_idvg":
+        raise ValueError("The deep-off control belongs to the classical gate sweep")
+    if case in {"bjt_m0", "bjt_m1", "bjtcurrentbc"}:
+        controls = [] if case == "bjt_m1" else ["--bipolar-population"]
+        return [*controls, "--population-linear-defect", "eft"]
+    if case in {"transportmodels_idvd", "transportmodels_idvg",
+                "transportmodels_dg_idvd", "transportmodels_dg_idvg"}:
+        return ["--mos-box-transport"] + (["--compensated-population"] if deep_off else [])
+    if case == "singledevice_idvg_linear":
+        return ["--numerics-profile", "singledevice-idvg-v1"]
+    return []
 
 
 def read_json(path):
@@ -82,13 +81,12 @@ def stage_inputs(fixture, output, stem, grid, *, parameter="models.par"):
         shutil.copyfile(path, output / path.name)
 
 
-def run_sdevice(launcher, output, stem, env, report, *, final_only=False):
+def run_sdevice(launcher, output, stem, env, report, *, final_only=False, deep_off=False):
     command = [str(launcher), "--physical-constants-profile", "sentaurus_u2022_12",
-               "--threads", "1", "--exit-on-failure", "-q", *numerics_arguments(stem)]
+               "--threads", "1", "--exit-on-failure", "-q",
+               *numerics_arguments(report["case"], deep_off=deep_off)]
     if coupling := report.get("dg_coupling"):
-        # The DG override belongs to the DG run and never to its DD control.
-        if stem in {"pp13_des", "pp7_des", "singledevice_idvg"}:
-            command.extend(("--dg-coupling", coupling))
+        command.extend(("--dg-coupling", coupling))
     # These qualified TDX datasets report net and species fields independently.
     # Keep the original donor/acceptor import used by the published baselines.
     if report["case"] in {"bjtcurrentbc", "singledevice_idvg_linear"}:
@@ -524,7 +522,7 @@ def transportmodels_idvg_samples(launcher, fixture, work, env, report, bias_cont
         stem = "pp6_deep_off"
         (work / f"{stem}.cmd").write_text(deck, encoding="utf-8")
 
-    run, plan = run_sdevice(launcher, work, stem, env, report, final_only=True)
+    run, plan = run_sdevice(launcher, work, stem, env, report, final_only=True, deep_off=deep_off)
     equilibrium, drain_stage, gate_stage = plan
     initial = {"gate": targets[0], "drain": 0.0, "source": 0.0, "substrate": 0.0}
     drain_goal = {**initial, "drain": bias_contract["drain_bias_V"]}

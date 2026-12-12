@@ -3,6 +3,8 @@ from hashlib import sha256
 import json
 import math
 
+from ..bipolar_transport import BipolarTransport
+from ..box_transport import BoxTransport
 from ..cmd_parser.syntax import SourceNumber
 from ..numerical_profiles import PROFILES, tri3_qf_controls
 
@@ -20,7 +22,15 @@ def _fingerprint_value(value):
     return value
 
 
-def resolve_configuration(options, *, box=None):
+def select_transport(options, ir):
+    if getattr(options, "mos_box_transport", False):
+        return BoxTransport.from_command(ir, compensated=getattr(options, "compensated_population", False))
+    if getattr(options, "bipolar_population", False):
+        return BipolarTransport.from_command(ir, defect=getattr(options, "population_linear_defect", None))
+    return None
+
+
+def resolve_configuration(options, *, transport=None):
     profile = getattr(options, "numerics_profile", None)
     path = getattr(options, "vela_config", None)
     operator = getattr(options, "coupled_operator", None)
@@ -28,13 +38,12 @@ def resolve_configuration(options, *, box=None):
     if basic_state and not operator:
         raise ValueError("--basic-state-plot requires --coupled-operator tri3_qf")
     source = {}
-    if getattr(options, "mos_box_transport", False):
-        if box is None or operator or path or profile or getattr(options, "slot_reference_deck", None):
-            raise ValueError("--mos-box-transport requires an independent MOS box selection")
+    if getattr(options, "mos_box_transport", False) or getattr(options, "bipolar_population", False):
+        if transport is None or operator or path or profile or getattr(options, "slot_reference_deck", None):
+            raise ValueError("Expected a single explicit transport selection")
         # Preserve the same decimal tokens as the versioned numerical controls.
-        overrides = json.loads(json.dumps(box.controls(), allow_nan=False), parse_float=SourceNumber)
-        source.update(transport_discretization="element_box", voltage_goals=list(box.ramps),
-                      quantum=box.quantum, compensated=box.compensated)
+        overrides = json.loads(json.dumps(transport.controls(), allow_nan=False), parse_float=SourceNumber)
+        source.update(transport.provenance())
     elif operator is not None:
         if operator != "tri3_qf" or profile or path or getattr(options, "pn2d_population", False):
             raise ValueError("Expected a standalone tri3_qf operator selection")

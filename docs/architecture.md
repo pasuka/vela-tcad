@@ -65,6 +65,13 @@ for the selection limits. The optional `--population-linear-defect` is
 applied after all stages have selected their operators. It cannot enable a
 different coordinate system or override a conflicting configured method.
 
+[Transport controls](../scripts/vela_sdevice/transport_controls.py) check
+ideal contacts, initialization and coupled equation sets. The
+[bipolar path](../scripts/vela_sdevice/bipolar_transport.py) distinguishes
+two voltage goals from a voltage-to-current transition followed by a
+second voltage goal. The latter must hold the switched terminal. Both
+the old profiles and the new options use the same numerical builders.
+
 [MOS box transport](../scripts/vela_sdevice/box_transport.py) resolves the
 equation sets, voltage goals and compensation request before constructing
 the numerical controls. The imported mesh must confirm three Si terminals

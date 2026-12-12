@@ -23,19 +23,6 @@ class VoltageStrategies:
     population: str | None
 
 
-def population_metric(math_cfg, *, pn2d=False):
-    """Map Digits and explicit ErrRef values, preserving the PN2D voltage default."""
-    update = {"digits": math_cfg["digits"]}
-    if pn2d:
-        update["potential_reference_V"] = math_cfg.get("err_ref_poisson_V", 0.0258)
-    for source, key in (("err_ref_poisson_V", "potential_reference_V"),
-                        ("err_ref_electron_cm3", "electron_reference_cm3"),
-                        ("err_ref_hole_cm3", "hole_reference_cm3")):
-        if math_cfg.get(source) is not None:
-            update[key] = math_cfg[source]
-    return update
-
-
 def supports_bvmethods_physics(solver, math_cfg, *, poisson_aba=False):
     """Common eligibility for explicit profiles and automatic voltage selection."""
     mobility = solver["mobility"]

@@ -17,9 +17,8 @@ import sys
 import threading
 import time
 
-from ..box_transport import BoxTransport
 from ..cmd_parser import parse_cmd_file
-from .configuration import resolve_configuration
+from .configuration import resolve_configuration, select_transport
 from ..deck_emit import DeckEmitError, EmitOptions, bind_current_start, emit_stage_plan, rebase_stage, write_stage_plan
 from ..materials import MaterialsError, active_models_from_ir, default_models_par_path, emit_materials, write_materials
 from ..log_levels import WORKBENCH_COMMAND_ENV, log_enabled
@@ -219,10 +218,8 @@ class DeviceRun:
                 self.log("WARNING", json.dumps(warning))
             slot_context = slot_report = None
             try:
-                box = None
-                if getattr(self.options, "mos_box_transport", False):
-                    box = BoxTransport.from_command(self.ir, compensated=self.options.compensated_population)
-                sidecar, configuration, sidecar_path = resolve_configuration(self.options, box=box)
+                transport = select_transport(self.options, self.ir)
+                sidecar, configuration, sidecar_path = resolve_configuration(self.options, transport=transport)
                 if configuration is not None:
                     self.manifest["configuration"] = configuration
                 if isinstance(sidecar, dict) and "slot_ialmob" in sidecar:
@@ -299,9 +296,9 @@ class DeviceRun:
                 raise RunError("E401", "Electrodes have no matching mesh contacts", findings=findings)
             sv.validate(sv.load_schema(resource_root() / "schemas/vela.mesh_qualification.v1.schema.json"), mesh)
             constants_profile = getattr(self.options, "physical_constants_profile", None) or "sentaurus_u2022_12"
-            if box is not None:
+            if transport is not None:
                 try:
-                    box.validate_mesh(mesh)
+                    transport.validate_mesh(mesh)
                 except ValueError as error:
                     raise RunError("E407", str(error)) from error
             electrode_materials = [e["attributes"]["material"] for e in self.ir["electrodes"] if "material" in e["attributes"]]
@@ -377,7 +374,7 @@ class DeviceRun:
                     keep_intermediate=self.options.keep_intermediate, allow_lossy=self.options.allow_lossy,
                     defer_current_times=True, pn2d_population=bool(obtuse_case) or getattr(self.options, "pn2d_population", False),
                     compensated_population=bool(obtuse_case) or (
-                        box is None and getattr(self.options, "compensated_population", False)),
+                        transport is None and getattr(self.options, "compensated_population", False)),
                     pn2d_obtuse_qualification=obtuse_case,
                     two_terminal_population=getattr(self.options, "two_terminal_population", False),
                     population_linear_defect=getattr(self.options, "population_linear_defect", None),

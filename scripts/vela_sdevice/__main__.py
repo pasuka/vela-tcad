@@ -113,6 +113,8 @@ def main(argv=None):
                           help="Select versioned numerical controls used by a qualified case")
     controls.add_argument("--vela-config", type=Path, metavar="FILE",
                           help="Explicit numerical overrides for development (v1 schema)")
+    controls.add_argument("--bipolar-population", action="store_true",
+                          help="Select the three-terminal Boltzmann population controls from the voltage/current goals")
     controls.add_argument("--mos-box-transport", action="store_true",
                           help="Choose four-terminal MOS box transport from the CMD equations and voltage goals")
     controls.add_argument("--coupled-operator", choices=("tri3_qf",),
@@ -190,8 +192,9 @@ def main(argv=None):
         parser.error("No command file given (reading from stdin is not supported)")
     if options.threads is not None and options.threads < 1:
         parser.error("--threads must be positive")
-    if options.mos_box_transport and (options.pn2d_population or options.two_terminal_population):
-        parser.error("MOS box transport and two-terminal controls are mutually exclusive")
+    if (options.mos_box_transport or options.bipolar_population) and (
+            options.pn2d_population or options.two_terminal_population):
+        parser.error("MOS or bipolar controls cannot be combined with two-terminal population controls")
     if options.compensated_population and not (
             options.pn2d_population or options.two_terminal_population or options.mos_box_transport):
         parser.error("--compensated-population requires a two-terminal or MOS box population strategy")

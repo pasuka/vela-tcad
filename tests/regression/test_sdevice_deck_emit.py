@@ -162,6 +162,62 @@ class NumericalStrategyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 selected(**conflict)
 
+    def test_reference_measurements_select_controls_without_cmd_names(self):
+        from run_reference_u2022_ci import numerics_arguments
+
+        self.assertEqual(numerics_arguments("bjt_m1"), ["--population-linear-defect", "eft"])
+        for case in ("bjt_m0", "bjtcurrentbc"):
+            self.assertEqual(numerics_arguments(case), ["--bipolar-population", "--population-linear-defect", "eft"])
+        for case in ("transportmodels_idvd", "transportmodels_idvg",
+                     "transportmodels_dg_idvd", "transportmodels_dg_idvg"):
+            self.assertEqual(numerics_arguments(case), ["--mos-box-transport"])
+        self.assertEqual(numerics_arguments("transportmodels_idvg", deep_off=True),
+                         ["--mos-box-transport", "--compensated-population"])
+        with self.assertRaises(ValueError):
+            numerics_arguments("transportmodels_dg_idvg", deep_off=True)
+        self.assertEqual(numerics_arguments("singledevice_idvg_linear"),
+                         ["--numerics-profile", "singledevice-idvg-v1"])
+        self.assertEqual(numerics_arguments("schottky_iv"), [])
+
+    def test_bipolar_controls_follow_boundary_roles_and_cmd_references(self):
+        from vela_sdevice.orchestrator.configuration import select_transport
+
+        for folder, file, profile in (("genius_bjt_sentaurus2022", "bjt_m0_des.cmd", "bjt-m0-v1"),
+                                      ("bjtcurrentbc_sentaurus2022", "bjtcurrentbc_des.cmd", "bjt-current-bc-v1")):
+            text = (REPO / "reference_tcad" / folder / "ci_u2022_12" / file).read_text(encoding="utf-8")
+            options = SimpleNamespace(bipolar_population=True, population_linear_defect="eft")
+            ir = parse_cmd_text(text, path_name="bipolar.cmd")
+            transport = select_transport(options, ir)
+            active, source, _ = resolve_configuration(options, transport=transport)
+            old, prior, _ = resolve_configuration(SimpleNamespace(numerics_profile=profile))
+            self.assertEqual(source["effective_sha256"], prior["effective_sha256"])
+            self.assertEqual(json.dumps(active), json.dumps(old))
+            renamed = text.replace("emitter", "low").replace("base", "drive").replace("collector", "readout")
+            other = parse_cmd_text(renamed, path_name="device.cmd")
+            other["math"].update(digits=6, err_ref_hole_cm3=4e8)
+            selected = select_transport(SimpleNamespace(bipolar_population=True), other)
+            self.assertEqual(set(selected.contacts), {"drive", "low", "readout"})
+            mesh = {"materials": ["Si"], "contacts": [{"name": n} for n in reversed(selected.contacts)]}
+            selected.validate_mesh(mesh)
+            mesh["materials"].append("SiO2")
+            with self.assertRaisesRegex(ValueError, "silicon"):
+                selected.validate_mesh(mesh)
+            settings = selected.controls()
+            self.assertEqual(settings["solver"]["population_linear_defect"], "mp100")
+            self.assertEqual(settings["solver"]["population_update_convergence"],
+                             {"digits": 6, "electron_reference_cm3": 1e7, "hole_reference_cm3": 4e8})
+            if transport.current:
+                self.assertIn("voltage_to_current", settings["sweep"])
+                other["stages"][-1]["current_mode_contacts"] = ["low"]
+                with self.assertRaisesRegex(ValueError, "hold the first"):
+                    select_transport(options, other)
+            else:
+                balance = settings["sweep"]["diagnostics"]["terminal_balance"]
+                self.assertEqual(balance["contacts"], list(selected.contacts))
+            ir["physics"]["effective"].append({"key": "Fermi", "parameters": {}})
+            with self.assertRaisesRegex(ValueError, "Boltzmann"):
+                select_transport(options, ir)
+
     def test_box_transport_resolves_cmd_equations_and_terminal_roles(self):
         from vela_sdevice.box_transport import BoxTransport
 
@@ -174,7 +230,7 @@ class NumericalStrategyTests(unittest.TestCase):
             box = BoxTransport.from_command(parse_cmd_text(text, path_name="mos.cmd"), compensated=compensated)
             for coupling in (None, "outer", "monolithic_box") if box.quantum else (None,):
                 selected, source, _ = resolve_configuration(
-                    SimpleNamespace(mos_box_transport=True, dg_coupling=coupling), box=box)
+                    SimpleNamespace(mos_box_transport=True, dg_coupling=coupling), transport=box)
                 legacy, previous, _ = resolve_configuration(SimpleNamespace(numerics_profile=profile,
                                                                             dg_coupling=coupling))
                 self.assertEqual(source["effective_sha256"], previous["effective_sha256"])
@@ -213,7 +269,7 @@ class NumericalStrategyTests(unittest.TestCase):
             BoxTransport.from_command(ir)
         ir = command(7)
         ir["stages"][-1]["equations"].remove("eQuantumPotential")
-        with self.assertRaisesRegex(ValueError, "voltage goals"):
+        with self.assertRaisesRegex(ValueError, "equation sets"):
             BoxTransport.from_command(ir)
         ir = command(6)
         ir["physics"]["effective"] = [m for m in ir["physics"]["effective"] if m["key"] != "Fermi"]
@@ -221,7 +277,7 @@ class NumericalStrategyTests(unittest.TestCase):
             BoxTransport.from_command(ir)
         with self.assertRaisesRegex(ValueError, "density-gradient"):
             resolve_configuration(SimpleNamespace(mos_box_transport=True, dg_coupling="outer"),
-                                  box=BoxTransport.from_command(command(6)))
+                                  transport=BoxTransport.from_command(command(6)))
 
     def test_dg_controls_are_local_to_one_invocation(self):
         options = SimpleNamespace(numerics_profile="transport-dg-idvg-v1", dg_coupling="monolithic_box")

@@ -4,7 +4,8 @@ from __future__ import annotations
 from copy import deepcopy
 
 from .common import DeckEmitError, StageControls, _decision
-from .strategies import BIPOLAR, population_metric, supports_two_terminal_population
+from .strategies import BIPOLAR, supports_two_terminal_population
+from ..transport_controls import population_metric
 
 from ..avalanche_profiles import BV_CONFIGURATION_PROFILES
 

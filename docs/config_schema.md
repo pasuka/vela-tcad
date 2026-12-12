@@ -850,6 +850,19 @@ Newton numerical and geometry controls added for explicit validation profiles:
   solve each correction with the same row weights, configured L2 row/column
   equilibration and backend. This does not
   alter nonlinear acceptance criteria or enable refinement in other solvers.
+- `sd-sim --bipolar-population` selects the Boltzmann population
+  settings for three ideal silicon contacts at 300 K, double precision
+  and RelErrControl. Two voltage sweeps use Bennett-Wilson, SRH, full
+  Newton updates, potential output and terminal-balance diagnostics.
+  A voltage sweep, switch to a held current on that contact, and sweep
+  of another terminal uses OldSlotboom, doping-dependent high-field
+  mobility, doping-dependent SRH, classical Auger and element-box
+  interface assembly. These are distinct qualified combinations.
+  Digits and ErrRef come from Math. Missing electron and hole ErrRef
+  values use 1e7 cm^-3 on this path. The defect defaults to mp100.
+  Add `--population-linear-defect eft` to reproduce the reference
+  controls. The Fermi voltage branch continues to select its coordinates
+  from the CMD, with only the defect calculation explicitly requested.
 - `sd-sim --mos-box-transport` requests the qualified four-contact
   element-box MOS discretization. The CMD must specify uniform 300 K
   Fermi, OldSlotboom, doping-dependent mobility, electron and hole
