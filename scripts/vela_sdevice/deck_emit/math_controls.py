@@ -65,3 +65,43 @@ def apply_stage_math(math_cfg, solver, sweep, entry, decisions, index):
                   "solver.impact_ionization.coupling_mode", "postprocess_only",
                   "Evaluate impact ionization without adding an avalanche source to the continuity equations",
                   stage=index)
+
+
+def emit_decimal_controls(stage, command_temperature, *, slot_profile, fixed_slot_bias,
+                          slot_context, slot_idvd_population, report):
+    """Preserve decimal source values after all solver and sweep overrides."""
+    from ..cmd_parser.syntax import SourceNumber
+    from .common import _decimal
+    from .physics import _slot_idvd_coefficients
+
+    sweep = stage.deck["sweep"]
+    control_keys = ("start", "stop", "step", "initial_step", "min_step", "max_step",
+                    "growth_factor", "shrink_factor")
+    decimal_sweep = {key: str(_decimal(sweep[key])) for key in control_keys if key in sweep}
+    if "external_circuit" in sweep:
+        decimal_sweep["resistance_ohm_um"] = str(_decimal(sweep["external_circuit"]["resistance_ohm_um"]))
+    temperature = stage.deck["solver"].get("temperature_K", 300)
+    if isinstance(command_temperature, SourceNumber) and temperature == command_temperature:
+        temperature = command_temperature
+    decimal_solver = {"temperature_K": str(_decimal(temperature))}
+    if slot_profile and (stage.kind == "initial" or fixed_slot_bias) and stage.method == "newton":
+        update = stage.deck["solver"].get("population_update_convergence", {})
+        references = {key: str(_decimal(update[key]))
+                      for key in ("potential_reference_V", "electron_reference_cm3", "hole_reference_cm3")
+                      if key in update}
+        if references:
+            decimal_solver["population_update_convergence"] = references
+    if slot_context and slot_context.get("source_coefficients"):
+        decimal_solver["slot_source_coefficients"] = slot_context["source_coefficients"]
+        stage.deck["solver"]["extended80_stage_profile"] = slot_profile
+    if slot_idvd_population:
+        decimal_solver["slot_source_coefficients"] = _slot_idvd_coefficients(report, temperature)
+        stage.deck["solver"]["extended80_stage_profile"] = slot_profile
+    stage.deck["decimal_stage_controls"] = {
+        "contacts": {item["name"]: str(_decimal(item["bias"])) for item in stage.deck["contacts"]},
+        "sweep": decimal_sweep,
+        "solver": decimal_solver,
+    }
+    for key in ("bias_points", "vtk_bias_points"):
+        if key in sweep:
+            decimal_sweep[key] = [str(_decimal(value)) for value in sweep[key]]

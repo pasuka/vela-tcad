@@ -128,6 +128,29 @@ binds HDF5 metadata to the current mesh and inputs and records the bias and
 role of each checkpoint. Prepared input reuse leaves accepted bias history
 local to each sweep.
 
+## Device profiles and specialized operators
+
+[Profile overrides](../scripts/vela_sdevice/deck_emit/profiles.py) and
+[SLOT controls](../scripts/vela_sdevice/deck_emit/slot.py) are applied at
+the corresponding stage of deck emission. The emitter and PN2D generator
+share the [avalanche bundles](../scripts/vela_sdevice/avalanche_profiles.py).
+Keep the current support, source mapping, density rule, volume policy and
+mesh qualification together when selecting or rolling back the BV template.
+See [PN2D validation](validation/pn2d_bv_validation.md) for its scope.
+
+[CoupledLoadLineNewton](../include/vela/simulation/CoupledLoadLine.h) exposes
+one bordered problem for the supported control laws. The [nonlinear iteration](../src/simulation/CoupledLoadLine.cpp)
+owns acceptance. [Prediction](../src/simulation/LoadLinePrediction.cpp)
+handles tangent and secant seeds. [Linearization](../src/simulation/LoadLineLinearSystem.cpp)
+keeps the Schur and direct bordered updates together.
+
+The DD and density-gradient operators share the [signed triangle measures](../include/vela/mesh/SignedAverageBox.h).
+The helper uses the caller's length units and preserves negative shares on
+obtuse cells. The [density-gradient box](../src/physics/DensityGradientBox.cpp)
+retains its area checks and normalization. [Diagnostics](../src/physics/DensityGradientDiagnostics.cpp)
+report the discrete residual independently of the [potential calculation](../src/physics/DensityGradientQuantumPotential.cpp).
+Mixed Voronoi volumes have their own policy.
+
 ## SG edge flux
 
 [SGEdgeFlux](../include/vela/discretization/SGEdgeFlux.h) evaluates one carrier

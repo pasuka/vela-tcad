@@ -1127,6 +1127,24 @@ Material="Silicon" {
         self.assert_error("E409", emit, self.ir, sidecar={"schema": "vela.sdevice_sidecar.v1",
                           "avalanche_current_support_profile": "element_edge_sg_gss_laux"})
 
+    def test_profile_geometry_and_diagnostics_are_local_to_each_emission(self):
+        from generate_pn2d_config import BV_CONFIGURATION_PROFILES
+        ir = accepted("pn2d_sentaurus2018/pn2d_bv_sdevice.cmd")
+        name = "element_edge_sg_gss_laux"
+        sidecar = {"schema": "vela.sdevice_sidecar.v1", "avalanche_current_support_profile": name}
+        baseline = deepcopy(BV_CONFIGURATION_PROFILES)
+        first = emit(ir, sidecar=sidecar)
+        first.decks[0]["mesh_geometry"]["require_non_obtuse"] = False
+        first.decks[0]["solver"]["impact_ionization"]["source_mapping_mode"] = "edited"
+        second = emit(ir, sidecar=sidecar)
+        for deck in second.decks:
+            self.assertTrue(deck["mesh_geometry"]["require_non_obtuse"])
+            self.assertEqual(deck["mesh_geometry"]["node_volume_policy"], "mixed_voronoi")
+            self.assertEqual(deck["solver"]["impact_ionization"]["source_mapping_mode"],
+                             "element_vertex_box_measure")
+        self.assertEqual(BV_CONFIGURATION_PROFILES, baseline)
+        self.assertEqual(set(baseline), {name, "legacy_cell_reconstructed"})
+
     def test_gate_barrier_workfunction_and_material(self):
         ir = deepcopy(self.ir)
         ir["electrodes"][0]["attributes"] = {"barrier_V": .55}

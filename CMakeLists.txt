@@ -364,6 +364,8 @@ add_library(vela_core STATIC
     src/physics/DopingModel.cpp
     src/physics/CarrierStatistics.cpp
     src/physics/DensityGradientQuantumPotential.cpp
+    src/physics/DensityGradientDiagnostics.cpp
+    src/physics/DensityGradientBox.cpp
     src/physics/BandToBandTunnelingModel.cpp
     src/physics/NonlocalPathBandToBand.cpp
     src/physics/NonlocalPathGeometry.cpp
@@ -442,6 +444,9 @@ add_library(vela_core STATIC
     src/simulation/ElectrothermalSimulation.cpp
     src/simulation/ElectrothermalSweep.cpp
     src/simulation/DCSweep.cpp
+    src/simulation/CoupledLoadLine.cpp
+    src/simulation/LoadLinePrediction.cpp
+    src/simulation/LoadLineLinearSystem.cpp
     src/simulation/DCSweepPointSolver.cpp
     src/simulation/DCSweepState.cpp
     src/simulation/DCSweepConfigParsing.cpp

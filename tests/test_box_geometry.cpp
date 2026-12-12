@@ -3,6 +3,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "vela/mesh/BoxGeometryBuilder.h"
+#include "vela/mesh/SignedAverageBox.h"
 #include "vela/mesh/DeviceMesh.h"
 #include "vela/equation/AssemblerUtils.h"
 #include "vela/simulation/ConfigParsing.h"
@@ -635,4 +636,20 @@ TEST_CASE("BoxGeometryBuilder: obtuse triangle reports fallback and keeps coupli
 
     for (const Edge& edge : mesh.edges())
         REQUIRE(edge.couple >= 0.0);
+}
+
+TEST_CASE("Signed AverageBox shares preserve area and winding on an obtuse element",
+          "[box_geometry][signed_average_box]")
+{
+    // Circumcenter (1, -1.75) lies below the base. Both endpoint dual
+    // polygons contribute negative area, with positive total area 0.1.
+    const std::array<Real, 3> expected{-0.7625, -0.0625, 0.925};
+    for (bool reverse : {false, true}) {
+        const DeviceMesh mesh = makeObtuseTriangle(reverse);
+        const auto& cell = mesh.getCell(0);
+        const auto shares = detail::signedAverageBoxTriangleNodeMeasures(mesh, cell);
+        REQUIRE(shares[0] + shares[1] + shares[2] == Catch::Approx(0.1));
+        for (int i = 0; i < 3; ++i)
+            REQUIRE(shares[i] == Catch::Approx(expected[cell.node_ids[i]]));
+    }
 }

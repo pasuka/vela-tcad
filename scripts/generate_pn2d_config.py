@@ -11,6 +11,15 @@ import re
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
+if __package__:
+    from .vela_sdevice.avalanche_profiles import (
+        BV_AVALANCHE_CURRENT_SUPPORT_PROFILES, BV_CONFIGURATION_PROFILES,
+    )
+else:
+    from vela_sdevice.avalanche_profiles import (
+        BV_AVALANCHE_CURRENT_SUPPORT_PROFILES, BV_CONFIGURATION_PROFILES,
+    )
+
 
 REPO = Path(__file__).resolve().parents[1]
 TEMPLATE_DIR = REPO / "configs" / "templates"
@@ -25,38 +34,6 @@ TEMPLATES = {
     "pn2d_bv": TEMPLATE_DIR / "pn2d_bv.template.json",
 }
 PLACEHOLDER = re.compile(r"^\$\{([a-zA-Z_][a-zA-Z0-9_]*)\}$")
-BV_AVALANCHE_CURRENT_SUPPORT_PROFILES = {
-    "element_edge_sg_gss_laux": {
-        "current_approximation": "element_edge_sg_gss_laux",
-        "source_mapping_mode": "element_vertex_box_measure",
-        "cell_reconstructed_midpoint_density": "bernoulli",
-    },
-    "legacy_cell_reconstructed": {
-        "current_approximation": "cell_reconstructed",
-        "source_mapping_mode": "triangle_gss_gradqf_truncated",
-        "cell_reconstructed_midpoint_density": "gss_logistic",
-    },
-}
-BV_CONFIGURATION_PROFILES = {
-    "element_edge_sg_gss_laux": {
-        "impact_ionization": BV_AVALANCHE_CURRENT_SUPPORT_PROFILES[
-            "element_edge_sg_gss_laux"
-        ],
-        "mesh_geometry": {
-            "node_volume_policy": "mixed_voronoi",
-            "require_non_obtuse": True,
-        },
-    },
-    "legacy_cell_reconstructed": {
-        "impact_ionization": BV_AVALANCHE_CURRENT_SUPPORT_PROFILES[
-            "legacy_cell_reconstructed"
-        ],
-        "mesh_geometry": {
-            "node_volume_policy": "barycentric",
-            "require_non_obtuse": False,
-        },
-    },
-}
 
 
 class TemplateError(ValueError):

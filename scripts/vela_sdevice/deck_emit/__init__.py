@@ -17,32 +17,19 @@ from ..cmd_parser.solve import active_bank_rose_threshold
 from ..cmd_parser.syntax import SourceNumber
 from ..resources import resource_root
 from .bvmethods import apply_bvmethods_profile
-from .strategies import (BIPOLAR, THERMIONIC, population_metric, select_voltage_strategies,
-                         supports_pn2d_population)
-from .common import DeckEmitError, _decimal, _decision, _finite
-from .math_controls import apply_precision, apply_stage_math, record_math_decisions
-from .physics import apply_interface_transport, emit_physics, v2_key, _slot_idvd_coefficients
+from .strategies import THERMIONIC, select_voltage_strategies
+from .common import DeckEmitError, StageControls, _decimal, _decision, _finite
+from .math_controls import (apply_precision, apply_stage_math, emit_decimal_controls,
+                            record_math_decisions)
+from .physics import apply_interface_transport, emit_physics, v2_key
+from .profiles import (AVALANCHE_PROFILES, PN2D_OBTUSE_PROFILE, apply_pn2d_population,
+                       apply_sidecar, apply_voltage_profile)
+from .slot import apply_extended_update, apply_idvd_controls, bind_load_line
 from .solve import _bias, _ordered_times, _voltage_steps, expand_times, group_stages
 
 REPO = resource_root()
 SCHEMA_ID = "vela.stage_plan.v1"
 IMPLICIT_FIELDS = ("ElectrostaticPotential", "eDensity", "hDensity", "DopingConcentration")
-AVALANCHE_PROFILES = {
-    "element_edge_sg_gss_laux": {
-        "impact_ionization": {"current_approximation": "element_edge_sg_gss_laux",
-            "source_mapping_mode": "element_vertex_box_measure", "cell_reconstructed_midpoint_density": "bernoulli"},
-        "mesh_geometry": {"node_volume_policy": "mixed_voronoi", "require_non_obtuse": True}},
-    "legacy_cell_reconstructed": {
-        "impact_ionization": {"current_approximation": "cell_reconstructed",
-            "source_mapping_mode": "triangle_gss_gradqf_truncated", "cell_reconstructed_midpoint_density": "gss_logistic"},
-        "mesh_geometry": {"node_volume_policy": "barycentric", "require_non_obtuse": False}},
-}
-PN2D_OBTUSE_PROFILE = "element_edge_sg_gss_laux_qualified_obtuse"
-AVALANCHE_PROFILES[PN2D_OBTUSE_PROFILE] = {
-    "impact_ionization": AVALANCHE_PROFILES["element_edge_sg_gss_laux"]["impact_ionization"],
-    "mesh_geometry": {"node_volume_policy": "mixed_voronoi", "require_non_obtuse": False,
-                      "edge_coupling_policy": "assembled_delaunay_fallback"},
-}
 # src/io/VtuWriter.cpp owns the C++ catalogue (the header declares its API).
 TDR_FIELDS = (
     "ElectrostaticPotential", "eQuasiFermiPotential", "hQuasiFermiPotential",
@@ -195,19 +182,6 @@ def _charges(ir: dict, mesh: dict) -> dict:
     return result
 
 
-def _merge(dst: dict, src: dict, prefix: str, overridden: list, decisions: list, index: int) -> None:
-    for key, value in src.items():
-        path = f"{prefix}.{key}" if prefix else key
-        if isinstance(value, dict):
-            if not isinstance(dst.get(key), dict):
-                dst[key] = {}
-            _merge(dst[key], value, path, overridden, decisions, index)
-        else:
-            dst[key] = deepcopy(value)
-            overridden.append(path)
-            _decision(decisions, "sidecar", value, path, value, "Sidecar override", "W207", index)
-
-
 def _validate_result(result: StagePlanResult) -> None:
     try:
         bound_slot = result._context.get("slot_context") is not None
@@ -251,16 +225,6 @@ def emit_stage_plan(ir: dict, *, mesh_qualification: dict, materials_report: dic
         raise
     except (KeyError, TypeError, IndexError, ValueError, OverflowError) as error:
         raise DeckEmitError("E407", detail=f"malformed emitter input: {error}") from error
-
-
-def _apply_avalanche_profile(deck, profile, math_cfg):
-    bundle = AVALANCHE_PROFILES[profile]
-    deck["solver"]["impact_ionization"].update(
-        bundle["impact_ionization"], quasi_fermi_gradient_discretization="cell_gradient",
-        contact_electric_field_fallback=True,
-        source_jacobian="local_ad" if math_cfg["aval_derivatives"] else "frozen")
-    deck["mesh_geometry"].update(bundle["mesh_geometry"])
-    return bundle
 
 
 def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha: str,
@@ -566,18 +530,10 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         line_damping = source.get("line_search_damping", math_cfg.get("line_search_damping", 1.0))
         not_damped = source.get("not_damped", math_cfg.get("not_damped", 1000))
         deck["solver"].update(method=method, max_iter=cmd_iterations)
-        if (slot_idvd_population and kind == "sweep" and method == "newton"
-                and solver["impact_ionization"]["model"] == "none"):
-            deck["solver"]["linear_refinement_iterations"] = 6
-            _decision(decisions, "SLOT IDSAT", "PhuMob without avalanche",
-                      "solver.linear_refinement_iterations", 6,
-                      "Allow extra corrections with the same factors when the linear accuracy gate requires them",
-                      stage=index)
-        if (slot_idvd_population and method == "newton" and
-                math_cfg.get("not_damped", 0) >= cmd_iterations and math_cfg.get("line_search_damping", 1) == 1):
-            deck["solver"]["line_search"] = False
-            _decision(decisions, "NotDamped", math_cfg["not_damped"], "solver.line_search", False,
-                      "Use full coupled Newton updates for this CMD stage", stage=index)
+        stage = StageControls(deck, entry, decisions, math_cfg, kind, method,
+                              cmd_iterations, line_damping, not_damped)
+        if slot_idvd_population:
+            apply_idvd_controls(stage, solver["impact_ionization"]["model"])
         if input_state and not slot_context and not slot_idvd_population and method in ("gummel_newton", "newton"):
             # Coupled continuation must preserve the accepted state. A fresh
             # Gummel pass can destroy a good high-injection Newton predictor.
@@ -638,12 +594,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             deck["solver"].update(method="newton", warm_start=True)
         if (slot_profile and wide_stage_controls and (kind == "initial" or fixed_slot_bias) and method == "newton"
                 and deck["solver"].get("population_stopping_rule") == "native_approx"):
-            if not math_cfg["rel_err_control"]:
-                raise DeckEmitError("E407", detail="SLOT extended80 update stopping requires RelErrControl")
-            update = deck["solver"].setdefault("population_update_convergence", {})
-            update.update(population_metric(math_cfg))
-            _decision(decisions, "RelErrControl", True, "solver.population_update_convergence",
-                      update, "Use the CMD update metric for the bound SLOT stage", stage=index)
+            apply_extended_update(stage)
         if entry["kind"] in ("equilibrium", "load") or current:
             sweep["bias_points"] = [v0]
         if split_electron_initialization and source["index"] == 0:
@@ -702,20 +653,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                 if current:
                     raise DeckEmitError("E407", detail="current control and series resistance are mutually exclusive")
                 if slot_context:
-                    circuit = deepcopy(reference["sweep"]["external_circuit"])
-                    if circuit["resistance_ohm_um"] != resistance:
-                        raise DeckEmitError("E409", file="sidecar", detail="SLOT reference and CMD resistor differ")
-                    circuit["resistance_ohm_um"] = resistance
-                    circuit["max_iterations"] = cmd_iterations
-                    circuit.get("coupled_update_convergence", {}).pop("diagnostic_csv", None)
-                    if slot_load_line:
-                        _decision(decisions, "Extrapolate", extrapolate,
-                                  "sweep.external_circuit.coupled_state_predictor",
-                                  circuit.get("coupled_state_predictor"),
-                                  "Use the qualified SLOT load-line predictor", stage=index)
-                    sweep["external_circuit"] = circuit
-                    if "boundary_control" in reference["sweep"]:
-                        sweep["boundary_control"] = deepcopy(reference["sweep"]["boundary_control"])
+                    bind_load_line(stage, sweep, reference, resistance,
+                                   slot_load_line=slot_load_line, extrapolate=extrapolate if slot_load_line else None)
                 else:
                     sweep["external_circuit"] = {"mode": "series_resistor", "resistance_ohm_um": resistance}
         if current:
@@ -732,93 +671,12 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             _decision(decisions, "Set(mode current)", fixed_current, "sweep.fixed_contact_current",
                       fixed_current, "Hold the previously reached current while sweeping another terminal", stage=index)
         deck["sweep"] = sweep
-        if split_electron_initialization and kind == "load":
-            deck["solver"].update(state_variables="potential_density", primary_variable_coordinates="unit")
-        if (population_strategy or igbt_voltage_stage) and method != "poisson_only":
-            update = population_metric(math_cfg)
-            stage_solver = deck["solver"]
-            stage_solver.update(method="newton", warm_start=True, state_variables="potential_density",
-                                primary_variable_coordinates="unit", quasi_fermi_reference="none",
-                                quasi_fermi_update_limit_V=0.0, line_search=False,
-                                population_stopping_rule="native_approx", population_update_convergence=update)
-            if igbt_voltage_stage:
-                stage_solver["population_linear_defect"] = "eft"
-            stage_solver.setdefault("continuity_row_scaling", {})["enabled"] = False
-            stage_solver.setdefault("carrier_row_convergence", {})["mode"] = "report"
-            stage_solver.setdefault("global_continuity_closure", {}).update(
-                mode="report", tolerance=0.01, source_floor=1e-14)
-            if population_strategy == BIPOLAR:
-                stage_solver["auger_excess_product"] = "classical_np"
-            _decision(decisions, "Voltage sweep", population_strategy or "classical Si/SiO2 MOS voltage stage",
-                      "solver.population_update_convergence", update,
-                      "Use the CMD update metric and Unit population coordinates for coupled Newton", stage=index)
-        if igbt_voltage_stage:
-            if method != "poisson_only" and not_damped < cmd_iterations:
-                bank_rose_threshold = not_damped
-            if bank_rose_threshold is None:
-                line_search = line_damping < 1.0
-                deck["solver"]["line_search"] = line_search
-                note = ("Use Vela merit backtracking for the requested damping; "
-                        "the Sentaurus minimum damping factor is not reproduced"
-                        if line_search else "Use full Newton updates for this CMD stage")
-                _decision(decisions, "LineSearchDamping/NotDamped", [line_damping, not_damped],
-                          "solver.line_search", line_search, note, "W201" if line_search else None, index)
-        if igbt_breakdown and "external_circuit" in sweep:
-            circuit = sweep["external_circuit"]
-            circuit.update(solver="coupled_newton", max_iterations=cmd_iterations,
-                           coupled_linear_solver="direct_bordered",
-                           coupled_preserve_contact_potential=True,
-                           coupled_step_control="quasistationary",
-                           coupled_line_search_mode="merit" if deck["solver"]["line_search"] else "full_step",
-                           physical_acceptance_mode="report", load_line_convergence_mode="report",
-                           coupled_update_convergence=dict(deck["solver"]["population_update_convergence"],
-                                                           mode="report"))
-            sweep["doping_well_current"] = True
-            _decision(decisions, "Resist", circuit["resistance_ohm_um"], "sweep.external_circuit", circuit,
-                      "Use coupled collector load-line Newton for the isothermal IGBT breakdown", stage=index)
+        bank_rose_threshold = apply_voltage_profile(
+            stage, split_electron_initialization=split_electron_initialization,
+            population_strategy=population_strategy, igbt_voltage_stage=igbt_voltage_stage,
+            igbt_breakdown=igbt_breakdown, bank_rose_threshold=bank_rose_threshold)
         if use_sidecar:
-            overrides = {key: deepcopy(value) for key, value in sidecar.items()
-                         if key not in reserved_sidecar_keys}
-            if stage_reltol is not None:
-                overrides.setdefault("solver", {})["reltol"] = stage_reltol
-            if "sweep" in overrides:
-                for key in ("external_circuit", "voltage_to_current"):
-                    if key not in sweep:
-                        overrides["sweep"].pop(key, None)
-            _merge(deck, overrides,
-                   "", entry["sidecar_overrides"], decisions, index)
-            circuit = sweep.get("external_circuit")
-            default_circuit_solver = ("coupled_newton" if sidecar.get("bvmethods_operator_profile")
-                                      else "nested_scalar")
-            if circuit and circuit.get("solver", default_circuit_solver) == "coupled_newton":
-                if "max_iterations" not in circuit:
-                    circuit["max_iterations"] = cmd_iterations
-                    _decision(decisions, "Iterations", cmd_iterations,
-                              "sweep.external_circuit.max_iterations", cmd_iterations,
-                              "Use the effective CMD budget for coupled Newton and adaptive stepping",
-                              stage=index)
-            if gradient := sidecar.get("high_field_gradient_discretization"):
-                mobility = deck["solver"]["mobility"]
-                if "_field" not in mobility["model"] or mobility.get("high_field_driving_force") != "quasi_fermi_gradient":
-                    raise DeckEmitError("E409", file="sidecar", detail="gradient recovery requires active high-field GradQF mobility")
-                mobility["high_field_gradient_discretization"] = gradient
-                key = "solver.mobility.high_field_gradient_discretization"
-                entry["sidecar_overrides"].append(key)
-                _decision(decisions, "high_field_gradient_discretization", gradient,
-                          key, gradient, "Explicit numerical gradient recovery; mobility law and coefficients unchanged", "W207", index)
-            if profile := sidecar.get("avalanche_current_support_profile"):
-                avalanche = deck["solver"]["impact_ionization"]
-                if avalanche["model"] == "none" or avalanche.get("driving_force") != "quasi_fermi_gradient":
-                    raise DeckEmitError("E409", file="sidecar", detail="avalanche profile requires active GradQF avalanche")
-                bundle = AVALANCHE_PROFILES[profile]
-                for key, value in bundle["mesh_geometry"].items():
-                    if key in sidecar.get("mesh_geometry", {}) and sidecar["mesh_geometry"][key] != value:
-                        raise DeckEmitError("E409", file="sidecar", detail="partial avalanche profile geometry override")
-                _apply_avalanche_profile(deck, profile, math_cfg)
-                entry["sidecar_overrides"].append("avalanche_current_support_profile")
-                _decision(decisions, "avalanche_current_support_profile", profile,
-                          "solver.impact_ionization + mesh_geometry", bundle,
-                          "Explicit atomic discretization; coefficients and physical models unchanged", "W207", index)
+            apply_sidecar(stage, sidecar, reserved_sidecar_keys, stage_reltol)
         explicit_bvmethods = use_sidecar and sidecar.get("bvmethods_operator_profile")
         if explicit_bvmethods or bvmethods_strategy:
             try:
@@ -835,63 +693,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                       "Use the qualified Tri3 population operator for this device and bias control",
                       "W207" if explicit_bvmethods else None, index)
         if options.pn2d_population:
-            population_solver = deck["solver"]
-            if not supports_pn2d_population(contacts, mesh, population_solver, kind, current, sweep):
-                raise DeckEmitError("E407", detail="PN2D population mode requires a classical two-contact silicon voltage deck")
-            population_solver.update(state_variables="potential_density", quasi_fermi_reference="none",
-                                     primary_variable_coordinates="unit", quasi_fermi_update_limit_V=0.0,
-                                     continuity_row_scaling={"enabled": False})
-            if options.compensated_population:
-                population_solver["compensated_population_state"] = True
-            if method != "poisson_only":
-                if not math_cfg["rel_err_control"]:
-                    raise DeckEmitError("E407", detail="PN2D population stopping requires RelErrControl")
-                update = population_metric(math_cfg, pn2d=True)
-                population_solver.update(method="newton", warm_start=True,
-                                         population_stopping_rule="native_approx",
-                                         population_update_convergence=update)
-                if line_damping == 1.0 and not_damped >= population_solver["max_iter"]:
-                    population_solver["line_search"] = False
-                    _decision(decisions, "LineSearchDamping/NotDamped", [line_damping, not_damped],
-                              "solver.line_search", False, "Use undamped Newton for this CMD stage", stage=index)
-                for gate in ("carrier_row_convergence", "global_continuity_closure"):
-                    population_solver.setdefault(gate, {})["mode"] = "report"
-                if "block_absolute_convergence" in population_solver:
-                    population_solver["block_absolute_convergence"]["mode"] = "report"
-                _decision(decisions, "RelErrControl", True, "solver.population_update_convergence", update,
-                          "Use the CMD relative update threshold; native RhsMin mapping is unavailable on PN2D",
-                          stage=index)
-            if entry["kind"] == "sweep" and method == "poisson_only":
-                raise DeckEmitError("E407", detail="PN2D population sweep requires coupled continuity equations")
-            _decision(decisions, "PN2D population", True, "solver.primary_variable_coordinates", "unit",
-                      "Scale the primary potential and concentrations with the existing Unit references", stage=index)
-            mobility = population_solver["mobility"]
-            avalanche = population_solver["impact_ionization"]
-            qualified_recipe = (options.compensated_population
-                    and not (use_sidecar and set(sidecar) & {
-                        "solver", "mesh_geometry", "avalanche_current_support_profile",
-                        "high_field_gradient_discretization"})
-                    and population_solver.get("bandgap_narrowing", {}).get("model") == "old_slotboom"
-                    and mobility["model"] == "masetti_field"
-                    and mobility.get("high_field_driving_force") == "quasi_fermi_gradient"
-                    and avalanche["model"] == "van_overstraeten"
-                    and avalanche.get("driving_force") == "quasi_fermi_gradient"
-                    and not math_cfg.get("aval_postprocessing")
-                    and population_solver.get("arithmetic_precision", "double") == "double")
-            if options.compensated_population and avalanche["model"] != "none" and not mesh["qualification"]["non_obtuse"]:
-                if not (qualified_recipe and options.pn2d_obtuse_qualification):
-                    raise DeckEmitError(
-                        "E407", detail="Compensated PN2D avalanche requires a non-obtuse mesh or a qualified obtuse input")
-            if qualified_recipe:
-                profile = PN2D_OBTUSE_PROFILE if options.pn2d_obtuse_qualification else "element_edge_sg_gss_laux"
-                bundle = _apply_avalanche_profile(deck, profile, math_cfg)
-                mobility["high_field_gradient_discretization"] = "transport_cell_vector"
-                reason = (f"Apply the qualified assembled-edge bundle for {options.pn2d_obtuse_qualification}"
-                          if options.pn2d_obtuse_qualification
-                          else "Apply the complete qualified bundle on the non-obtuse mesh")
-                _decision(decisions, "PN2D GradQF avalanche", profile,
-                          "solver.impact_ionization + mesh_geometry", bundle,
-                          reason, stage=index)
+            apply_pn2d_population(stage, contacts=contacts, mesh=mesh, current=current,
+                                  options=options, sidecar=sidecar if use_sidecar else None)
         solver = deck["solver"]
         if solver.get("state_variables") == "potential_density":
             solver.setdefault("coupled_operator", "legacy")
@@ -983,37 +786,10 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         if sidecar and kind == "load" and deck["solver"]["method"] != "frozen_state":
             raise DeckEmitError("E409", file="sidecar", detail="Load must retain frozen_state")
         if wide_stage_controls and not current:
-            control_keys = ("start", "stop", "step", "initial_step", "min_step", "max_step",
-                            "growth_factor", "shrink_factor")
-            decimal_sweep = {key: str(_decimal(sweep[key])) for key in control_keys if key in sweep}
-            if "external_circuit" in sweep:
-                decimal_sweep["resistance_ohm_um"] = str(_decimal(sweep["external_circuit"]["resistance_ohm_um"]))
-            temperature = deck["solver"].get("temperature_K", 300)
-            command_temperature = ir["physics"].get("temperature_K")
-            if isinstance(command_temperature, SourceNumber) and temperature == command_temperature:
-                temperature = command_temperature
-            decimal_solver = {"temperature_K": str(_decimal(temperature))}
-            if slot_profile and (kind == "initial" or fixed_slot_bias) and method == "newton":
-                update = deck["solver"].get("population_update_convergence", {})
-                references = {key: str(_decimal(update[key]))
-                              for key in ("potential_reference_V", "electron_reference_cm3", "hole_reference_cm3")
-                              if key in update}
-                if references:
-                    decimal_solver["population_update_convergence"] = references
-            if slot_context and slot_context.get("source_coefficients"):
-                decimal_solver["slot_source_coefficients"] = slot_context["source_coefficients"]
-                deck["solver"]["extended80_stage_profile"] = slot_profile
-            if slot_idvd_population:
-                decimal_solver["slot_source_coefficients"] = _slot_idvd_coefficients(report, temperature)
-                deck["solver"]["extended80_stage_profile"] = slot_profile
-            deck["decimal_stage_controls"] = {
-                "contacts": {item["name"]: str(_decimal(item["bias"])) for item in deck["contacts"]},
-                "sweep": decimal_sweep,
-                "solver": decimal_solver,
-            }
-            for key in ("bias_points", "vtk_bias_points"):
-                if key in sweep:
-                    decimal_sweep[key] = [str(_decimal(value)) for value in sweep[key]]
+            emit_decimal_controls(
+                stage, ir["physics"].get("temperature_K"), slot_profile=slot_profile,
+                fixed_slot_bias=fixed_slot_bias, slot_context=slot_context,
+                slot_idvd_population=slot_idvd_population, report=report)
         plan["stages"].append(entry)
         decks.append(deck)
     if not decks:

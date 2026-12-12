@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import dataclass
 from decimal import Decimal
 import math
 
@@ -49,3 +50,25 @@ def _decision(decisions: list, keyword: str, value: object, key: str | None,
     if stage is not None:
         entry["stage"] = stage
     decisions.append(entry)
+
+
+@dataclass(frozen=True)
+class StageControls:
+    """Inputs for one stage, in effect before any profile overrides.
+
+    The deck, plan entry and decisions are shared output objects. Keep the
+    original CMD equation set and method available after a solver override.
+    """
+    deck: dict
+    entry: dict
+    decisions: list
+    math_cfg: dict
+    kind: str
+    method: str
+    cmd_iterations: int
+    line_damping: float
+    not_damped: int
+
+    @property
+    def index(self) -> int:
+        return self.entry["index"]
