@@ -456,6 +456,14 @@ inspection, including generated paths and output formatting. State archives
 and diagnostics remain available for separate fixed-state analysis. Keep
 these recordings private and outside version control.
 
+When comparing different invocations, retain the original profile name
+and command arguments. BJT M1 now uses `--population-linear-defect eft`.
+The ABA and voltage-to-current tests request `--coupled-operator tri3_qf`,
+`--basic-state-plot` and `--diagnostic solver-history` explicitly. The old
+profile names still resolve. The comparator treats profile identity as
+part of the run. Compare deck, curve, field and state data separately
+when qualifying a migration from named to explicit controls.
+
 The recorder saves stage threads and selected runtime controls in
 `numerical_environment.json`. Match `VELA_LINEAR_THREADS`, `MKL_THREADING_LAYER`,
 `MKL_CBWR`, `MKL_DYNAMIC` and `OMP_DYNAMIC` when reproducing a run. In particular,

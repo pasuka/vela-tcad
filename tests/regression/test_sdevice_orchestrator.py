@@ -570,6 +570,12 @@ raise SystemExit(code)
             with self.subTest(constants=expected):
                 self.assert_exit(0, self.call(str(self.cmd), "--check", "--allow-lossy",
                                                    "--numerics-profile", "bvmethods-method-v1", *args))
+                old = {p.name: p.read_bytes() for p in self.work.glob("simulation_stage*.json")}
+                self.assertTrue(old)
+                self.assert_exit(0, self.call(str(self.cmd), "--check", "--allow-lossy",
+                                               "--coupled-operator", "tri3_qf", "--basic-state-plot",
+                                               "--diagnostic", "solver-history", *args))
+                self.assertEqual(old, {p.name: p.read_bytes() for p in self.work.glob("simulation_stage*.json")})
                 report = json.loads((self.work / "materials_report.json").read_text())
                 deck = json.loads((self.work / "simulation_stage01.json").read_text())
                 self.assertEqual(report.get("physical_constants_profile", "codata2018"), expected)

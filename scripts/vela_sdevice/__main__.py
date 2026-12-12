@@ -113,6 +113,10 @@ def main(argv=None):
                           help="Select versioned numerical controls used by a qualified case")
     controls.add_argument("--vela-config", type=Path, metavar="FILE",
                           help="Explicit numerical overrides for development (v1 schema)")
+    controls.add_argument("--coupled-operator", choices=("tri3_qf",),
+                          help="Select the qualified Tri3 operator with quasi-Fermi currents")
+    device.add_argument("--basic-state-plot", action="store_true",
+                        help="Limit Tri3 output to potential, carrier densities, space charge and doping")
     device.add_argument("--population-linear-defect", choices=("eft", "mp100"),
                         help="Evaluate the linear defect for legacy Unit population Newton stages")
     device.add_argument("--field-snapshot", metavar="STAGE:VOLTAGES", action="append", default=[],

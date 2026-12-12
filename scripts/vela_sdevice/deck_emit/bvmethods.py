@@ -2,9 +2,10 @@
 from __future__ import annotations
 import math
 
+from ..numerical_profiles import BASIC_STATE_FIELDS
 from .strategies import supports_bvmethods_physics
 
-STATE_FIELDS = {"ElectrostaticPotential", "eDensity", "hDensity", "SpaceCharge", "DopingConcentration"}
+STATE_FIELDS = frozenset(BASIC_STATE_FIELDS)
 GEOMETRY = {"node_volume_policy": "barycentric", "require_non_obtuse": False,
             "poisson_permittivity_policy": "cell_material", "cell_box_policy": "delaunay_transfer"}
 

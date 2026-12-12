@@ -4,7 +4,7 @@ import json
 import math
 
 from ..cmd_parser.syntax import SourceNumber
-from ..numerical_profiles import PROFILES
+from ..numerical_profiles import PROFILES, tri3_qf_controls
 
 
 SCHEMA = "vela.sdevice_sidecar.v1"
@@ -23,8 +23,18 @@ def _fingerprint_value(value):
 def resolve_configuration(options):
     profile = getattr(options, "numerics_profile", None)
     path = getattr(options, "vela_config", None)
+    operator = getattr(options, "coupled_operator", None)
+    basic_state = getattr(options, "basic_state_plot", False)
+    if basic_state and not operator:
+        raise ValueError("--basic-state-plot requires --coupled-operator tri3_qf")
     source = {}
-    if path is not None:
+    if operator is not None:
+        if operator != "tri3_qf" or profile or path or getattr(options, "pn2d_population", False):
+            raise ValueError("Expected a standalone tri3_qf operator selection")
+        history = "solver-history" in getattr(options, "diagnostic", ())
+        overrides = tri3_qf_controls(basic_state=basic_state, history=history)
+        source.update(coupled_operator=operator, basic_state_plot=basic_state, solver_history=history)
+    elif path is not None:
         path = path.resolve(strict=True)
         data = path.read_bytes()
         source.update(path=str(path), source_sha256=sha256(data).hexdigest())
@@ -38,7 +48,7 @@ def resolve_configuration(options):
         overrides = {}
 
     if reference := getattr(options, "slot_reference_deck", None):
-        if profile or path or getattr(options, "pn2d_population", False):
+        if profile or path or operator or getattr(options, "pn2d_population", False):
             raise ValueError("SLOT binding cannot be combined with numerical overrides or PN2D")
         slot = {"reference_deck": str(reference), "dfise_grid": str(options.slot_dfise_grid),
                 "parameter_sha256": options.slot_parameter_sha256}

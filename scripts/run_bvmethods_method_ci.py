@@ -201,7 +201,8 @@ def main():
                        MKL_THREADING_LAYER="SEQUENTIAL", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
             command = [str(launcher), "--physical-constants-profile", "sentaurus_u2022_12",
                        "--threads", "1", "--allow-lossy", "--exit-on-failure",
-                       "--numerics-profile", "bvmethods-method-v1", "run.cmd"]
+                       "--coupled-operator", "tri3_qf", "--basic-state-plot",
+                       "--diagnostic", "solver-history", "run.cmd"]
             if args.tdr_format:
                 command.extend(("--tdr-format", args.tdr_format))
             with (out / "launch.log").open("w", encoding="utf-8") as log:

@@ -3,6 +3,19 @@
 import json
 
 
+BASIC_STATE_FIELDS = ("ElectrostaticPotential", "eDensity", "hDensity", "SpaceCharge", "DopingConcentration")
+
+
+def tri3_qf_controls(*, basic_state=False, history=False):
+    """Independent operator, output and diagnostic choices for the Tri3 path."""
+    controls = {"schema": "vela.sdevice_sidecar.v1", "bvmethods_operator_profile": "bvmethods_tri3_qf"}
+    if basic_state:
+        controls["sweep"] = {"vtk_fields": list(BASIC_STATE_FIELDS)}
+    if history:
+        controls["solver"] = {"diagnostics": True, "diagnostic_history": True}
+    return controls
+
+
 def _transport_dd(*, gate=False, deep_off=False):
     solver = {"method": "newton", "warm_start": True, "line_search": True}
     if deep_off:
@@ -190,23 +203,7 @@ PROFILES = {
     }
   }
 }""",
-    "bvmethods-method-v1": """{
-  "schema": "vela.sdevice_sidecar.v1",
-  "bvmethods_operator_profile": "bvmethods_tri3_qf",
-  "sweep": {
-    "vtk_fields": [
-      "ElectrostaticPotential",
-      "eDensity",
-      "hDensity",
-      "SpaceCharge",
-      "DopingConcentration"
-    ]
-  },
-  "solver": {
-    "diagnostics": true,
-    "diagnostic_history": true
-  }
-}""",
+    "bvmethods-method-v1": json.dumps(tri3_qf_controls(basic_state=True, history=True), indent=2),
     "singledevice-idvg-v1": _transport_dg(single_device=True),
     "transport-idvd-v1": _transport_dd(),
     "transport-dg-idvd-v1": _transport_dg(),

@@ -139,6 +139,29 @@ class NumericalStrategyTests(unittest.TestCase):
                 _, source, _ = resolve_configuration(SimpleNamespace(numerics_profile=name))
                 self.assertEqual(source["effective_sha256"], fingerprint)
 
+    def test_tri3_operator_is_independent_of_plot_and_history(self):
+        def selected(**kwargs):
+            return resolve_configuration(SimpleNamespace(coupled_operator="tri3_qf", **kwargs))
+
+        operator, _, _ = selected()
+        self.assertEqual(operator, {"schema": "vela.sdevice_sidecar.v1",
+                                    "bvmethods_operator_profile": "bvmethods_tri3_qf"})
+        self.assertNotIn("sweep", selected(diagnostic=["solver-history"])[0])
+        self.assertNotIn("solver", selected(basic_state_plot=True)[0])
+        complete, source, _ = selected(basic_state_plot=True, diagnostic=["solver-history"])
+        legacy, archived, _ = resolve_configuration(SimpleNamespace(numerics_profile="bvmethods-method-v1"))
+        self.assertEqual(json.dumps(complete), json.dumps(legacy))
+        self.assertEqual(source["effective_sha256"], archived["effective_sha256"])
+        self.assertNotIn("profile", source)
+        complete["sweep"]["vtk_fields"].clear()
+        self.assertEqual(selected(basic_state_plot=True)[0]["sweep"], legacy["sweep"])
+        with self.assertRaisesRegex(ValueError, "requires"):
+            resolve_configuration(SimpleNamespace(basic_state_plot=True))
+        for conflict in (dict(pn2d_population=True), dict(slot_reference_deck="grid.json"),
+                         dict(numerics_profile="bjt-m1-v1"), dict(vela_config="custom.json")):
+            with self.assertRaises(ValueError):
+                selected(**conflict)
+
     def test_dg_controls_are_local_to_one_invocation(self):
         options = SimpleNamespace(numerics_profile="transport-dg-idvg-v1", dg_coupling="monolithic_box")
         changed, _, _ = resolve_configuration(options)

@@ -850,6 +850,14 @@ Newton numerical and geometry controls added for explicit validation profiles:
   solve each correction with the same row weights, configured L2 row/column
   equilibration and backend. This does not
   alter nonlinear acceptance criteria or enable refinement in other solvers.
+- `sd-sim --coupled-operator tri3_qf` explicitly selects the existing
+  `bvmethods_tri3_qf` operator and its qualified geometry. The same
+  checks on Physics, Math and boundary control apply as for the archived
+  profile. The operator alone leaves the requested Plot list in place
+  and rejects unsupported fields. Add `--basic-state-plot` to explicitly
+  restrict it to potential, carrier densities, space charge and doping.
+  `--diagnostic solver-history` requests Newton diagnostics separately.
+  The three settings together reproduce `bvmethods-method-v1`.
 - For a double-precision silicon voltage run with two distinct ohmic
   contacts, `sd-sim --two-terminal-population` requests Unit population
   coordinates, the CMD relative update criterion and Newton-based bias
