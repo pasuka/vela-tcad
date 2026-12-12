@@ -1,4 +1,5 @@
 """The baseline reader must fail closed on missing runs and corrupt artifacts."""
+import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -8,6 +9,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from compare_sdevice_baselines import compare
 from sdevice_baseline import capture, digest
+from compare_sdevice_states import compare as compare_states, snapshot
 
 
 class RecordingTests(unittest.TestCase):
@@ -72,3 +74,62 @@ class RecordingTests(unittest.TestCase):
         next(self.right.glob("*/*/stage00.csv")).write_text("truncated\n")
         with self.assertRaisesRegex(ValueError, "Invalid csv"):
             compare(self.left, self.right, self.inventory)
+
+
+@unittest.skipUnless(importlib.util.find_spec("h5py"), "optional state comparison requires h5py")
+class StateComparisonTests(unittest.TestCase):
+    def setUp(self):
+        import h5py
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.left, self.right, self.output = root / "left", root / "right", root / "results"
+        for side in (self.left, self.right):
+            run = side / "case" / side.name
+            run.mkdir(parents=True)
+            (run / "baseline.json").write_text(json.dumps({
+                "inputs": {"cmd": "a", "grid": "b"}, "profile": None,
+                "linear_solver_override": "umfpack", "exit_code": 0, "stages": [{"index": 0}]}))
+            (run / "stage_plan.json").write_text(json.dumps({
+                "stages": [{"output_state": "stage00.h5"}]}))
+            (run / "run_manifest.json").write_text(side.name)
+            with h5py.File(run / "stage00.h5", "w") as archive:
+                archive.attrs["path"] = str(run)
+                archive.create_dataset("fields/psi", data=[0.1, -0.2], dtype="<f8")
+                archive.create_dataset("state_words", data=[2**63], dtype="<u8")
+            (run / "stage00_terminal_balance.csv").write_text("balance\n0\n")
+            (run / "stage00_runner.log").write_text(
+                f"[{side.name}] [info] solve_trace: index=0 iterations=3\n")
+        self.run_dir = self.right / "case" / self.right.name
+
+    def test_matches_arrays_and_trace_payload_across_relocations(self):
+        result = compare_states(snapshot(self.left, self.left), snapshot(self.right, self.right),
+                                self.output)
+        self.assertEqual((result["archives"], result["state"], result["csv"]), (1, 2, 1))
+        self.assertEqual(result["solve_trace"], 1)
+
+    def test_rejects_one_low_bit_even_with_identical_curves(self):
+        import h5py
+
+        with h5py.File(self.run_dir / "stage00.h5", "r+") as archive:
+            archive["state_words"][0] = 2**63 + 1
+        with self.assertRaisesRegex(ValueError, "artifacts differ"):
+            compare_states(snapshot(self.left), snapshot(self.right), self.output)
+        self.assertEqual(json.loads((self.output / "summary.json").read_text())["state_different"], 1)
+
+    def test_rejects_missing_diagnostic_and_changed_iteration(self):
+        (self.run_dir / "stage00_terminal_balance.csv").unlink()
+        (self.run_dir / "stage00_runner.log").write_text("solve_trace: index=0 iterations=4\n")
+        with self.assertRaisesRegex(ValueError, "artifacts differ"):
+            compare_states(snapshot(self.left, self.left), snapshot(self.right, self.right), self.output)
+        summary = json.loads((self.output / "summary.json").read_text())
+        self.assertEqual((summary["csv_different"], summary["trace_different"]), (1, 1))
+
+    def test_missing_state_or_empty_recording_cannot_pass(self):
+        plan = self.run_dir / "stage_plan.json"
+        plan.write_text(json.dumps({"stages": [{"output_state": "missing.h5"}]}))
+        with self.assertRaisesRegex(ValueError, "Missing or ambiguous state"):
+            snapshot(self.right)
+        with self.assertRaisesRegex(ValueError, "No recordings"):
+            snapshot(self.output)

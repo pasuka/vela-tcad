@@ -455,6 +455,30 @@ inspection, including generated paths and output formatting. State archives
 and diagnostics remain available for separate fixed-state analysis. Keep
 these recordings private and outside version control.
 
+For a stricter check, compare the stage state arrays and all CSVs retained
+by the recorder. This optional step needs `h5py` and a fresh report directory.
+Use the same pair of recording directories as above. Supply both dedicated
+build trees to also compare the solver traces still on disk.
+
+```bash
+python scripts/compare_sdevice_states.py "$before" "$after" "$new_report_dir" \
+  --trace-roots "$before_build" "$after_build"
+```
+
+Each command must have a unique identity within its CTest, based on input
+digests, profile and linear solver override. The check compares HDF5 dataset
+names, types, shapes and value bytes, including integer state words and low
+parts. Container layout and HDF5 attributes are outside this comparison.
+All top-level CSVs are compared byte for byte. Missing states, unmatched
+commands and ambiguous identities fail the check.
+
+Omit `--trace-roots` when intermediate runner logs were removed. With this
+option, each retained stage log must match the recorded manifest on its own
+side. The report compares ordered solve, step control, external circuit,
+Newton and density-gradient messages without logger prefixes. Check
+`traced_commands` and `trace` in `summary.json` for actual coverage. A matching
+subset cannot establish equality of unrecorded iterations.
+
 ### DG reference tests
 
 The CMake options below are off by default for local configurations. The
