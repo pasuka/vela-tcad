@@ -2170,6 +2170,11 @@ set_tests_properties(schottky_reference_workflow PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 vela_set_windows_msys2_test_path(schottky_reference_workflow)
 
+add_test(NAME sdevice_baseline_tools
+    COMMAND ${Python3_EXECUTABLE} -m unittest tests.regression.test_sdevice_baseline)
+set_tests_properties(sdevice_baseline_tools PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+vela_set_windows_msys2_test_path(sdevice_baseline_tools)
+
 add_test(NAME sdevice_deck_emit
     COMMAND ${Python3_EXECUTABLE} -m unittest tests.regression.test_sdevice_deck_emit)
 set_tests_properties(sdevice_deck_emit PROPERTIES

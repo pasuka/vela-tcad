@@ -32,7 +32,7 @@ from ..output_metadata import vtu_metadata
 from .extended_stage import control_decimal, read_accepted_extended_stage, verify_extended_stage_parent
 from .arithmetic_input import collect_effective_doping, collect_input, collect_slot_input
 from .slot_ialmob import bind_slot_stage_inputs, check_slot_effective_doping, stage_slot_decimal_material
-from .pn2d_obtuse import classify as classify_pn2d_obtuse
+from .pn2d_obtuse import allow_obtuse_reference, classify as classify_pn2d_obtuse
 from .support import RunError, RunLock, write_json
 
 
@@ -302,10 +302,8 @@ class DeviceRun:
             if not slot_context:
                 is_obtuse_reference, obtuse_case = classify_pn2d_obtuse(
                     self.ir["source"]["sha256"], grid_path, parameter_path, default_models_par_path(), mesh,
-                    allow_reference=(precision == "double" and constants_profile == "sentaurus_u2022_12"
-                        and default_par is None and mode == "auto" and not registry
-                        and (sidecar is None or (isinstance(sidecar, dict)
-                            and set(sidecar) <= {"schema", "description", "stage_vtk_bias_points"}))))
+                    allow_reference=allow_obtuse_reference(precision, constants_profile, default_par,
+                                                            mode, registry, sidecar))
                 if is_obtuse_reference and not obtuse_case:
                     raise RunError("E407", "PN2D BV obtuse input does not match a qualified CMD/GRD/DAT/PAR set")
                 if obtuse_case:

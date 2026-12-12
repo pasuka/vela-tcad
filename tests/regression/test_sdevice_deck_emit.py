@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 REPO = Path(__file__).resolve().parents[2]
@@ -20,6 +21,9 @@ from vela_sdevice.deck_emit import (DeckEmitError, EmitOptions, TDR_FIELDS, emit
 from vela_sdevice.materials import (active_models_from_ir, default_models_par_path,
                                    emit_materials, write_materials)
 from vela_sdevice import schema_validator as sv
+from vela_sdevice.orchestrator.configuration import PROFILES, resolve_configuration
+from vela_sdevice.orchestrator.pn2d_obtuse import allow_obtuse_reference
+from vela_sdevice.deck_emit.strategies import select_voltage_strategies
 from vela_sdevice.orchestrator import (
     _apply_slot_idvd_bgn_default, _is_slot_idvd_profile, _slot_idvd_ohmic_polarity,
 )
@@ -75,6 +79,66 @@ def emit(ir: dict, **kwargs):
         materials_report=report,
         work_dir="device_vela", cmd_basename=ir["source"]["path"],
         cmd_sha256=ir["source"]["sha256"], options=kwargs.pop("options", EmitOptions(allow_lossy=True)), **kwargs)
+
+
+class NumericalStrategyTests(unittest.TestCase):
+    def test_frozen_effective_profiles_including_decimal_tokens(self):
+        # Effective configurations at 5a1386e5, before factoring the presets.
+        expected = {
+            "bjt-m1-v1": "76669534b8ac70dd78b82cafcc04b7f633dddcb7aa2f7b95ffd80aa8ff1e58f1",
+            "bjt-m0-v1": "8a7860f221d872d1e4e4286d4d300579c78084939a9d3f07d3a33a021e28f5b3",
+            "bjt-current-bc-v1": "95adff7c32a9e0775d2a7bfb519f0bbea8bb9f52f3fde0cd0a6556a511368c85",
+            "bvmethods-method-v1": "a615827c8173209a23706667de05f76d738f0eec245bb0258dac30afe24f37fb",
+            "singledevice-idvg-v1": "d3c3f3f1f217f32c55dbd8b212d1c076900b98572b760b80f2bfef594462c1c0",
+            "transport-idvd-v1": "627b8b7ba0cbe30f98ad43d8647ad034384ac2ec178535717f8046d10479567b",
+            "transport-dg-idvd-v1": "c8d25fd9324c1a42ff1b09c6f824f493ad2d4c2b7cf25dee7a7518ce00a96de1",
+            "transport-idvg-v1": "a877884aa6cb6f198378438edd3857bf0e18504be39f23f35e310c3d6056773a",
+            "transport-deep-off-v1": "6ce8f431bea1815a7e3590ac7e65a85020ce238245a01223b3db19507238eeba",
+            "transport-dg-idvg-v1": "3d7f2513b54b7a1ca3434b4b9137f5240d06f489515b25d36c55539a0dbf78f7",
+            "pn2d-bv-legacy-v1": "107ce016e36d52e94c9fcb4caefccb2e4618ba98019c73bd30721ad9b4b0640b",
+            "pn2d-bv-compensated-v1": "3eb47ec45f95ecbbdb1006cec389b0bd9e0ec80668ff548df24e94b9c8719c0a",
+            "singledevice-idvg-workbench-v1": "da68f784001ae5791e69ab1d228a950e7d4ad3dde9ecabaac71b136253643f1b"
+        }
+        self.assertEqual(set(PROFILES), set(expected))
+        for name, fingerprint in expected.items():
+            with self.subTest(profile=name):
+                _, source, _ = resolve_configuration(SimpleNamespace(numerics_profile=name))
+                self.assertEqual(source["effective_sha256"], fingerprint)
+
+    def test_dg_controls_are_local_to_one_invocation(self):
+        options = SimpleNamespace(numerics_profile="transport-dg-idvg-v1", dg_coupling="monolithic_box")
+        changed, _, _ = resolve_configuration(options)
+        options.dg_coupling = "outer"
+        original, _, _ = resolve_configuration(options)
+        self.assertEqual(changed["solver"]["electron_quantum_potential"]["coupling_mode"], "monolithic_box")
+        self.assertNotIn("coupling_mode", original["solver"]["electron_quantum_potential"])
+        self.assertNotIn("electron_quantum_potential", json.loads(PROFILES["transport-idvg-v1"])["solver"])
+
+    def test_population_selection_requires_supported_physics_and_voltage_control(self):
+        sweep = {"kind": "sweep", "goal": {"voltage_V": 1, "contact": "renamed"},
+                 "equations": ["Poisson", "Electron", "Hole"]}
+        ir = {"stages": [sweep], "electrodes": [], "math": {"rel_err_control": True, "aval_derivatives": False}}
+        solver = {"mobility": {"model": "constant"}, "impact_ionization": {"model": "none"},
+                  "recombination": ["srh"]}
+        contacts = [{"name": "renamed", "type": "schottky"}, {"name": "bulk", "type": "ohmic"}]
+
+        def selection():
+            return select_voltage_strategies(
+                ir, solver, {"materials": ["Si"]}, contacts, set(), interface_parallel_hfs=False,
+                pn2d_population=False, slot_context=None, sidecar=None).population
+
+        self.assertEqual(selection(), "thermionic silicon diode")
+        sweep["current_mode_contacts"] = ["bulk"]
+        self.assertIsNone(selection())
+        sweep["current_mode_contacts"] = []
+        solver["recombination"].append("auger")
+        self.assertIsNone(selection())
+
+    def test_obtuse_reference_does_not_allow_solver_overrides(self):
+        args = ("double", "sentaurus_u2022_12", None, "auto", [])
+        self.assertTrue(allow_obtuse_reference(*args, {"stage_vtk_bias_points": {"1": [-1]}}))
+        self.assertFalse(allow_obtuse_reference(*args, {"solver": {}}))
+        self.assertFalse(allow_obtuse_reference("extended80", *args[1:], None))
 
 
 class DeckEmitterTests(unittest.TestCase):

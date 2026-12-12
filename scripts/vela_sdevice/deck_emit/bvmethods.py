@@ -2,6 +2,8 @@
 from __future__ import annotations
 import math
 
+from .strategies import supports_bvmethods_physics
+
 STATE_FIELDS = {"ElectrostaticPotential", "eDensity", "hDensity", "SpaceCharge", "DopingConcentration"}
 GEOMETRY = {"node_volume_policy": "barycentric", "require_non_obtuse": False,
             "poisson_permittivity_policy": "cell_material", "cell_box_policy": "delaunay_transfer"}
@@ -28,16 +30,7 @@ def apply_bvmethods_profile(deck, ir, stage, sidecar, *, source_stage=None, init
     poisson_aba = (aba and mobility["model"] == "constant" and
                    avalanche.get("driving_force") == "electric_field" and not solver.get("recombination"))
     coupled_aba = aba and math_config.get("aval_postprocessing", False)
-    if (solver.get("carrier_statistics", {}).get("model") != "fermi_dirac" or
-            avalanche["model"] != "van_overstraeten" or
-            solver.get("band_to_band", {}).get("model", "none") != "none" or
-            set(solver.get("recombination", [])) - {"srh"} or
-            solver["temperature_K"] != 300 or not math_config["aval_derivatives"] or
-            (not poisson_aba and
-             (mobility["model"] != "masetti_field_lombardi" or
-              mobility.get("high_field_driving_force") != "quasi_fermi_gradient" or
-              solver.get("bandgap_narrowing", {}).get("model") != "old_slotboom" or
-              avalanche.get("driving_force") != "quasi_fermi_gradient"))):
+    if not supports_bvmethods_physics(solver, math_config, poisson_aba=poisson_aba):
         raise ValueError("BVMethods profile requires classical 300 K Fermi/OldSlotboom, Masetti/Enormal/GradQF, SRH and GradQF VanOverstraeten with AvalDerivatives; BTBT is unsupported")
     requested = sidecar.get("solver", {})
     if requested.get("quasi_fermi_reference", "none") != "none" or requested.get("continuity_row_scaling", {}).get("enabled", False):

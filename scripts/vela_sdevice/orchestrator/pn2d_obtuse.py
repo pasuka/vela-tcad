@@ -20,6 +20,14 @@ def _checksum(path, imported_sha=None):
     return sha256(data.replace(b"\r\n", b"\n")).hexdigest()
 
 
+def allow_obtuse_reference(precision, constants_profile, default_par, mode, registry, sidecar):
+    """Only field output controls may accompany the two pinned reference meshes."""
+    return (precision == "double" and constants_profile == "sentaurus_u2022_12"
+            and default_par is None and mode == "auto" and not registry
+            and (sidecar is None or (isinstance(sidecar, dict)
+                 and set(sidecar) <= {"schema", "description", "stage_vtk_bias_points"})))
+
+
 def classify(cmd_sha, grid, parameter, defaults, mesh, *, allow_reference):
     """Return whether this is the reference CMD and its qualified mesh ID."""
     if mesh["qualification"]["non_obtuse"] or cmd_sha != _CMD:

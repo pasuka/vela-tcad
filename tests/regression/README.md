@@ -404,6 +404,57 @@ for fresh `sentaurus_u2022_12` builds with oneMKL PARDISO. Its 21 comparison
 points use unit-scaled electrostatic potential and carrier concentrations,
 with compensated state arithmetic on the three deep-off points.
 
+### Comparing two SDevice frontends
+
+Use [the baseline recorder](../../scripts/sdevice_baseline.py) for a pair of
+isolated builds with the same solver, material inputs, constants, backend,
+thread settings and CTest options. The recorder retains intermediate files.
+It forwards check-only invocations without counting them as numerical runs.
+Each successful CMD gets a separate directory, including multiple commands
+within a single CTest. Use fresh output directories for each trial.
+
+The following Bash fragment runs once per build. Set `build` to a configured
+build directory, `records` to a fresh absolute output directory and `tools`
+to the checkout containing the recorder. This lets the unchanged reference
+use the same recorder. Use a dedicated build because the project include
+setting persists in its CMake cache.
+
+```bash
+set -euo pipefail
+cmake -S . -B "$build" -DCMAKE_PROJECT_INCLUDE="$tools/cmake/SDeviceBaseline.cmake"
+cmake --build "$build" --target sd-sim vela_example_runner vela_example_runner_extended80
+mkdir "$records"
+export VELA_BASELINE_DIR="$records"
+export VELA_BASELINE_ARCHIVE="$(realpath "$build/bin/vela_sdevice.pyz")"
+export VELA_SDEVICE_PYZ="$tools/scripts/sdevice_baseline.py"
+cases='^(pn2d_ci_|bvmethods_ci_|reference_u2022_|slot_ldmos_.*_sdevice$|trenchgate_igbt_.*_sdevice$)'
+ctest --test-dir "$build" -R "$cases" -E '^pn2d_ci_sde$' --show-only=json-v1 > "$records/inventory.json"
+ctest --test-dir "$build" -R "$cases" -E '^pn2d_ci_sde$' --no-tests=error --output-on-failure
+unset VELA_BASELINE_DIR VELA_BASELINE_ARCHIVE VELA_SDEVICE_PYZ
+```
+
+Keep both CTest exit codes and review skipped tests. Check that the inventory
+contains the intended cases. Registration depends on enabled options.
+Compare the two record directories using the reference inventory.
+
+```bash
+python scripts/compare_sdevice_baselines.py "$before" "$after" "$before/inventory.json" "$report"
+```
+
+The comparison requires matching invocation counts, recorded input digests,
+solver settings, per-stage decks, accepted counts, voltage endpoints, raw
+stage CSVs and final VTU. It reports missing, unexpected or changed cases and
+rejects damaged captures. For SLOT, temporary directories vary between runs.
+The separate `relocated_inputs` result requires each geometry path to match
+the recorded binding. The comparison substitutes its role and SHA-256 digest
+for only that JSON string and checks every remaining byte. The original
+deck digests remain in the report. The linear solver override records the request.
+Check the build and solver logs for actual runtime availability. CTest
+retains its existing physical reference checks. A byte difference requires
+inspection, including generated paths and output formatting. State archives
+and diagnostics remain available for separate fixed-state analysis. Keep
+these recordings private and outside version control.
+
 ### DG reference tests
 
 The CMake options below are off by default for local configurations. The
