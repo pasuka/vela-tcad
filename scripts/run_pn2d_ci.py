@@ -78,11 +78,19 @@ def field_snapshot_arguments(case, spec, branch):
             for argument in ('--field-snapshot', f"{stage}:{','.join(map(str, biases))}")]
 
 
-def sdevice_arguments(deck, compensated, *, variant_diagnostics=False):
+def uses_mixed_precision(spec, experiment):
+    if experiment is None:
+        return False
+    controls = spec['sentaurus_numerics_by_stage'].get(experiment['stage'], {})
+    return controls.get('sentaurus_precision_bits', spec['meshes']['M3'].get('sentaurus_precision_bits')) is not None
+
+
+def sdevice_arguments(deck, compensated, *, variant_diagnostics=False, mixed_precision=False):
     args = ['--physical-constants-profile', 'sentaurus_u2022_12',
             '--threads', '1', '--allow-lossy', '--exit-on-failure']
     if compensated:
-        args.extend(('--pn2d-population', '--compensated-population'))
+        population = '--pn2d-population' if mixed_precision else '--two-terminal-population'
+        args.extend((population, '--compensated-population'))
     if variant_diagnostics:
         for diagnostic in ("terminal-balance", "continuity-balance", "transport"):
             args.extend(("--diagnostic", diagnostic))
@@ -90,8 +98,9 @@ def sdevice_arguments(deck, compensated, *, variant_diagnostics=False):
 
 
 def run_sdevice(launcher, output, deck, log, compensated, linear_solver, *,
-                variant_diagnostics=False, vtu_ascii=False, tdr_format=None, snapshots=()):
-    args = [str(launcher), *sdevice_arguments(deck, compensated, variant_diagnostics=variant_diagnostics)]
+                variant_diagnostics=False, vtu_ascii=False, tdr_format=None, snapshots=(), mixed_precision=False):
+    args = [str(launcher), *sdevice_arguments(deck, compensated, variant_diagnostics=variant_diagnostics,
+                                              mixed_precision=mixed_precision)]
     args.extend(snapshots)
     if vtu_ascii:
         args.append('--vtu-ascii')
@@ -258,6 +267,7 @@ def main():
             run, status, plan = run_sdevice(args.launcher.resolve(), output, deck, log,
                                             case != '0v', args.linear_solver, variant_diagnostics=not is_base,
                                             vtu_ascii=args.vtu_ascii, tdr_format=args.tdr_format,
+                                            mixed_precision=uses_mixed_precision(spec, experiment),
                                             snapshots=field_snapshot_arguments(case, spec, branch))
             if is_base:
                 result = compare_base(case, source, output / deck, run, status, plan)

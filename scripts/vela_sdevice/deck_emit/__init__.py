@@ -22,7 +22,7 @@ from .common import DeckEmitError, StageControls, _decimal, _decision, _finite
 from .math_controls import (apply_population_linear_defect, apply_precision, apply_stage_math,
                             emit_decimal_controls, record_math_decisions)
 from .physics import apply_interface_transport, emit_physics, v2_key
-from .profiles import (AVALANCHE_PROFILES, PN2D_OBTUSE_PROFILE, apply_pn2d_population,
+from .profiles import (AVALANCHE_PROFILES, PN2D_OBTUSE_PROFILE, apply_two_terminal_population,
                        apply_sidecar, apply_voltage_profile)
 from .slot import apply_extended_update, apply_idvd_controls, bind_load_line
 from .solve import _bias, _ordered_times, _voltage_steps, expand_times, group_stages
@@ -60,6 +60,7 @@ class EmitOptions:
     diagnostics: tuple[str, ...] = ()
     pn2d_obtuse_qualification: str | None = None
     population_linear_defect: str | None = None
+    two_terminal_population: bool = False
 
 
 @dataclass
@@ -240,8 +241,14 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     fixed_slot_bias = slot_profile in ("slot_population_fixed_bias_v1", _SLOT_IDVD_PROFILE)
     if not ir["verdict"]["accepted"]:
         raise DeckEmitError(ir["verdict"]["fatal_ids"][0], detail="rejected execution IR")
-    if options.compensated_population and not options.pn2d_population:
-        raise DeckEmitError("E407", detail="compensated population requires the PN2D population path")
+    two_terminal = options.two_terminal_population or options.pn2d_population
+    if options.compensated_population and not two_terminal:
+        raise DeckEmitError("E407", detail="compensated population requires a two-terminal population strategy")
+    if options.two_terminal_population:
+        if options.pn2d_population or options.pn2d_obtuse_qualification or slot_profile:
+            raise DeckEmitError("E407", detail="--two-terminal-population conflicts with PN2D or SLOT controls")
+        if ir["math"].get("arithmetic_precision", "double") != "double":
+            raise DeckEmitError("E407", detail="--two-terminal-population requires double precision")
     try:
         sv.validate(sv.load_schema(REPO / "schemas/vela.sentaurus_execution_ir.v2.schema.json"), ir)
         sv.validate(sv.load_schema(REPO / "schemas/vela.mesh_qualification.v1.schema.json"), mesh)
@@ -266,6 +273,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                      "srh_doping_dependence", "hole_quantum_potential", "arithmetic_precision",
                      "grad_qf_contact_field", "require_end_to_end_precision",
                      "auger_density_dependence"}
+        if options.two_terminal_population and set(sidecar) - {"schema", "description", "stage_vtk_bias_points"}:
+            raise DeckEmitError("E409", file="sidecar", detail="--two-terminal-population accepts field snapshots only")
         if protected.intersection(sidecar.get("solver", {})):
             raise DeckEmitError("E409", file="sidecar", detail="physical parameters and arithmetic precision belong to the cmd/par")
     decisions = []
@@ -341,7 +350,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                   "Convert terminal PLT currents from A/um to A using the specified width in micrometers")
     strategies = select_voltage_strategies(
         ir, solver, mesh, contacts, series_contacts, interface_parallel_hfs=interface_parallel_hfs,
-        pn2d_population=options.pn2d_population, slot_context=slot_context, sidecar=sidecar)
+        two_terminal=two_terminal, slot_context=slot_context, sidecar=sidecar)
     electron_initialization = strategies.electron_initialization
     split_electron_initialization = strategies.split_electron
     igbt_breakdown = strategies.igbt_breakdown
@@ -370,7 +379,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         solver["impact_ionization"].update(sg_bernoulli_reference_density_cm3="material_ni",
                                           sg_vertex_reference_length_um=1.0)
     record_math_decisions(math_cfg, source_stages, strategies, decisions,
-                          pn2d_population=options.pn2d_population,
+                          two_terminal=two_terminal,
                           slot_idvd_population=slot_idvd_population,
                           bvmethods_profile=(sidecar or {}).get("bvmethods_operator_profile"))
     threads = options.threads if options.threads is not None else math_cfg["number_of_threads"]
@@ -412,6 +421,9 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     wide_stage_controls = solver.get("arithmetic_precision") == "extended80"
     slot_load_line = wide_stage_controls and slot_profile == "slot_population_bvds_v1"
     groups = group_stages(source_stages, split_electron_initialization=split_electron_initialization)
+    if (slot_context or options.pn2d_obtuse_qualification) and options.population_linear_defect is not None:
+        raise DeckEmitError("E407", detail="Bound SLOT and qualified obtuse runs cannot override the linear defect")
+    defect_applied = False
     decks, snapshots = [], {}
     current_targets = {}
     statements = ir["solve"]["statements"]
@@ -693,9 +705,11 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                       "solver.coupled_operator", bundle,
                       "Use the qualified Tri3 population operator for this device and bias control",
                       "W207" if explicit_bvmethods else None, index)
-        if options.pn2d_population:
-            apply_pn2d_population(stage, contacts=contacts, mesh=mesh, current=current,
-                                  options=options, sidecar=sidecar if use_sidecar else None)
+        if two_terminal:
+            apply_two_terminal_population(stage, contacts=contacts, mesh=mesh, current=current,
+                                          options=options, sidecar=sidecar if use_sidecar else None)
+        if apply_population_linear_defect(stage, options.population_linear_defect):
+            defect_applied = True
         solver = deck["solver"]
         if solver.get("state_variables") == "potential_density":
             solver.setdefault("coupled_operator", "legacy")
@@ -703,7 +717,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         circuit = sweep.get("external_circuit")
         if circuit and not slot_context and circuit.get("solver", "nested_scalar") == "nested_scalar":
             sweep.setdefault("boundary_control", {})["adaptive_outer_continuation"] = True
-        sentaurus_steps = (options.pn2d_population or population_strategy or igbt_voltage_stage
+        sentaurus_steps = (two_terminal or population_strategy or igbt_voltage_stage
                            or (use_sidecar and sidecar.get("sentaurus_step_control")))
         if sentaurus_steps and entry.get("sweep", {}).get("mode") == "voltage":
             # Use the CMD Goal and requested output biases as the only
@@ -761,7 +775,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                       stage=index)
         if bank_rose_threshold is not None:
             schottky_bank_rose = (population_strategy == THERMIONIC and line_damping == 1
-                                  and not options.pn2d_population and not (use_sidecar and set(sidecar) & {
+                                  and not two_terminal and not (use_sidecar and set(sidecar) & {
                                       "solver", "sweep", "bvmethods_operator_profile"}))
             if not electron_stage and not schottky_bank_rose:
                 raise DeckEmitError("E120", detail="Bank-Rose requires the classical fixed-voltage Schottky "
@@ -795,9 +809,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         decks.append(deck)
     if not decks:
         raise DeckEmitError("E407", detail="no executable stages")
-    if (slot_context or options.pn2d_obtuse_qualification) and options.population_linear_defect is not None:
-        raise DeckEmitError("E407", detail="Bound SLOT and qualified obtuse runs cannot override the linear defect")
-    apply_population_linear_defect(decks, decisions, options.population_linear_defect)
+    if options.population_linear_defect is not None and not defect_applied:
+        raise DeckEmitError("E407", detail="--population-linear-defect requires a population Newton stage")
     if sidecar and any(i >= len(decks) for i in sidecar.get("apply_to", [])):
         raise DeckEmitError("E409", file="sidecar", detail="apply_to names an absent stage")
     if stage_reltols.keys() - {str(index) for index in range(len(decks))}:

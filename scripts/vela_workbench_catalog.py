@@ -64,7 +64,8 @@ def _stage_pn2d(catalog, reference, entries):
         pn2d.stage_inputs(source, inputs, deck, spec, experiment, branch)
         solver = "umfpack" if kind == "bv" or branch == "forward" else "sparselu"
         arguments = pn2d.sdevice_arguments(deck, compensated=kind != "0v",
-                                           variant_diagnostics=experiment is not None)
+                                           variant_diagnostics=experiment is not None,
+                                           mixed_precision=pn2d.uses_mixed_precision(spec, experiment))
         entries[key] = _entry(name, deck, key, arguments[:-1], solver, **shorthand)
 
 

@@ -56,8 +56,16 @@ tests](../tests/regression/test_sdevice_deck_emit.py) exercise this invariant.
 When extending [strategy selection](../scripts/vela_sdevice/deck_emit/strategies.py),
 base eligibility on the contacts, materials, physics, mesh and solve stages.
 
-Explicit controls still matter. The PN2D population options select coordinates
-and update controls. [Numerical profiles](../scripts/vela_sdevice/orchestrator/configuration.py)
+The explicit `--two-terminal-population` option selects density coordinates
+and update controls for a double-precision silicon voltage problem with two
+ohmic contacts. The roles follow the CMD and grid, including the electrode
+selected by each Goal. The PN2D compatibility option retains its original
+contact names and precision policy. See [the configuration schema](config_schema.md)
+for the selection limits. The optional `--population-linear-defect` is
+applied after all stages have selected their operators. It cannot enable a
+different coordinate system or override a conflicting configured method.
+
+Explicit controls still matter. [Numerical profiles](../scripts/vela_sdevice/orchestrator/configuration.py)
 can also change material or discretization settings. Bound SLOT IALMob inputs
 require their qualified reference deck, grid and parameter identities.
 Do not infer these choices from the CMD filename. Compare the [recorded

@@ -71,7 +71,7 @@ def _silicon_population(solver, contacts):
 
 
 def select_voltage_strategies(ir, solver, mesh, contacts, series_contacts, *,
-                              interface_parallel_hfs, pn2d_population, slot_context, sidecar):
+                              interface_parallel_hfs, two_terminal, slot_context, sidecar):
     source_stages = ir["stages"]
     math_cfg = ir["math"]
     voltage_sweeps = [stage for stage in source_stages if stage["kind"] == "sweep"]
@@ -97,7 +97,7 @@ def select_voltage_strategies(ir, solver, mesh, contacts, series_contacts, *,
         and not math_cfg.get("compute_ionization_integrals")
     )
     classical_igbt = (
-        not slot_context and not pn2d_population
+        not slot_context and not two_terminal
         and interface_parallel_hfs
         and solver.get("band_to_band", {}).get("model", "none") == "none"
         and solver.get("carrier_statistics", {}).get("model", "boltzmann") == "boltzmann"
@@ -131,9 +131,11 @@ def select_voltage_strategies(ir, solver, mesh, contacts, series_contacts, *,
                              split_electron_initialization, igbt_breakdown, population_strategy)
 
 
-def supports_pn2d_population(contacts, mesh, solver, kind, current, sweep):
-    """Legacy two-contact profile gate, independent of pinned obtuse mesh identity."""
-    return ({c["name"] for c in contacts} == {"Anode", "Cathode"}
+def supports_two_terminal_population(contacts, mesh, solver, kind, current, sweep, *, pn2d=False):
+    """The original PN2D option retains its named contact contract."""
+    names = {c["name"] for c in contacts}
+    return (len(contacts) == len(names) == 2
+            and (not pn2d or names == {"Anode", "Cathode"})
             and all(c["type"] == "ohmic" for c in contacts)
             and set(mesh["materials"]) == {"Si"}
             and solver.get("carrier_statistics", {}).get("model", "boltzmann") == "boltzmann"

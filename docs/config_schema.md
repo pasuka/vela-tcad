@@ -850,6 +850,18 @@ Newton numerical and geometry controls added for explicit validation profiles:
   solve each correction with the same row weights, configured L2 row/column
   equilibration and backend. This does not
   alter nonlinear acceptance criteria or enable refinement in other solvers.
+- For a double-precision silicon voltage run with two distinct ohmic
+  contacts, `sd-sim --two-terminal-population` requests Unit population
+  coordinates, the CMD relative update criterion and Newton-based bias
+  steps. Contact labels are arbitrary and must match the mesh. This path
+  requires classical Boltzmann transport, the legacy coupled operator and
+  RelErrControl for carrier stages. It rejects current control, external
+  circuits, Load, quantum corrections and numerical sidecar overrides.
+  Field snapshots are allowed. Adding `--compensated-population` requests
+  compensated state and retains the complete qualified GradQF avalanche
+  bundle when applicable. The generic option never grants an obtuse-mesh
+  exception. The original `--pn2d-population` keeps its Anode/Cathode
+  contract and the PN2D extended-precision reference behavior.
 - `solver.population_linear_defect` selects `mp100` (default) or `eft` for
   legacy `potential_density` solves in Unit primary coordinates. `eft` uses
   error-free binary64 accumulation with an exact row fallback in double

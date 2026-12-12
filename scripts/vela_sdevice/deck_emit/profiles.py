@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 from .common import DeckEmitError, StageControls, _decision
-from .strategies import BIPOLAR, population_metric, supports_pn2d_population
+from .strategies import BIPOLAR, population_metric, supports_two_terminal_population
 
 from ..avalanche_profiles import BV_CONFIGURATION_PROFILES
 
@@ -137,12 +137,13 @@ def apply_sidecar(stage: StageControls, sidecar, reserved_sidecar_keys, stage_re
                   "Explicit atomic discretization; coefficients and physical models unchanged", "W207", stage.index)
 
 
-def apply_pn2d_population(stage: StageControls, *, contacts, mesh, current, options,
-                          sidecar):
+def apply_two_terminal_population(stage: StageControls, *, contacts, mesh, current, options, sidecar):
     sweep = stage.deck["sweep"]
     population_solver = stage.deck["solver"]
-    if not supports_pn2d_population(contacts, mesh, population_solver, stage.kind, current, sweep):
-        raise DeckEmitError("E407", detail="PN2D population mode requires a classical two-contact silicon voltage deck")
+    if not supports_two_terminal_population(contacts, mesh, population_solver, stage.kind, current, sweep,
+                                            pn2d=options.pn2d_population):
+        requirement = "Anode and Cathode" if options.pn2d_population else "two distinct contacts"
+        raise DeckEmitError("E407", detail=f"Population voltage control requires classical Si and ohmic {requirement}")
     population_solver.update(state_variables="potential_density", quasi_fermi_reference="none",
                              primary_variable_coordinates="unit", quasi_fermi_update_limit_V=0.0,
                              continuity_row_scaling={"enabled": False})
@@ -150,7 +151,7 @@ def apply_pn2d_population(stage: StageControls, *, contacts, mesh, current, opti
         population_solver["compensated_population_state"] = True
     if stage.method != "poisson_only":
         if not stage.math_cfg["rel_err_control"]:
-            raise DeckEmitError("E407", detail="PN2D population stopping requires RelErrControl")
+            raise DeckEmitError("E407", detail="Population stopping requires RelErrControl")
         update = population_metric(stage.math_cfg, pn2d=True)
         population_solver.update(method="newton", warm_start=True,
                                  population_stopping_rule="native_approx",
@@ -164,11 +165,12 @@ def apply_pn2d_population(stage: StageControls, *, contacts, mesh, current, opti
         if "block_absolute_convergence" in population_solver:
             population_solver["block_absolute_convergence"]["mode"] = "report"
         _decision(stage.decisions, "RelErrControl", True, "solver.population_update_convergence", update,
-                  "Use the CMD relative update threshold; native RhsMin mapping is unavailable on PN2D",
+                  "Use the CMD relative update threshold; native RhsMin mapping is unavailable on this path",
                   stage=stage.index)
     if stage.entry["kind"] == "sweep" and stage.method == "poisson_only":
-        raise DeckEmitError("E407", detail="PN2D population sweep requires coupled continuity equations")
-    _decision(stage.decisions, "PN2D population", True, "solver.primary_variable_coordinates", "unit",
+        raise DeckEmitError("E407", detail="Population sweep requires coupled continuity equations")
+    origin = "PN2D population" if options.pn2d_population else "--two-terminal-population"
+    _decision(stage.decisions, origin, True, "solver.primary_variable_coordinates", "unit",
               "Scale the primary potential and concentrations with the existing Unit references", stage=stage.index)
     mobility = population_solver["mobility"]
     avalanche = population_solver["impact_ionization"]
@@ -194,6 +196,7 @@ def apply_pn2d_population(stage: StageControls, *, contacts, mesh, current, opti
         reason = (f"Apply the qualified assembled-edge bundle for {options.pn2d_obtuse_qualification}"
                   if options.pn2d_obtuse_qualification
                   else "Apply the complete qualified bundle on the non-obtuse mesh")
-        _decision(stage.decisions, "PN2D GradQF avalanche", profile,
+        label = "PN2D GradQF avalanche" if options.pn2d_population else "Two-terminal GradQF avalanche"
+        _decision(stage.decisions, label, profile,
                   "solver.impact_ionization + mesh_geometry", bundle,
                   reason, stage=stage.index)

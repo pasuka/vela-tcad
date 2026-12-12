@@ -7,32 +7,27 @@ from ..cmd_parser.solve import active_bank_rose_threshold
 from .common import DeckEmitError, _decision
 
 
-def apply_population_linear_defect(decks, decisions, value):
-    """Check resolved Newton coordinates without triggering any operator selection."""
+def apply_population_linear_defect(stage, value):
+    """Apply the request after operator selection and before filling default keys."""
     if value is None:
-        return
+        return False
     flag = "--population-linear-defect"
     if value not in ("eft", "mp100"):
         raise DeckEmitError("E407", detail=f"{flag} must be eft or mp100")
-    targets = []
-    for index, deck in enumerate(decks):
-        solver = deck["solver"]
-        if solver["method"] in ("poisson_only", "frozen_state"):
-            continue
-        if not (solver["method"] == "newton"
-                and solver.get("state_variables") == "potential_density"
-                and solver.get("coupled_operator", "legacy") == "legacy"
-                and solver.get("primary_variable_coordinates") == "unit"):
-            raise DeckEmitError("E407", detail=f"{flag} requires legacy Unit population Newton at stage {index}")
-        if solver.get("population_linear_defect", value) != value:
-            raise DeckEmitError("E407", detail=f"{flag} conflicts with the configured defect at stage {index}")
-        targets.append((index, solver))
-    if not targets:
-        raise DeckEmitError("E407", detail=f"{flag} requires a population Newton stage")
-    for index, solver in targets:
-        solver["population_linear_defect"] = value
-        _decision(decisions, flag, value, "solver.population_linear_defect", value,
-                  "Select the original-system linear defect calculation", stage=index)
+    solver = stage.deck["solver"]
+    if solver["method"] in ("poisson_only", "frozen_state"):
+        return False
+    if not (solver["method"] == "newton"
+            and solver.get("state_variables") == "potential_density"
+            and solver.get("coupled_operator", "legacy") == "legacy"
+            and solver.get("primary_variable_coordinates") == "unit"):
+        raise DeckEmitError("E407", detail=f"{flag} requires legacy Unit population Newton at stage {stage.index}")
+    if solver.get("population_linear_defect", value) != value:
+        raise DeckEmitError("E407", detail=f"{flag} conflicts with the configured defect at stage {stage.index}")
+    solver["population_linear_defect"] = value
+    _decision(stage.decisions, flag, value, "solver.population_linear_defect", value,
+              "Select the original-system linear defect calculation", stage=stage.index)
+    return True
 
 
 def apply_precision(solver, math_cfg, *, pn2d_population):
@@ -43,9 +38,9 @@ def apply_precision(solver, math_cfg, *, pn2d_population):
 
 
 def record_math_decisions(math_cfg, stages, strategies, decisions, *,
-                          pn2d_population, slot_idvd_population, bvmethods_profile):
+                          two_terminal, slot_idvd_population, bvmethods_profile):
     for keyword in ("digits", "rel_err_control", "err_ref_poisson_V", "err_ref_electron_cm3", "err_ref_hole_cm3"):
-        if (math_cfg.get(keyword) is not None and not pn2d_population
+        if (math_cfg.get(keyword) is not None and not two_terminal
                 and not strategies.population and not strategies.split_electron and not strategies.igbt_breakdown):
             _decision(decisions, keyword, math_cfg[keyword], None, None,
                       "Recorded without loosening Vela convergence tolerances", "W201")
@@ -55,7 +50,7 @@ def record_math_decisions(math_cfg, stages, strategies, decisions, *,
     bank_rose_requested = any(active_bank_rose_threshold(stage, math_cfg) is not None
                               for stage in stages)
     if (not strategies.split_electron and not strategies.igbt_breakdown and not slot_idvd_population
-            and not pn2d_population and not strategies.bvmethods
+            and not two_terminal and not strategies.bvmethods
             and not bvmethods_profile):
         for key in ("line_search_damping", "not_damped"):
             if key in math_cfg and not (key == "not_damped" and bank_rose_requested):

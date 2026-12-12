@@ -159,7 +159,7 @@ class NumericalStrategyTests(unittest.TestCase):
         def selection():
             return select_voltage_strategies(
                 ir, solver, {"materials": ["Si"]}, contacts, set(), interface_parallel_hfs=False,
-                pn2d_population=False, slot_context=None, sidecar=None).population
+                two_terminal=False, slot_context=None, sidecar=None).population
 
         self.assertEqual(selection(), "thermionic silicon diode")
         sweep["current_mode_contacts"] = ["bulk"]
@@ -607,6 +607,56 @@ Material="Silicon" {
                         self.assertNotIn("predictor", sweep)
                         self.assertEqual(sweep["continuation"]["predictor"]["mode"],
                                          "linear" if ir["math"]["extrapolate"] else "none")
+
+    def test_two_terminal_population_preserves_signed_sweeps_with_renamed_electrodes(self):
+        generic = EmitOptions(two_terminal_population=True, compensated_population=True)
+        legacy = EmitOptions(pn2d_population=True, compensated_population=True)
+        for mode in ("iv", "bv"):
+            path = REPO / f"reference_tcad/pn2d_sentaurus2018/source/pn2d_{mode}_sdevice.cmd"
+            text = path.read_text(encoding="utf-8").replace("File {", 'File { Parameter="models.par"', 1)
+            ir = parse_cmd_text(text, path_name=path.name)
+            expected = emit(ir, options=legacy)
+            self.assertEqual(expected.decks, emit(ir, options=generic).decks)
+            renamed = text.replace("Anode", "top").replace("Cathode", "bottom")
+            other = parse_cmd_text(renamed, path_name="sample.cmd")
+            with self.assertRaisesRegex(DeckEmitError, "Anode and Cathode"):
+                emit(other, options=legacy)
+            result = emit(other, options=generic)
+            self.assertTrue(any(d["keyword"] == "--two-terminal-population" for d in result.decisions))
+            self.assertEqual(json.loads(json.dumps(expected.decks).replace("Anode", "top")
+                                        .replace("Cathode", "bottom")), result.decks)
+            if mode == "bv":
+                obtuse = qualification(other)
+                obtuse["qualification"]["non_obtuse"] = False
+                obtuse["angles"].update(max_deg=100, obtuse_element_count=1, obtuse_fraction=0.5)
+                with self.assertRaisesRegex(DeckEmitError, "non-obtuse"):
+                    emit(other, options=generic, mesh_qualification=obtuse)
+
+    def test_two_terminal_population_checks_boundaries_precision_and_overrides(self):
+        from vela_sdevice.deck_emit.strategies import supports_two_terminal_population
+
+        contacts = [{"type": "ohmic", "name": name} for name in ["a", "b"]]
+        def eligible(pair=contacts, *, materials=("Si",), solver=None, current=False, sweep=None):
+            return supports_two_terminal_population(pair, {"materials": materials}, solver or {},
+                                                     "sweep", current, sweep or {})
+        self.assertTrue(eligible())
+        self.assertFalse(eligible(contacts * 2))
+        self.assertFalse(eligible([contacts[0]] * 2))
+        self.assertFalse(eligible([contacts[0], {"type": "schottky", "name": "b"}]))
+        self.assertFalse(eligible(materials=("Si", "SiO2")))
+        self.assertFalse(eligible(solver={"electron_quantum_potential": {"enabled": True}}))
+        self.assertFalse(eligible(solver={"carrier_statistics": {"model": "fermi_dirac"}}))
+        self.assertFalse(eligible(current=True))
+        self.assertFalse(eligible(sweep={"external_circuit": {}}))
+        source = REPO / "reference_tcad/pn2d_sentaurus2018/source/pn2d_iv_sdevice.cmd"
+        text = source.read_text(encoding="utf-8").replace("File {", 'File { Parameter="models.par"', 1)
+        ir = parse_cmd_text(text, path_name=source.name)
+        options = EmitOptions(two_terminal_population=True)
+        with self.assertRaisesRegex(DeckEmitError, "field snapshots only"):
+            emit(ir, options=options, sidecar=json.loads(PROFILES["bjt-m1-v1"]))
+        with self.assertRaisesRegex(DeckEmitError, "double precision"):
+            extended = text.replace("Math {", "Math { ExtendedPrecision(80)", 1)
+            emit(parse_cmd_text(extended, path_name=source.name), options=options)
 
     def test_pn2d_population_without_extrapolate_disables_voltage_predictor(self):
         source = REPO / "reference_tcad/pn2d_sentaurus2018/source/pn2d_bv_sdevice.cmd"
@@ -1264,7 +1314,7 @@ Material="Silicon" {
             choices = [d for d in selected.decisions if d["keyword"] == "--population-linear-defect"]
             self.assertEqual([d["stage"] for d in choices], list(range(len(original.decks))))
             if value == "eft":
-                self.assertEqual(selected.decks, legacy.decks)
+                self.assertEqual(json.dumps(selected.decks), json.dumps(legacy.decks))
             for before, after in zip(original.decks, selected.decks, strict=True):
                 self.assertEqual(after["solver"].pop("population_linear_defect"), value)
                 self.assertEqual(before, after)
@@ -1278,21 +1328,20 @@ Material="Silicon" {
     def test_linear_defect_requires_compatible_stages_and_preserves_initialization(self):
         from vela_sdevice.deck_emit.math_controls import apply_population_linear_defect
 
-        start = {"solver": {"method": "poisson_only"}}
-        unit = {"solver": {"method": "newton", "state_variables": "potential_density",
-                           "primary_variable_coordinates": "unit"}}
+        def stage(method="newton", **controls):
+            solver = dict(method=method, state_variables="potential_density", primary_variable_coordinates="unit")
+            solver.update(controls)
+            return SimpleNamespace(index=2, deck={"solver": solver}, decisions=[])
+
         for mismatch in ({"state_variables": "potential_quasi_fermi"}, {"method": "gummel"},
                          {"primary_variable_coordinates": "physical"}, {"coupled_operator": "bvmethods_tri3_qf"}):
-            incompatible = {"solver": {**unit["solver"], **mismatch}}
             with self.assertRaisesRegex(DeckEmitError, "stage 2"):
-                apply_population_linear_defect([start, unit, incompatible], [], "eft")
-            self.assertNotIn("population_linear_defect", unit["solver"])
-        with self.assertRaisesRegex(DeckEmitError, "requires"):
-            apply_population_linear_defect([start], [], "eft")
-        decisions = []
-        apply_population_linear_defect([start, unit], decisions, "eft")
-        self.assertNotIn("population_linear_defect", start["solver"])
-        self.assertEqual(decisions[0]["stage"], 1)
+                apply_population_linear_defect(stage(**mismatch), "eft")
+        for method in ("poisson_only", "frozen_state"):
+            initial = stage(method)
+            self.assertFalse(apply_population_linear_defect(initial, "eft"))
+            self.assertNotIn("population_linear_defect", initial.deck["solver"])
+            self.assertFalse(initial.decisions)
 
     def test_bvmethods_voltage_rule_matches_the_frozen_sidecar(self):
         from run_bvmethods_ci import DECK, FAMILY, execution_deck

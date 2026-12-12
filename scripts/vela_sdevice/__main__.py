@@ -127,10 +127,13 @@ def main(argv=None):
                         help="Bind optional poly-Si parameters and their SHA-256 for SLOT")
     device.add_argument("--slot-load-state", nargs=2, action="append", default=[], metavar=("PREFIX", "H5"),
                         help="Bind a native SLOT Load prefix to a qualified Vela restart state")
-    device.add_argument("--pn2d-population", action="store_true",
-                        help="Use the PN2D density coordinates and update criterion")
+    population = device.add_mutually_exclusive_group()
+    population.add_argument("--two-terminal-population", action="store_true",
+                            help="Unit density Newton and voltage stepping for double-precision Si with two ohmic contacts")
+    population.add_argument("--pn2d-population", action="store_true",
+                            help="Use the historical PN2D controls, including mixed precision on extended inputs")
     device.add_argument("--compensated-population", action="store_true",
-                        help="Use compensated state with --pn2d-population")
+                        help="Use compensated state with either two-terminal population strategy")
     device.add_argument("-i", action="store_true", dest="initial_only",
                         help="Vela limitation: run only the first emitted stage; native initial-save semantics not verified")
     device.add_argument("--exit-on-failure", action="store_true")
@@ -181,8 +184,8 @@ def main(argv=None):
         parser.error("No command file given (reading from stdin is not supported)")
     if options.threads is not None and options.threads < 1:
         parser.error("--threads must be positive")
-    if options.compensated_population and not options.pn2d_population:
-        parser.error("--compensated-population requires --pn2d-population")
+    if options.compensated_population and not (options.pn2d_population or options.two_terminal_population):
+        parser.error("--compensated-population requires --pn2d-population or --two-terminal-population")
     if options.check_arithmetic_input:
         if options.initial_only:
             parser.error("--check-arithmetic-input cannot be combined with -i")
