@@ -3,6 +3,7 @@
 #include "vela/physics/GradQfContactField.h"
 #include <optional>
 
+#include "vela/core/CarrierType.h"
 #include "vela/core/UnitScaling.h"
 #include "vela/core/Types.h"
 #include "vela/material/Material.h"
@@ -19,11 +20,6 @@ namespace vela {
 struct IalTransportOptions;
 struct IalTransportGeometry;
 struct IalTransportState;
-
-enum class CarrierType {
-    Electron,
-    Hole,
-};
 
 /** Separate ionized dopants in active internal concentration units.
  * Required by IALMob; a single net or total concentration loses compensation.

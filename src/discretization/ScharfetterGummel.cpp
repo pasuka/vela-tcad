@@ -809,21 +809,9 @@ Real sgElectronFermiDiracContinuityFlux(
     Real n0, Real n1, Real eta0, Real eta1, Real driftPotential,
     Real quasiFermi0, Real quasiFermi1, Real Vt, Real coef, FermiSgFormulation formulation)
 {
-    if (quasiFermi0 == quasiFermi1)
-        return 0.0;
-    if (!(Vt > 0.0))
-        return 0.0;
-    if (formulation == FermiSgFormulation::EffectivePotential)
-        return effectivePotentialFermiFlux(n0, n1, (quasiFermi1 - quasiFermi0) / Vt, coef);
-    const Real factor = sgGeneralizedEinsteinFactor(n0, n1, eta0, eta1);
-    const Real argument = driftPotential / (Vt * factor);
-    const Real logLeftOverRight = (quasiFermi1 - quasiFermi0) / (Vt * factor);
-    const Real stable = stableGeneralizedFermiDifference(
-        n1, argument, logLeftOverRight, coef * factor);
-    if (std::isfinite(stable))
-        return stable;
-    return detail::sgWeightedPopulationDifference(
-        coef * factor, n0, n1, bernoulli(-argument), bernoulli(argument));
+    return sgElectronFermiDiracQuantumContinuityFlux(
+        n0, n1, n0, n1, eta0, eta1, driftPotential,
+        quasiFermi0, quasiFermi1, Vt, coef, formulation);
 }
 
 Real sgElectronFermiDiracQuantumContinuityFlux(

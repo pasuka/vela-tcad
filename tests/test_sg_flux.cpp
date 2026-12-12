@@ -1,6 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
-#include "vela/discretization/ScharfetterGummel.h"
+#include "vela/discretization/SGEdgeFlux.h"
 #include "vela/discretization/Bernoulli.h"
 #include "vela/discretization/ElementQfGradient.h"
 #include "vela/core/PhysicalConstants.h"
@@ -1788,4 +1788,97 @@ TEST_CASE("Population SG retains sub-ULP endpoint corrections", "[sg][population
     const double balanced = sgBoltzmannPopulationContinuityFlux(
         population,population,1.,1.,0.,vt,1.,false,0.,correction,vt*correction);
     REQUIRE(std::abs(balanced) < 1e-16);
+}
+
+TEST_CASE("SG population drift reverses with edge orientation and carrier charge",
+          "[sg][population][operator_consistency]")
+{
+    constexpr Real vt = 0.025;
+    for (auto carrier : {CarrierType::Electron, CarrierType::Hole}) {
+        const SGEdgeFlux sg{carrier, vt, {false, false}};
+        const SGPair ni{2., 2.};
+        const SGPair flat{3., 3.};
+        const Real sign = carrier == CarrierType::Electron ? 1. : -1.;
+        // At constant density, drift is linear in the potential drop.
+        const Real expected = sign * 3. * 0.0125 / vt;
+        REQUIRE(sg.population(flat, ni, 0.0125, 1.) == Approx(expected));
+        REQUIRE(sg.packedPopulation(flat, ni, {2., 2.5}, vt, 1.) == Approx(expected));
+        REQUIRE(sg.packedPopulation(flat, ni, {2.5, 2.}, vt, 1.) == Approx(-expected));
+        REQUIRE(sg.boltzmann(ni, {0.1, 0.2}, {0.03, 0.03}, 1.) == 0.);
+        const detail::SgBandOffset a{0., 0.}, b{0.5, 0.125};
+        REQUIRE(sg.bandArgument({0., 0.}, a, b) ==
+                Approx(carrier == CarrierType::Electron ? 0.5 : -0.375));
+    }
+}
+
+TEST_CASE("Fermi SG edge scatter agrees with continuity rows, contacts and Jacobian",
+          "[sg][fermi-dirac][operator_consistency]")
+{
+    const auto mesh = makeContactedSiliconSquareMesh(1.e-6);
+    const MaterialDatabase matdb;
+    DopingModel doping(mesh.numNodes());
+    const auto mobility = mobilityModelConfig("constant");
+    for (auto formulation : {FermiSgFormulation::GeneralizedEinstein,
+                             FermiSgFormulation::EffectivePotential}) {
+        CarrierStatisticsConfig statistics{"fermi_dirac"};
+        statistics.sgFormulation = formulation;
+        CAPTURE(static_cast<int>(formulation));
+        CoupledDDAssembler dd(mesh, matdb, doping, constants::Vt_300, mobility,
+            recombinationModelConfig({"none"}), {}, {}, {}, {}, {}, {}, statistics);
+        CoupledDDState state;
+        state.psi = (VectorXd(4) << 0.02, 0.04, 0.05, 0.01).finished();
+        state.phin = (VectorXd(4) << -0.54, -0.52, -0.53, -0.55).finished();
+        state.phip = (VectorXd(4) << 0.58, 0.57, 0.56, 0.59).finished();
+        const auto x = dd.pack(state);
+        const auto residual = dd.residual(x, {});
+        const auto terms = dd.carrierContinuityTermDiagnostics(x, {});
+        VectorXd scatter = VectorXd::Zero(8);
+        for (const auto& edge : dd.sgEdgeFluxDiagnostics(x, {})) {
+            scatter(edge.node0) += edge.electronFlux;
+            scatter(edge.node1) -= edge.electronFlux;
+            scatter(4 + edge.node0) += edge.holeFlux;
+            scatter(4 + edge.node1) -= edge.holeFlux;
+            if (edge.couple_m == 0.) {
+                REQUIRE(edge.electronFlux == 0.);
+                REQUIRE(edge.holeFlux == 0.);
+                REQUIRE(std::isfinite(edge.electronFluxPerInternalCouple));
+                REQUIRE(std::isfinite(edge.holeFluxPerInternalCouple));
+                REQUIRE(edge.electronFluxPerInternalCouple != 0.);
+                REQUIRE(edge.holeFluxPerInternalCouple != 0.);
+            }
+        }
+        for (int i = 0; i < 4; ++i) {
+            REQUIRE(scatter(i) == Approx(terms[i].electronFlux).epsilon(1.e-12));
+            REQUIRE(scatter(i + 4) == Approx(terms[i].holeFlux).epsilon(1.e-12));
+            REQUIRE(scatter(i) == Approx(residual(i + 4)).epsilon(1.e-12));
+            REQUIRE(scatter(i + 4) == Approx(residual(i + 8)).epsilon(1.e-12));
+        }
+
+        DDSolution solution;
+        solution.psi = state.psi;
+        solution.phin = state.phin;
+        solution.phip = state.phip;
+        solution.n = dd.electronDensity(x);
+        solution.p = dd.holeDensity(x);
+        const auto terminal = ContactCurrent(mesh, matdb, doping, mobility,
+            constants::T0, {}, {}, statistics).computeDetailed(solution, "left");
+        Real electrons = 0., holes = 0.;
+        for (const auto& edge : terminal.edges) {
+            electrons += edge.outwardSign * edge.edgeCouple_m * edge.electronContinuityFlux;
+            holes += edge.outwardSign * edge.edgeCouple_m * edge.holeContinuityFlux;
+        }
+        REQUIRE(electrons == Approx(residual(4) + residual(7)).epsilon(1.e-12));
+        REQUIRE(holes == Approx(residual(8) + residual(11)).epsilon(1.e-12));
+
+        const VectorXd direction = VectorXd::LinSpaced(12, -0.03, 0.04);
+        constexpr Real h = 1.e-5;
+        const VectorXd fd = (dd.residual(x + h * direction, {}) -
+                             dd.residual(x - h * direction, {})) / (2. * h);
+        const VectorXd tangent = dd.assembleJacobian(x, {}, false) * direction;
+        for (int offset : {4, 8}) {
+            const auto rows = fd.segment(offset, 4);
+            REQUIRE(rows.norm() > 0.);
+            REQUIRE((tangent.segment(offset, 4) - rows).norm() < 1.e-5 * rows.norm());
+        }
+    }
 }

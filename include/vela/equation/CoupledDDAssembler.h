@@ -25,6 +25,8 @@
 
 namespace vela {
 
+struct SGEdgeFlux;
+
 namespace detail { struct EdgeMobilityCarrierState; }
 
 namespace experimental {
@@ -714,6 +716,8 @@ private:
         TotalImpurity,
         CellReconstructedTotalImpurity,
     };
+    struct ContinuityEdge;
+    SGEdgeFlux sgFlux(CarrierType carrier) const;
     struct EdgeAssemblyKernel {
         Index n0 = 0;
         Index n1 = 0;

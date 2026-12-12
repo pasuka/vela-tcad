@@ -19,7 +19,7 @@
 #include "vela/core/PhysicalConstants.h"
 #include "vela/discretization/Bernoulli.h"
 #include "vela/discretization/ElementQfGradient.h"
-#include "vela/discretization/ScharfetterGummel.h"
+#include "vela/discretization/SGEdgeFlux.h"
 #include <optional>
 #include <boost/multiprecision/cpp_dec_float.hpp>
 #include "vela/equation/AssemblerUtils.h"
@@ -3077,6 +3077,74 @@ std::array<Real, 3> CoupledDDAssembler::dopingWellContinuity(
     return continuity;
 }
 
+SGEdgeFlux CoupledDDAssembler::sgFlux(CarrierType carrier) const
+{
+    return {carrier, Vt_, {bgnEnabled_, compensatedEqualNiFlux_}};
+}
+
+// Read-only adapter shared by residual assembly, term audits and SG edge
+// diagnostics. Only the packed-potential branch reads the original state.
+struct CoupledDDAssembler::ContinuityEdge {
+    const CoupledDDAssembler& dd;
+    const EdgeAssemblyKernel& edge;
+    const VectorXd& x;
+    Real potentialScale;
+    SGPair psi;
+
+    SGFermiState fermiState(CarrierType carrier, SGPair relative, SGPair qf,
+                            SGPair density, Real drop) const
+    {
+        if (carrier == CarrierType::Hole)
+            return {{(qf.left - relative.left) / dd.Vt_ + edge.holeLogNiNv0,
+                     (qf.right - relative.right) / dd.Vt_ + edge.holeLogNiNv1},
+                    density, drop + edge.holeDriftOffset};
+
+        const SGPair eta{(relative.left - qf.left) / dd.Vt_ + edge.electronLogNiNc0,
+                         (relative.right - qf.right) / dd.Vt_ + edge.electronLogNiNc1};
+        return {eta, {scaledFermiDiracHalf(dd.Nc_[edge.n0], eta.left, dd.carrierStatisticsModel_),
+                      scaledFermiDiracHalf(dd.Nc_[edge.n1], eta.right, dd.carrierStatisticsModel_)},
+                drop + edge.electronDriftOffset};
+    }
+
+    enum class Evaluation { Physical, UnitCouplingProbe };
+
+    Real flux(CarrierType carrier, SGPair relative, SGPair qf, SGPair density,
+              Real drop, Real coefficient, Evaluation mode = Evaluation::Physical,
+              const SGFermiState* diagnosticState = nullptr) const
+    {
+        const auto sg = dd.sgFlux(carrier);
+        if (dd.usesFermiDirac_) {
+            const auto state = diagnosticState ? *diagnosticState
+                : fermiState(carrier, relative, qf, density, drop);
+            return sg.fermi(density, state, qf, coefficient,
+                            dd.carrierStatistics_.effectiveSgFormulation());
+        }
+        const Index i = edge.n0, j = edge.n1;
+        const bool electron = carrier == CarrierType::Electron;
+        const auto& intrinsic = electron ? dd.niElectron_ : dd.niHole_;
+        const SGPair ni{intrinsic[i], intrinsic[j]};
+        if (dd.usesIalPopulationEdgeSg())
+            return sg.packedPopulation(density, ni,
+                {x(dd.psiOffset() + i), x(dd.psiOffset() + j)}, potentialScale, coefficient);
+
+        // Preserve the historical zero-coupling probe: it applies the quantum
+        // exclusion to both carriers and always uses VariableNi for QF edges.
+        const bool probe = mode == Evaluation::UnitCouplingProbe;
+        if (dd.impactIonizationConfig_.sgBandOffsets ||
+            (dd.usesLegacyPopulationState() &&
+             ((!electron && !probe) || !dd.electronQuantumPotentialConfig_.enabled)))
+            return dd.legacyPopulationContinuityFlux(i, j, psi.left, psi.right,
+                density.left, density.right, coefficient, electron);
+        if (probe) {
+            const auto variableNi = electron ? sgElectronContinuityFluxFromQuasiFermiVariableNi
+                                             : sgHoleContinuityFluxFromQuasiFermiVariableNi;
+            return variableNi(ni.left, ni.right, relative.left, relative.right,
+                              qf.left, qf.right, dd.Vt_, coefficient, dd.bgnEnabled_);
+        }
+        return sg.boltzmann(ni, relative, qf, coefficient);
+    }
+};
+
 VectorXd CoupledDDAssembler::residualImpl(
     const VectorXd& state,
     const CoupledDDBoundaryConditions& bcs,
@@ -3395,7 +3463,7 @@ VectorXd CoupledDDAssembler::residualImpl(
         const Real holePsiRelative_i = psi_i - holeReference_i;
         const Real holePsiRelative_j = psi_j - holeReference_i;
         const Real dpsi = psi_j - psi_i;
-        const Real electronDpsi = electronPsi_j - electronPsi_i;
+        const ContinuityEdge transport{*this, edgeKernel, x, potentialScale, {psi_i, psi_j}};
         const Real electricField = std::abs(dpsi / h) * fieldFactor;
         const Real electronMobilityField = detail::mobilityHighFieldDrivingField(
             mobilityConfig_, e,
@@ -3426,45 +3494,9 @@ VectorXd CoupledDDAssembler::residualImpl(
             markElectron(i, j);
 
             const Real coef = mun * Vt_ * fieldFactor * couple[e] / h;
-            const Index idxI = static_cast<Index>(i);
-            const Index idxJ = static_cast<Index>(j);
-            // With bandgap narrowing the per-node intrinsic density varies, so
-            // the ni-gradient drift term must be retained (VariableNi form).
-            // Without BGN, reproduce the baseline discretization: the balanced
-            // quasi-Fermi form on equal-ni edges (overflow-safe, it never
-            // materializes the clamped carrier densities) and the density-based
-            // SG flux on material-interface edges where ni differs.
-            Real nFlux;
-            if (usesFermiDirac_) {
-                const Real etaI = (electronPsiRelative_i - phin_i) / Vt_
-                    + edgeKernel.electronLogNiNc0;
-                const Real etaJ = (electronPsiRelative_j - phin_j) / Vt_
-                    + edgeKernel.electronLogNiNc1;
-                const Real driftPotential = electronDpsi + edgeKernel.electronDriftOffset;
-                nFlux = sgElectronFermiDiracQuantumContinuityFlux(
-                    n(i), n(j),
-                    scaledFermiDiracHalf(Nc_[idxI], etaI, carrierStatisticsModel_),
-                    scaledFermiDiracHalf(Nc_[idxJ], etaJ, carrierStatisticsModel_),
-                    etaI, etaJ, driftPotential,
-                    phin_i, phin_j, Vt_, coef, carrierStatistics_.effectiveSgFormulation());
-            } else if (usesIalPopulationEdgeSg()) {
-                nFlux = sgBoltzmannPopulationContinuityFluxFromDrift(
-                    n(i), n(j), sgPopulationEdgeDrift(x(psiOffset() + i), x(psiOffset() + j),
-                        potentialScale, Vt_, niElectron_[idxI], niElectron_[idxJ], bgnEnabled_),
-                    Vt_, coef, 0., 0., 0.);
-            } else if (impactIonizationConfig_.sgBandOffsets ||
-                       (usesLegacyPopulationState() && !electronQuantumPotentialConfig_.enabled)) {
-                nFlux = legacyPopulationContinuityFlux(idxI, idxJ, psi_i, psi_j,
-                    n(i), n(j), coef, true);
-            } else {
-                nFlux = sgElectronBoltzmannContinuityFlux(
-                    niElectron_[idxI], niElectron_[idxJ],
-                    electronPsiRelative_i,
-                    electronPsiRelative_j,
-                    phin_i, phin_j, Vt_, coef,
-                    SGBoltzmannFluxPolicy{
-                        bgnEnabled_, compensatedEqualNiFlux_});
-            }
+            const Real nFlux = transport.flux(CarrierType::Electron,
+                {electronPsiRelative_i, electronPsiRelative_j}, {phin_i, phin_j},
+                {n(i), n(j)}, electronPsi_j - electronPsi_i, coef);
             addEdge(phinOffset() + i, nFlux);
             addEdge(phinOffset() + j, -(nFlux));
             if (wellOrientation)
@@ -3480,36 +3512,9 @@ VectorXd CoupledDDAssembler::residualImpl(
             markHole(i, j);
 
             const Real coef = mup * Vt_ * fieldFactor * couple[e] / h;
-            const Index idxI = static_cast<Index>(i);
-            const Index idxJ = static_cast<Index>(j);
-            // See the electron flux above for the BGN gating rationale.
-            Real pFlux;
-            if (usesFermiDirac_) {
-                const Real etaI = (phip_i - holePsiRelative_i) / Vt_
-                    + edgeKernel.holeLogNiNv0;
-                const Real etaJ = (phip_j - holePsiRelative_j) / Vt_
-                    + edgeKernel.holeLogNiNv1;
-                const Real driftPotential = dpsi + edgeKernel.holeDriftOffset;
-                pFlux = sgHoleFermiDiracContinuityFlux(
-                    p(i), p(j), etaI, etaJ, driftPotential,
-                    phip_i, phip_j, Vt_, coef, carrierStatistics_.effectiveSgFormulation());
-            } else if (usesIalPopulationEdgeSg()) {
-                pFlux = sgBoltzmannPopulationContinuityFluxFromDrift(
-                    p(i), p(j), sgPopulationEdgeDrift(x(psiOffset() + i), x(psiOffset() + j),
-                        -potentialScale, Vt_, niHole_[idxI], niHole_[idxJ], bgnEnabled_),
-                    Vt_, coef, 0., 0., 0.);
-            } else if (impactIonizationConfig_.sgBandOffsets || usesLegacyPopulationState()) {
-                pFlux = legacyPopulationContinuityFlux(idxI, idxJ, psi_i, psi_j,
-                    p(i), p(j), coef, false);
-            } else {
-                pFlux = sgHoleBoltzmannContinuityFlux(
-                    niHole_[idxI], niHole_[idxJ],
-                    holePsiRelative_i,
-                    holePsiRelative_j,
-                    phip_i, phip_j, Vt_, coef,
-                    SGBoltzmannFluxPolicy{
-                        bgnEnabled_, compensatedEqualNiFlux_});
-            }
+            const Real pFlux = transport.flux(CarrierType::Hole,
+                {holePsiRelative_i, holePsiRelative_j}, {phip_i, phip_j},
+                {p(i), p(j)}, dpsi, coef);
             addEdge(phipOffset() + i, pFlux);
             addEdge(phipOffset() + j, -(pFlux));
             if (wellOrientation)
@@ -4176,6 +4181,7 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
         const Real holePsiRelative_i = psi_i - holeReference_i;
         const Real holePsiRelative_j = psi_j - holeReference_i;
         const Real dpsi = psi_j - psi_i;
+        const ContinuityEdge transport{*this, edgeKernel, x, potentialScale, {psi_i, psi_j}};
         const Real electricField = std::abs(dpsi / h) * fieldFactor;
         const Real electronMobilityField = detail::mobilityHighFieldDrivingField(
             mobilityConfig_, e,
@@ -4193,38 +4199,9 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
             hasElectronContribution[static_cast<std::size_t>(i)] = true;
             hasElectronContribution[static_cast<std::size_t>(j)] = true;
             const Real coef = mun * Vt_ * fieldFactor * couple_[e] / h;
-            Real nFlux = 0.0;
-            const Index idxI = static_cast<Index>(i);
-            const Index idxJ = static_cast<Index>(j);
-            if (usesFermiDirac_) {
-                const Real etaI = (electronPsiRelative_i - phin_i) / Vt_
-                    + edgeKernel.electronLogNiNc0;
-                const Real etaJ = (electronPsiRelative_j - phin_j) / Vt_
-                    + edgeKernel.electronLogNiNc1;
-                const Real drift = (electronPsi_j - electronPsi_i) + edgeKernel.electronDriftOffset;
-                nFlux = sgElectronFermiDiracQuantumContinuityFlux(
-                    n(i), n(j),
-                    scaledFermiDiracHalf(Nc_[idxI], etaI, carrierStatisticsModel_),
-                    scaledFermiDiracHalf(Nc_[idxJ], etaJ, carrierStatisticsModel_),
-                    etaI, etaJ, drift, phin_i, phin_j, Vt_, coef, carrierStatistics_.effectiveSgFormulation());
-            } else if (usesIalPopulationEdgeSg()) {
-                nFlux = sgBoltzmannPopulationContinuityFluxFromDrift(
-                    n(i), n(j), sgPopulationEdgeDrift(x(psiOffset() + i), x(psiOffset() + j),
-                        potentialScale, Vt_, niElectron_[idxI], niElectron_[idxJ], bgnEnabled_),
-                    Vt_, coef, 0., 0., 0.);
-            } else if (impactIonizationConfig_.sgBandOffsets ||
-                       (usesLegacyPopulationState() && !electronQuantumPotentialConfig_.enabled)) {
-                nFlux = legacyPopulationContinuityFlux(idxI, idxJ, psi_i, psi_j,
-                    n(i), n(j), coef, true);
-            } else {
-                nFlux = sgElectronBoltzmannContinuityFlux(
-                    niElectron_[idxI], niElectron_[idxJ],
-                    electronPsiRelative_i,
-                    electronPsiRelative_j,
-                    phin_i, phin_j, Vt_, coef,
-                    SGBoltzmannFluxPolicy{
-                        bgnEnabled_, compensatedEqualNiFlux_});
-            }
+            const Real nFlux = transport.flux(CarrierType::Electron,
+                {electronPsiRelative_i, electronPsiRelative_j}, {phin_i, phin_j},
+                {n(i), n(j)}, electronPsi_j - electronPsi_i, coef);
             addFlux(i, true, nFlux);
             addFlux(j, true, -nFlux);
             terms[static_cast<Index>(i)].electronFluxAbsSum += std::abs(nFlux);
@@ -4238,34 +4215,9 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
             hasHoleContribution[static_cast<std::size_t>(i)] = true;
             hasHoleContribution[static_cast<std::size_t>(j)] = true;
             const Real coef = mup * Vt_ * fieldFactor * couple_[e] / h;
-            Real pFlux = 0.0;
-            const Index idxI = static_cast<Index>(i);
-            const Index idxJ = static_cast<Index>(j);
-            if (usesFermiDirac_) {
-                const Real etaI = (phip_i - holePsiRelative_i) / Vt_
-                    + edgeKernel.holeLogNiNv0;
-                const Real etaJ = (phip_j - holePsiRelative_j) / Vt_
-                    + edgeKernel.holeLogNiNv1;
-                const Real drift = dpsi + edgeKernel.holeDriftOffset;
-                pFlux = sgHoleFermiDiracContinuityFlux(
-                    p(i), p(j), etaI, etaJ, drift, phip_i, phip_j, Vt_, coef, carrierStatistics_.effectiveSgFormulation());
-            } else if (usesIalPopulationEdgeSg()) {
-                pFlux = sgBoltzmannPopulationContinuityFluxFromDrift(
-                    p(i), p(j), sgPopulationEdgeDrift(x(psiOffset() + i), x(psiOffset() + j),
-                        -potentialScale, Vt_, niHole_[idxI], niHole_[idxJ], bgnEnabled_),
-                    Vt_, coef, 0., 0., 0.);
-            } else if (impactIonizationConfig_.sgBandOffsets || usesLegacyPopulationState()) {
-                pFlux = legacyPopulationContinuityFlux(idxI, idxJ, psi_i, psi_j,
-                    p(i), p(j), coef, false);
-            } else {
-                pFlux = sgHoleBoltzmannContinuityFlux(
-                    niHole_[idxI], niHole_[idxJ],
-                    holePsiRelative_i,
-                    holePsiRelative_j,
-                    phip_i, phip_j, Vt_, coef,
-                    SGBoltzmannFluxPolicy{
-                        bgnEnabled_, compensatedEqualNiFlux_});
-            }
+            const Real pFlux = transport.flux(CarrierType::Hole,
+                {holePsiRelative_i, holePsiRelative_j}, {phip_i, phip_j},
+                {p(i), p(j)}, dpsi, coef);
             addFlux(i, false, pFlux);
             addFlux(j, false, -pFlux);
             terms[static_cast<Index>(i)].holeFluxAbsSum += std::abs(pFlux);
@@ -4615,25 +4567,20 @@ CoupledDDAssembler::sgEdgeFluxDiagnostics(
             CarrierType::Hole, holeMobilityField, &mobilityConfig_, &psi,
             &holeMobilityState);
 
-        Real electronEtaI = 0.0;
-        Real electronEtaJ = 0.0;
-        Real electronDriftPotential =
-            electronPsiRelative_j - electronPsiRelative_i;
+        const ContinuityEdge transport{*this, edgeAssemblyKernels_[e], x, potentialScale, {psi_i, psi_j}};
+        const SGPair electronRelative{electronPsiRelative_i, electronPsiRelative_j};
+        const SGPair electronQf{phin_i, phin_j};
+        const SGPair electrons{n(i), n(j)};
+        const Real electronDrop = electronPsiRelative_j - electronPsiRelative_i;
+        SGFermiState electronState{{0., 0.}, electrons, electronDrop};
+        Real& electronDriftPotential = electronState.drift;
         Real electronGeneralizedEinsteinFactor = 1.0;
-        Real electronFermiDensityI = n(i);
-        Real electronFermiDensityJ = n(j);
         if (usesFermiDirac_) {
-            electronEtaI = (electronPsiRelative_i - phin_i) / Vt_
-                + std::log(niElectron_[idxI] / Nc_[idxI]);
-            electronEtaJ = (electronPsiRelative_j - phin_j) / Vt_
-                + std::log(niElectron_[idxJ] / Nc_[idxJ]);
-            electronDriftPotential += Vt_ * std::log(
-                (niElectron_[idxJ] / Nc_[idxJ]) / (niElectron_[idxI] / Nc_[idxI]));
-            electronFermiDensityI = scaledFermiDiracHalf(Nc_[idxI], electronEtaI, carrierStatisticsModel_);
-            electronFermiDensityJ = scaledFermiDiracHalf(Nc_[idxJ], electronEtaJ, carrierStatisticsModel_);
+            electronState = transport.fermiState(CarrierType::Electron,
+                electronRelative, electronQf, electrons, electronDrop);
             electronGeneralizedEinsteinFactor = sgGeneralizedEinsteinFactor(
-                electronFermiDensityI, electronFermiDensityJ,
-                electronEtaI, electronEtaJ);
+                electronState.einsteinDensity.left, electronState.einsteinDensity.right,
+                electronState.eta.left, electronState.eta.right);
         } else if (bgnEnabled_) {
             electronDriftPotential += Vt_ * std::log(niElectron_[idxI] / niElectron_[idxJ]);
         }
@@ -4655,30 +4602,11 @@ CoupledDDAssembler::sgEdgeFluxDiagnostics(
         Real nFluxPerInternalCouple = 0.0;
         if (mun > 0.0) {
             const Real coef = mun * Vt_ * fieldFactor * couple_[e] / h;
-            if (usesFermiDirac_) {
-                nFlux = sgElectronFermiDiracQuantumContinuityFlux(
-                    n(i), n(j),
-                    electronFermiDensityI, electronFermiDensityJ,
-                    electronEtaI, electronEtaJ, electronDriftPotential,
-                    phin_i, phin_j, Vt_, coef, carrierStatistics_.effectiveSgFormulation());
-            } else if (usesIalPopulationEdgeSg()) {
-                nFlux = sgBoltzmannPopulationContinuityFluxFromDrift(
-                    n(i), n(j), sgPopulationEdgeDrift(x(psiOffset() + i), x(psiOffset() + j),
-                        potentialScale, Vt_, niElectron_[idxI], niElectron_[idxJ], bgnEnabled_),
-                    Vt_, coef, 0., 0., 0.);
-            } else if (impactIonizationConfig_.sgBandOffsets ||
-                       (usesLegacyPopulationState() && !electronQuantumPotentialConfig_.enabled)) {
-                nFlux = legacyPopulationContinuityFlux(idxI, idxJ, psi_i, psi_j,
-                    n(i), n(j), coef, true);
-            } else {
-                nFlux = sgElectronBoltzmannContinuityFlux(
-                    niElectron_[idxI], niElectron_[idxJ],
-                    electronPsiRelative_i,
-                    electronPsiRelative_j,
-                    phin_i, phin_j, Vt_, coef,
-                    SGBoltzmannFluxPolicy{
-                        bgnEnabled_, compensatedEqualNiFlux_});
-            }
+            const auto electronFlux = [&](Real coefficient, ContinuityEdge::Evaluation mode) {
+                return transport.flux(CarrierType::Electron, electronRelative, electronQf,
+                    electrons, electronDrop, coefficient, mode, &electronState);
+            };
+            nFlux = electronFlux(coef, ContinuityEdge::Evaluation::Physical);
             if (!usesFermiDirac_ && !usesLegacyPopulationState()) {
                 electronSgDecomposition =
                     sgElectronContinuityFluxFromQuasiFermiVariableNiDecomposition(
@@ -4687,101 +4615,21 @@ CoupledDDAssembler::sgEdgeFluxDiagnostics(
                         phin_i, phin_j, Vt_, coef, bgnEnabled_);
                 electronSgDecompositionAvailable = true;
             }
-            if (couple_[e] > 0.0) {
-                nFluxPerInternalCouple = nFlux / couple_[e];
-            } else {
-                const Real unitCoef = mun * Vt_ * fieldFactor / h;
-                if (usesFermiDirac_) {
-                    nFluxPerInternalCouple =
-                        sgElectronFermiDiracQuantumContinuityFlux(
-                            n(i), n(j),
-                            electronFermiDensityI, electronFermiDensityJ,
-                            electronEtaI, electronEtaJ,
-                            electronDriftPotential,
-                            phin_i, phin_j, Vt_, unitCoef, carrierStatistics_.effectiveSgFormulation());
-            } else if (usesIalPopulationEdgeSg()) {
-                    nFluxPerInternalCouple = sgBoltzmannPopulationContinuityFluxFromDrift(
-                        n(i), n(j), sgPopulationEdgeDrift(x(psiOffset() + i), x(psiOffset() + j),
-                            potentialScale, Vt_, niElectron_[idxI], niElectron_[idxJ], bgnEnabled_),
-                        Vt_, unitCoef, 0., 0., 0.);
-            } else if (impactIonizationConfig_.sgBandOffsets ||
-                       (usesLegacyPopulationState() && !electronQuantumPotentialConfig_.enabled)) {
-                    nFluxPerInternalCouple = legacyPopulationContinuityFlux(idxI, idxJ, psi_i, psi_j,
-                    n(i), n(j), unitCoef, true);
-                } else {
-                    nFluxPerInternalCouple =
-                        sgElectronContinuityFluxFromQuasiFermiVariableNi(
-                            niElectron_[idxI], niElectron_[idxJ],
-                            electronPsiRelative_i,
-                            electronPsiRelative_j,
-                            phin_i, phin_j, Vt_, unitCoef, bgnEnabled_);
-                }
-            }
+            nFluxPerInternalCouple = couple_[e] > 0.0 ? nFlux / couple_[e]
+                : electronFlux(mun * Vt_ * fieldFactor / h, ContinuityEdge::Evaluation::UnitCouplingProbe);
         }
         Real pFlux = 0.0;
         Real pFluxPerInternalCouple = 0.0;
         if (mup > 0.0) {
             const Real coef = mup * Vt_ * fieldFactor * couple_[e] / h;
-            if (usesFermiDirac_) {
-                const Real etaI = (phip_i - holePsiRelative_i) / Vt_
-                    + std::log(niHole_[idxI] / Nv_[idxI]);
-                const Real etaJ = (phip_j - holePsiRelative_j) / Vt_
-                    + std::log(niHole_[idxJ] / Nv_[idxJ]);
-                const Real drift = dpsi + Vt_ * std::log(
-                    (niHole_[idxI] / Nv_[idxI]) / (niHole_[idxJ] / Nv_[idxJ]));
-                pFlux = sgHoleFermiDiracContinuityFlux(
-                    p(i), p(j), etaI, etaJ, drift,
-                    phip_i, phip_j, Vt_, coef, carrierStatistics_.effectiveSgFormulation());
-            } else if (usesIalPopulationEdgeSg()) {
-                pFlux = sgBoltzmannPopulationContinuityFluxFromDrift(
-                    p(i), p(j), sgPopulationEdgeDrift(x(psiOffset() + i), x(psiOffset() + j),
-                        -potentialScale, Vt_, niHole_[idxI], niHole_[idxJ], bgnEnabled_),
-                    Vt_, coef, 0., 0., 0.);
-            } else if (impactIonizationConfig_.sgBandOffsets || usesLegacyPopulationState()) {
-                pFlux = legacyPopulationContinuityFlux(idxI, idxJ, psi_i, psi_j,
-                    p(i), p(j), coef, false);
-            } else {
-                pFlux = sgHoleBoltzmannContinuityFlux(
-                    niHole_[idxI], niHole_[idxJ],
-                    holePsiRelative_i,
-                    holePsiRelative_j,
-                    phip_i, phip_j, Vt_, coef,
-                    SGBoltzmannFluxPolicy{
-                        bgnEnabled_, compensatedEqualNiFlux_});
-            }
-            if (couple_[e] > 0.0) {
-                pFluxPerInternalCouple = pFlux / couple_[e];
-            } else {
-                const Real unitCoef = mup * Vt_ * fieldFactor / h;
-                if (usesFermiDirac_) {
-                    const Real etaI = (phip_i - holePsiRelative_i) / Vt_
-                        + std::log(niHole_[idxI] / Nv_[idxI]);
-                    const Real etaJ = (phip_j - holePsiRelative_j) / Vt_
-                        + std::log(niHole_[idxJ] / Nv_[idxJ]);
-                    const Real drift = dpsi + Vt_ * std::log(
-                        (niHole_[idxI] / Nv_[idxI]) /
-                        (niHole_[idxJ] / Nv_[idxJ]));
-                    pFluxPerInternalCouple =
-                        sgHoleFermiDiracContinuityFlux(
-                            p(i), p(j), etaI, etaJ, drift,
-                            phip_i, phip_j, Vt_, unitCoef, carrierStatistics_.effectiveSgFormulation());
-            } else if (usesIalPopulationEdgeSg()) {
-                    pFluxPerInternalCouple = sgBoltzmannPopulationContinuityFluxFromDrift(
-                        p(i), p(j), sgPopulationEdgeDrift(x(psiOffset() + i), x(psiOffset() + j),
-                            -potentialScale, Vt_, niHole_[idxI], niHole_[idxJ], bgnEnabled_),
-                        Vt_, unitCoef, 0., 0., 0.);
-            } else if (impactIonizationConfig_.sgBandOffsets ||
-                       (usesLegacyPopulationState() && !electronQuantumPotentialConfig_.enabled)) {
-                    pFluxPerInternalCouple = legacyPopulationContinuityFlux(idxI, idxJ, psi_i, psi_j,
-                    p(i), p(j), unitCoef, false);
-                } else {
-                    pFluxPerInternalCouple =
-                        sgHoleContinuityFluxFromQuasiFermiVariableNi(
-                            niHole_[idxI], niHole_[idxJ],
-                            holePsiRelative_i, holePsiRelative_j,
-                            phip_i, phip_j, Vt_, unitCoef, bgnEnabled_);
-                }
-            }
+            const auto holeFlux = [&](Real coefficient, ContinuityEdge::Evaluation mode) {
+                return transport.flux(CarrierType::Hole,
+                    {holePsiRelative_i, holePsiRelative_j}, {phip_i, phip_j},
+                    {p(i), p(j)}, dpsi, coefficient, mode);
+            };
+            pFlux = holeFlux(coef, ContinuityEdge::Evaluation::Physical);
+            pFluxPerInternalCouple = couple_[e] > 0.0 ? pFlux / couple_[e]
+                : holeFlux(mup * Vt_ * fieldFactor / h, ContinuityEdge::Evaluation::UnitCouplingProbe);
         }
 
         const Node& node0 = mesh_.getNode(edge.n0);
@@ -4815,8 +4663,8 @@ CoupledDDAssembler::sgEdgeFluxDiagnostics(
         record.electronMobilityField_V_m = electronMobilityField;
         record.electronMobility_m2_V_s = mun;
         record.holeMobility_m2_V_s = mup;
-        record.electronEta0 = electronEtaI;
-        record.electronEta1 = electronEtaJ;
+        record.electronEta0 = electronState.eta.left;
+        record.electronEta1 = electronState.eta.right;
         record.electronDriftPotential_V = electronDriftPotential;
         record.electronGeneralizedEinsteinFactor =
             electronGeneralizedEinsteinFactor;
@@ -5294,20 +5142,10 @@ CoupledDDAssembler::transportEdgeJacobianDiagnostics(
             auto fluxAt = [&](Real endpoint0, Real endpoint1, Real localMobility) {
                 const Real coef =
                     localMobility * Vt_ * fieldFactor * couple_[edgeId] / h;
-                if (electron) {
-                    return sgElectronBoltzmannContinuityFlux(
-                        niElectron_[edge.n0], niElectron_[edge.n1],
-                        psi0 - qfpReference, psi1 - qfpReference,
-                        endpoint0, endpoint1, Vt_, coef,
-                        SGBoltzmannFluxPolicy{
-                            bgnEnabled_, compensatedEqualNiFlux_});
-                }
-                return sgHoleBoltzmannContinuityFlux(
-                    niHole_[edge.n0], niHole_[edge.n1],
-                    psi0 - qfpReference, psi1 - qfpReference,
-                    endpoint0, endpoint1, Vt_, coef,
-                    SGBoltzmannFluxPolicy{
-                        bgnEnabled_, compensatedEqualNiFlux_});
+                const auto& ni = electron ? niElectron_ : niHole_;
+                return sgFlux(electron ? CarrierType::Electron : CarrierType::Hole).boltzmann(
+                    {ni[edge.n0], ni[edge.n1]}, {psi0 - qfpReference, psi1 - qfpReference},
+                    {endpoint0, endpoint1}, coef);
             };
 
             const Real coefficient =
@@ -6657,14 +6495,12 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 edge.electronLogNiNc1;
             const Real driftPotential =
                 psiB - psiA + edge.electronDriftOffset;
-            return sgElectronFermiDiracContinuityFlux(
-                nA, nB, etaA, etaB, driftPotential,
-                phinA, phinB, Vt_, coefficient, carrierStatistics_.effectiveSgFormulation());
+            return sgFlux(CarrierType::Electron).fermi({nA, nB},
+                {{etaA, etaB}, {nA, nB}, driftPotential}, {phinA, phinB},
+                coefficient, carrierStatistics_.effectiveSgFormulation());
         }
-        return sgElectronBoltzmannContinuityFlux(
-            niElectron_[a], niElectron_[b], psiA, psiB, phinA, phinB, Vt_, coefficient,
-            SGBoltzmannFluxPolicy{
-                bgnEnabled_, compensatedEqualNiFlux_});
+        return sgFlux(CarrierType::Electron).boltzmann(
+            {niElectron_[a], niElectron_[b]}, {psiA, psiB}, {phinA, phinB}, coefficient);
     };
 
     const auto evaluateHoleAvalancheFlux =
@@ -6713,14 +6549,12 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 edge.holeLogNiNv1;
             const Real driftPotential =
                 psiB - psiA + edge.holeDriftOffset;
-            return sgHoleFermiDiracContinuityFlux(
-                pA, pB, etaA, etaB, driftPotential,
-                phipA, phipB, Vt_, coefficient, carrierStatistics_.effectiveSgFormulation());
+            return sgFlux(CarrierType::Hole).fermi({pA, pB},
+                {{etaA, etaB}, {pA, pB}, driftPotential}, {phipA, phipB},
+                coefficient, carrierStatistics_.effectiveSgFormulation());
         }
-        return sgHoleBoltzmannContinuityFlux(
-            niHole_[a], niHole_[b], psiA, psiB, phipA, phipB, Vt_, coefficient,
-            SGBoltzmannFluxPolicy{
-                bgnEnabled_, compensatedEqualNiFlux_});
+        return sgFlux(CarrierType::Hole).boltzmann(
+            {niHole_[a], niHole_[b]}, {psiA, psiB}, {phipA, phipB}, coefficient);
     };
 
     if (sgCurrentAvalanche && !cellLocalAvalanche) {
@@ -7548,18 +7382,13 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             });
             const Real driftPotential =
                 electronPsi_j - electronPsi_i + edgeKernel.electronDriftOffset;
-            return sgElectronFermiDiracQuantumContinuityFlux(
-                left.density, right.density, left.fermiDensity, right.fermiDensity,
-                left.eta, right.eta, driftPotential,
-                phin_i, phin_j, Vt_, coef, carrierStatistics_.effectiveSgFormulation());
+            return sgFlux(CarrierType::Electron).fermi({left.density, right.density},
+                {{left.eta, right.eta}, {left.fermiDensity, right.fermiDensity}, driftPotential},
+                {phin_i, phin_j}, coef, carrierStatistics_.effectiveSgFormulation());
         }
-        return sgElectronBoltzmannContinuityFlux(
-            niElectron_[idxI], niElectron_[idxJ],
-            electronPsi_i - electronReferenceI,
-            electronPsi_j - electronReferenceI,
-            phin_i, phin_j, Vt_, coef,
-            SGBoltzmannFluxPolicy{
-                bgnEnabled_, compensatedEqualNiFlux_});
+        return sgFlux(CarrierType::Electron).boltzmann(
+            {niElectron_[idxI], niElectron_[idxJ]}, {electronPsi_i - electronReferenceI, electronPsi_j - electronReferenceI},
+            {phin_i, phin_j}, coef);
     };
 
     auto evaluateHoleFlux =
@@ -7645,17 +7474,13 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 return v;
             });
             const Real driftPotential = dpsi + edgeKernel.holeDriftOffset;
-            return sgHoleFermiDiracContinuityFlux(
-                left.density, right.density, left.eta, right.eta, driftPotential,
-                phip_i, phip_j, Vt_, coef, carrierStatistics_.effectiveSgFormulation());
+            return sgFlux(CarrierType::Hole).fermi({left.density, right.density},
+                {{left.eta, right.eta}, {left.density, right.density}, driftPotential},
+                {phip_i, phip_j}, coef, carrierStatistics_.effectiveSgFormulation());
         }
-        return sgHoleBoltzmannContinuityFlux(
-            niHole_[idxI], niHole_[idxJ],
-            psi_i - holeReferenceI,
-            psi_j - holeReferenceI,
-            phip_i, phip_j, Vt_, coef,
-            SGBoltzmannFluxPolicy{
-                bgnEnabled_, compensatedEqualNiFlux_});
+        return sgFlux(CarrierType::Hole).boltzmann(
+            {niHole_[idxI], niHole_[idxJ]}, {psi_i - holeReferenceI, psi_j - holeReferenceI},
+            {phip_i, phip_j}, coef);
     };
 
     // For the edge-projected QF drive, differentiate the HFS multiplier
@@ -8160,26 +7985,26 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 // Doping-only BGN changes eta but not d(eta)/d(psi). Its
                 // residual already uses a stable quasi-Fermi difference;
                 // differentiating that flux also preserves flat-qF equilibrium.
-                if ((stableBgnPsiDerivative || ((stablePhuMobEdge || elementBoxMasettiField) && bgnEnabled_) ||
+                const bool stableDerivative = (stableBgnPsiDerivative || ((stablePhuMobEdge || elementBoxMasettiField) && bgnEnabled_) ||
                      (!bgnEnabled_ && compensatedEqualNiFlux_ && niI == niJ)) &&
                     std::abs((stablePsi0 - phin_i) / Vt_) < 500.0 &&
                     std::abs((stablePsi1 - phin_j_from_i) / Vt_) < 500.0 &&
-                    Bminus > 0.0) {
-                    const Real stableFlux = sgElectronBoltzmannContinuityFlux(
-                        niI, niJ, stablePsi0, stablePsi1, phin_i, phin_j_from_i,
-                        Vt_, coef, SGBoltzmannFluxPolicy{bgnEnabled_,compensatedEqualNiFlux_});
+                    Bminus > 0.0;
+                const bool mobilityChain = stablePhuMobEdge && !elementBoxPhuMob;
+                const bool boxChain = elementBoxPhuMob || elementBoxMasettiField;
+                const Real stableFlux = stableDerivative || mobilityChain || boxChain
+                    ? sgFlux(CarrierType::Electron).boltzmann({niI, niJ}, {stablePsi0, stablePsi1},
+                        {phin_i, phin_j_from_i}, coef) : 0.0;
+                if (stableDerivative) {
                     const auto derivative = stable_sg::psiDerivative(stableFlux,
                         Bminus, dBminusArg, Vt_, true);
                     dF_dpsi_i = derivative[0]; dF_dpsi_j = derivative[1];
                 }
-                if (stablePhuMobEdge && !elementBoxPhuMob) {
+                if (mobilityChain) {
                     const auto chain = detail::edgePhuMobLogDensityDerivatives(
                         edgeCells_, mesh_, doping_, cellMaterials_, e, CarrierType::Electron,
                         mobilityConfig_, {n(i), n(j), p(i), p(j)});
-                    const Real flux = sgElectronBoltzmannContinuityFlux(
-                        niI, niJ, stablePsi0, stablePsi1, phin_i, phin_j_from_i,
-                        Vt_, coef, SGBoltzmannFluxPolicy{bgnEnabled_, compensatedEqualNiFlux_});
-                    const Real factor = flux / mun / Vt_;
+                    const Real factor = stableFlux / mun / Vt_;
                     const Real dnI = factor * chain.electrons * (n(i) / (n(i) + n(j)));
                     const Real dnJ = factor * chain.electrons * (n(j) / (n(i) + n(j)));
                     const Real dpI = factor * chain.holes * (p(i) / (p(i) + p(j)));
@@ -8195,10 +8020,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                     add(phinOffset() + j, phipOffset() + i, -crossI);
                     add(phinOffset() + j, phipOffset() + j, -crossJ);
                 }
-                if(elementBoxPhuMob || elementBoxMasettiField)
-                    addBoxCarrierChain(CarrierType::Electron,sgElectronBoltzmannContinuityFlux(
-                        niI,niJ,stablePsi0,stablePsi1,phin_i,phin_j_from_i,Vt_,coef,
-                        SGBoltzmannFluxPolicy{bgnEnabled_,compensatedEqualNiFlux_}),mun);
+                if (boxChain)
+                    addBoxCarrierChain(CarrierType::Electron, stableFlux, mun);
                 if (quantumTransport) {
                     addQuantum(phinOffset() + i, i, -dF_dpsi_i);
                     addQuantum(phinOffset() + j, i, dF_dpsi_i);
@@ -8338,26 +8161,26 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 // Fixed-mobility partial; mobility chain terms are assembled separately.
                 const Real stablePsi0 = psi_i - holeQuasiFermiReferenceAt(idxI);
                 const Real stablePsi1 = psi_j - holeQuasiFermiReferenceAt(idxI);
-                if ((stableBgnPsiDerivative || ((stablePhuMobEdge || elementBoxMasettiField) && bgnEnabled_) ||
+                const bool stableDerivative = (stableBgnPsiDerivative || ((stablePhuMobEdge || elementBoxMasettiField) && bgnEnabled_) ||
                      (!bgnEnabled_ && compensatedEqualNiFlux_ && niI == niJ)) &&
                     std::abs((stablePsi0 - phip_i) / Vt_) < 500.0 &&
                     std::abs((stablePsi1 - phip_j_from_i) / Vt_) < 500.0 &&
-                    Bplus > 0.0) {
-                    const Real stableFlux = sgHoleBoltzmannContinuityFlux(
-                        niI, niJ, stablePsi0, stablePsi1, phip_i, phip_j_from_i,
-                        Vt_, coef, SGBoltzmannFluxPolicy{bgnEnabled_,compensatedEqualNiFlux_});
+                    Bplus > 0.0;
+                const bool mobilityChain = stablePhuMobEdge && !elementBoxPhuMob;
+                const bool boxChain = elementBoxPhuMob || elementBoxMasettiField;
+                const Real stableFlux = stableDerivative || mobilityChain || boxChain
+                    ? sgFlux(CarrierType::Hole).boltzmann({niI, niJ}, {stablePsi0, stablePsi1},
+                        {phip_i, phip_j_from_i}, coef) : 0.0;
+                if (stableDerivative) {
                     const auto derivative = stable_sg::psiDerivative(stableFlux,
                         Bplus, dBplus, Vt_, false);
                     dF_dpsi_i = derivative[0]; dF_dpsi_j = derivative[1];
                 }
-                if (stablePhuMobEdge && !elementBoxPhuMob) {
+                if (mobilityChain) {
                     const auto chain = detail::edgePhuMobLogDensityDerivatives(
                         edgeCells_, mesh_, doping_, cellMaterials_, e, CarrierType::Hole,
                         mobilityConfig_, {n(i), n(j), p(i), p(j)});
-                    const Real flux = sgHoleBoltzmannContinuityFlux(
-                        niI, niJ, stablePsi0, stablePsi1, phip_i, phip_j_from_i,
-                        Vt_, coef, SGBoltzmannFluxPolicy{bgnEnabled_, compensatedEqualNiFlux_});
-                    const Real factor = flux / mup / Vt_;
+                    const Real factor = stableFlux / mup / Vt_;
                     const Real dnI = factor * chain.electrons * (n(i) / (n(i) + n(j)));
                     const Real dnJ = factor * chain.electrons * (n(j) / (n(i) + n(j)));
                     const Real dpI = factor * chain.holes * (p(i) / (p(i) + p(j)));
@@ -8373,10 +8196,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                     add(phipOffset() + j, phinOffset() + i, -crossI);
                     add(phipOffset() + j, phinOffset() + j, -crossJ);
                 }
-                if(elementBoxPhuMob || elementBoxMasettiField)
-                    addBoxCarrierChain(CarrierType::Hole,sgHoleBoltzmannContinuityFlux(
-                        niI,niJ,stablePsi0,stablePsi1,phip_i,phip_j_from_i,Vt_,coef,
-                        SGBoltzmannFluxPolicy{bgnEnabled_,compensatedEqualNiFlux_}),mup);
+                if (boxChain)
+                    addBoxCarrierChain(CarrierType::Hole, stableFlux, mup);
                 add(phipOffset() + i, psiOffset() + i, dF_dpsi_i);
                 add(phipOffset() + i, psiOffset() + j, dF_dpsi_j);
                 add(phipOffset() + i, phipOffset() + i, dF_dphip_i);
@@ -9602,23 +9423,20 @@ Real CoupledDDAssembler::separateSgBandArgument(
     Index i, Index j, Real psi0, Real psi1, bool electron) const
 {
     const auto& bands = *impactIonizationConfig_.sgBandOffsets;
-    const Real inverseVt = 1.0 / Vt_;
-    return detail::sgSeparateBandArgument(psi0 * inverseVt, psi1 * inverseVt,
-                                          bands[i], bands[j], electron);
+    return sgFlux(electron ? CarrierType::Electron : CarrierType::Hole)
+        .bandArgument({psi0, psi1}, bands[i], bands[j]);
 }
 
 Real CoupledDDAssembler::legacyPopulationContinuityFlux(
     Index i, Index j, Real psi0, Real psi1, Real population0, Real population1,
     Real coefficient, bool electron) const
 {
+    const auto sg = sgFlux(electron ? CarrierType::Electron : CarrierType::Hole);
     if (impactIonizationConfig_.sgBandOffsets) {
         const Real argument = separateSgBandArgument(i, j, psi0, psi1, electron);
-        return sgBoltzmannPopulationContinuityFluxFromDrift(
-            population0, population1, numerics::SplitCoordinate{argument, 0.0},
-            Vt_, coefficient, 0.0, 0.0, 0.0);
+        return sg.populationFromDrift({population0, population1}, {argument, 0.0}, coefficient);
     }
-    return sgBoltzmannPopulationContinuityFlux(population0, population1, ni_[i], ni_[j],
-        electron ? psi1 - psi0 : -(psi1 - psi0), Vt_, coefficient, bgnEnabled_);
+    return sg.population({population0, population1}, {ni_[i], ni_[j]}, psi1 - psi0, coefficient);
 }
 
 SparseMatrixd CoupledDDAssembler::finiteDifferenceJacobian(

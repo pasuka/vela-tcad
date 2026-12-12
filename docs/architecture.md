@@ -24,6 +24,25 @@ decks and reference-case workflows. Optional pybind11 bindings expose a thin Pyt
 | Tools | `src/tools` | `vela_example_runner` CLI. |
 | Python | `bindings`, `python/vela` | Optional pybind11 wrapper and small Python helpers. |
 
+## SG edge flux
+
+[SGEdgeFlux](../include/vela/discretization/SGEdgeFlux.h) evaluates one carrier
+in mesh edge order. The caller supplies the coefficient, including the box
+coupling for assembly or excluding it for terminal line flux. The numerical
+kernels in [ScharfetterGummel](../src/discretization/ScharfetterGummel.cpp)
+retain the equal-ni cancellation policy, BGN drift, packed potential precision,
+and separate transport and Einstein densities for quantum electrons.
+
+`CoupledDDAssembler::ContinuityEdge` selects the state representation for
+residuals, term audits and edge diagnostics. The unit-coupling diagnostic keeps
+its historical VariableNi fallback on zero-weight QF edges. Jacobian perturbations
+use the same flux evaluator with worker-local endpoint states. Analytic
+derivatives and matrix scatter stay in assembly. `ContactCurrent` supplies the
+resolved QF drops and applies contact orientation and charge after evaluation.
+Its extended-precision Fermi calculation retains the unrounded drop. Split-DD,
+the BVMethods population operator, and element-QF currents have separate state
+or geometry contracts.
+
 ## Solver Paths
 
 `LinearSolver` performs exact prescribed-row substitution by default before

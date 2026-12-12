@@ -5,7 +5,7 @@
 #include "vela/core/PerformanceProfiler.h"
 #include "vela/discretization/Bernoulli.h"
 #include "vela/discretization/ElementQfGradient.h"
-#include "vela/discretization/ScharfetterGummel.h"
+#include "vela/discretization/SGEdgeFlux.h"
 #include "vela/equation/AssemblerUtils.h"
 #include <unordered_set>
 #include <cmath>
@@ -635,6 +635,33 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
         const Real ni_i = ni_[idxI];
         const Real ni_j = ni_[idxJ];
         const bool fermiDirac = usesFermiDirac(carrierStatistics_);
+        const SGBoltzmannFluxPolicy policy{bgnEnabled_, compensatedEqualNiFlux_};
+        const SGEdgeFlux electronSg{CarrierType::Electron, thermalVoltage_, policy};
+        const SGEdgeFlux holeSg{CarrierType::Hole, thermalVoltage_, policy};
+        const auto terminalBoltzmann = [&](const SGEdgeFlux& sg, SGPair density,
+                                           SGPair psi, SGPair qf, Real qfDrop, Real coef) {
+            const bool electron = sg.carrier == CarrierType::Electron;
+            const auto& intrinsic = electron ? niElectron_ : niHole_;
+            const SGPair ni{intrinsic[idxI], intrinsic[idxJ]};
+            // A diagnostic hole-drop override explicitly requests the QF law.
+            if (solution.stateVariables == "potential_density" &&
+                (electron || !holeQfDropOverrideApplied)) {
+                if (!sgBandOffsets_.empty()) {
+                    const Real argument = sg.bandArgument({solution.psi(i), solution.psi(j)},
+                        sgBandOffsets_[idxI], sgBandOffsets_[idxJ]);
+                    return sg.populationFromDrift(density, {argument, 0.0}, coef);
+                }
+                if (ialPopulationSg)
+                    return sg.packedPopulation(density, ni, {sgPotential[i], sgPotential[j]},
+                                               sgPotentialScale, coef);
+                if (!electron || !electronQuantumPotentialConfig_.enabled)
+                    return sg.population(density, {ni_i, ni_j},
+                        electron ? dpsi : dpsi + electrostaticTailDrop, coef);
+            }
+            // Anchor both endpoints at node 0 without losing the resolved QF drop.
+            return sg.boltzmann(ni, {psi.left - qf.left, psi.right - qf.right + qfDrop},
+                                {0.0, qfDrop}, coef);
+        };
         Real electronGeneralizedFactor = 1.0;
         Real electronGeneralizedArgument = dpsi / thermalVoltage_;
         Real holeGeneralizedFactor = 1.0;
@@ -666,45 +693,19 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
                         electronGeneralizedArgument = std::log(n_j) - std::log(n_i) +
                             electronQfDrop / thermalVoltage_;
                 }
-                electronContinuityFlux01 =
-                    sgElectronFermiDiracQuantumContinuityFlux(
-                    n_i, n_j, fermiDensityI, fermiDensityJ,
-                    etaI, etaJ, driftPotential,
-                    0.0, electronQfDrop, thermalVoltage_, coef, carrierStatistics_.effectiveSgFormulation());
+                electronContinuityFlux01 = electronSg.fermi({n_i, n_j},
+                    {{etaI, etaJ}, {fermiDensityI, fermiDensityJ}, driftPotential},
+                    {0.0, electronQfDrop}, coef, carrierStatistics_.effectiveSgFormulation());
                 electronContinuityFluxLongDouble01 =
                     sgElectronFermiDiracQuantumContinuityFluxLongDouble(
                         n_i, n_j, fermiDensityI, fermiDensityJ,
                         etaI, etaJ, driftPotential,
                         electronQfDropLong, thermalVoltage_, coef, carrierStatistics_.effectiveSgFormulation());
-            } else if (!sgBandOffsets_.empty() && solution.stateVariables == "potential_density") {
-                const Real inverseVt = 1.0 / thermalVoltage_;
-                const Real argument = detail::sgSeparateBandArgument(
-                    solution.psi(i) * inverseVt, solution.psi(j) * inverseVt,
-                    sgBandOffsets_[idxI], sgBandOffsets_[idxJ], true);
-                electronContinuityFlux01 = sgBoltzmannPopulationContinuityFluxFromDrift(
-                    n_i, n_j, numerics::SplitCoordinate{argument, 0.0},
-                    thermalVoltage_, coef, 0.0, 0.0, 0.0);
-            } else if (ialPopulationSg) {
-                const auto drift = sgPopulationEdgeDrift(sgPotential[i], sgPotential[j],
-                    sgPotentialScale, thermalVoltage_, niElectron_[idxI], niElectron_[idxJ], bgnEnabled_);
-                electronContinuityFlux01 = sgBoltzmannPopulationContinuityFluxFromDrift(
-                    n_i, n_j, drift, thermalVoltage_, coef, 0., 0., 0.);
-            } else if (solution.stateVariables == "potential_density" && !electronQuantumPotentialConfig_.enabled) {
-                // Match the population residual even when the mobility is constant.
-                electronContinuityFlux01 = sgBoltzmannPopulationContinuityFlux(
-                    n_i, n_j, ni_i, ni_j,
-                    dpsi, thermalVoltage_, coef, bgnEnabled_);
             } else {
-                const Real electronPsiFromNode0Qf = electronPsi_i - phin_i;
-                const Real electronPsiFromNode0QfAtJ =
-                    electronPsi_j - phin_j + electronQfDrop;
-                electronContinuityFlux01 = sgElectronBoltzmannContinuityFlux(
-                    niElectron_[idxI], niElectron_[idxJ],
-                    electronPsiFromNode0Qf, electronPsiFromNode0QfAtJ,
-                    0.0, electronQfDrop, thermalVoltage_, coef, SGBoltzmannFluxPolicy{bgnEnabled_, compensatedEqualNiFlux_});
-            }
-            if (!fermiDirac)
+                electronContinuityFlux01 = terminalBoltzmann(electronSg, {n_i, n_j},
+                    {electronPsi_i, electronPsi_j}, {phin_i, phin_j}, electronQfDrop, coef);
                 electronContinuityFluxLongDouble01 = electronContinuityFlux01;
+            }
             // sgElectronFlux = -sgElectronContinuityFlux by definition.
             electronFlux01 = -electronContinuityFlux01;
         }
@@ -729,44 +730,18 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
                     holeGeneralizedFactor = 1.0;
                     holeGeneralizedArgument = -sgEffectiveBandArgument(p_i, p_j, -holeQfDropForFlux / thermalVoltage_);
                 }
-                holeContinuityFlux01 = sgHoleFermiDiracContinuityFlux(
-                    p_i, p_j, etaI, etaJ, driftPotential,
-                    0.0, holeQfDropForFlux,
-                    thermalVoltage_, coef, carrierStatistics_.effectiveSgFormulation());
+                holeContinuityFlux01 = holeSg.fermi({p_i, p_j},
+                    {{etaI, etaJ}, {p_i, p_j}, driftPotential},
+                    {0.0, holeQfDropForFlux}, coef, carrierStatistics_.effectiveSgFormulation());
                 holeContinuityFluxLongDouble01 =
                     sgHoleFermiDiracContinuityFluxLongDouble(
                         p_i, p_j, etaI, etaJ, driftPotential,
                         holeQfDropForFluxLong, thermalVoltage_, coef, carrierStatistics_.effectiveSgFormulation());
-            } else if (!sgBandOffsets_.empty() && solution.stateVariables == "potential_density" &&
-                       !holeQfDropOverrideApplied) {
-                const Real inverseVt = 1.0 / thermalVoltage_;
-                const Real argument = detail::sgSeparateBandArgument(
-                    solution.psi(i) * inverseVt, solution.psi(j) * inverseVt,
-                    sgBandOffsets_[idxI], sgBandOffsets_[idxJ], false);
-                holeContinuityFlux01 = sgBoltzmannPopulationContinuityFluxFromDrift(
-                    p_i, p_j, numerics::SplitCoordinate{argument, 0.0},
-                    thermalVoltage_, coef, 0.0, 0.0, 0.0);
-            } else if (ialPopulationSg && !holeQfDropOverrideApplied) {
-                const auto drift = sgPopulationEdgeDrift(sgPotential[i], sgPotential[j],
-                    -sgPotentialScale, thermalVoltage_, niHole_[idxI], niHole_[idxJ], bgnEnabled_);
-                holeContinuityFlux01 = sgBoltzmannPopulationContinuityFluxFromDrift(
-                    p_i, p_j, drift, thermalVoltage_, coef, 0., 0., 0.);
-            } else if (solution.stateVariables == "potential_density" && !holeQfDropOverrideApplied) {
-                holeContinuityFlux01 = sgBoltzmannPopulationContinuityFlux(
-                    p_i, p_j, ni_i, ni_j,
-                    -(dpsi + electrostaticTailDrop), thermalVoltage_, coef, bgnEnabled_);
             } else {
-                const Real holePsiFromNode0Qf = holePsi_i - phip_i_forHole;
-                const Real holePsiFromNode0QfAtJ =
-                    holePsi_j - phip_j_forHole + holeQfDropForFlux;
-                holeContinuityFlux01 = sgHoleBoltzmannContinuityFlux(
-                    niHole_[idxI], niHole_[idxJ],
-                    holePsiFromNode0Qf, holePsiFromNode0QfAtJ,
-                    0.0, holeQfDropForFlux,
-                    thermalVoltage_, coef, SGBoltzmannFluxPolicy{bgnEnabled_, compensatedEqualNiFlux_});
-            }
-            if (!fermiDirac)
+                holeContinuityFlux01 = terminalBoltzmann(holeSg, {p_i, p_j},
+                    {holePsi_i, holePsi_j}, {phip_i_forHole, phip_j_forHole}, holeQfDropForFlux, coef);
                 holeContinuityFluxLongDouble01 = holeContinuityFlux01;
+            }
             holeFlux01 = -holeContinuityFlux01;
         }
 
