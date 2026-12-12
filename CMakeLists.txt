@@ -411,6 +411,12 @@ add_library(vela_core STATIC
     src/post/TerminalCharge.cpp
     src/post/StoredCharge.cpp
     src/solver/NewtonSolver.cpp
+    src/solver/NewtonState.cpp
+    src/solver/NewtonConvergence.cpp
+    src/solver/NewtonStepControl.cpp
+    src/solver/NewtonLinearSystem.cpp
+    src/solver/NewtonArclength.cpp
+    src/solver/NewtonDiagnostics.cpp
     src/solver/NewtonConfig.cpp
     src/solver/NewtonProblem.cpp
     src/solver/GlobalContinuityAudit.cpp
@@ -436,6 +442,8 @@ add_library(vela_core STATIC
     src/simulation/ElectrothermalSimulation.cpp
     src/simulation/ElectrothermalSweep.cpp
     src/simulation/DCSweep.cpp
+    src/simulation/DCSweepPointSolver.cpp
+    src/simulation/DCSweepState.cpp
     src/simulation/DCSweepConfigParsing.cpp
     src/simulation/DCSweepDiagnostics.cpp
     src/simulation/DCSweepStepControl.cpp

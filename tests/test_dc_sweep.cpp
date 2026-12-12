@@ -7329,3 +7329,35 @@ TEST_CASE("Experimental sweep scopes restore previous controls and packed bits",
     REQUIRE_THROWS_AS(readPackedExperiment(file.string()),std::runtime_error);
     std::filesystem::remove(file);
 }
+
+TEST_CASE("A boundary retry preserves the two distinct accepted device biases",
+          "[dc_sweep][predictor][boundary_control]")
+{
+    detail::DCSweepHistory history;
+    DDSolution current;
+    const DDSolution* seed = nullptr;
+    Real seedVoltage = 0.0;
+    auto accept = [&](Real voltage, Real potential, bool sameBias) {
+        DDSolution trial;
+        trial.psi = VectorXd::Constant(2, potential);
+        history.acceptBoundary(current, seed, seedVoltage, std::move(trial), voltage, sameBias);
+    };
+    accept(0.1, 1.0, false);
+    REQUIRE(history.previous() == nullptr);
+    accept(0.2, 2.0, false);
+    accept(0.2, 2.5, true);
+    REQUIRE(history.previousBias() == Catch::Approx(0.1));
+    REQUIRE(seed == &current);
+    REQUIRE(seedVoltage == Catch::Approx(0.2));
+
+    SweepPredictorConfig config;
+    config.mode = "linear";
+    config.fields = {"psi"};
+    config.maxExtrapolationRatio = 2.0;
+    const auto trial = history.predict(config, current, 0.3, 0, 0.0);
+    REQUIRE(trial.psi[0] == Catch::Approx(4.0));
+    const auto retry = history.predict(config, current, 0.25, 1, 0.0);
+    REQUIRE(retry.psi[0] == Catch::Approx(2.5));
+    REQUIRE(history.predict(config, current, 0.25, 0, 0.0).psi[0] == Catch::Approx(3.25));
+    REQUIRE(history.currentBias() == Catch::Approx(0.2));
+}

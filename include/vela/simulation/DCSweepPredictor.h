@@ -11,6 +11,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace vela::detail {
@@ -319,5 +320,51 @@ inline DDSolution predictDCSweepInitialState(const SweepPredictorConfig& config,
 
     return predicted;
 }
+
+/// Bias coordinates of accepted device states. The caller owns the current
+/// solution. Trials and retries only read this history, so a failed probe
+/// cannot replace the last accepted secant pair.
+class DCSweepHistory {
+public:
+    bool initialized() const { return currentBias_.has_value(); }
+    Real currentBias() const { return currentBias_.value_or(0.0); }
+    Real previousBias() const { return previousBias_; }
+    const DDSolution* previous() const { return previous_ ? &*previous_ : nullptr; }
+
+    void setBias(Real bias) { currentBias_ = bias; }
+
+    void accept(const DDSolution& previousState, Real previousBias, Real bias)
+    {
+        if (initialized()) {
+            previous_ = previousState;
+            previousBias_ = previousBias;
+        }
+        setBias(bias);
+    }
+
+    void acceptBoundary(DDSolution& current, const DDSolution*& seed, Real& seedBias,
+                        DDSolution&& accepted, Real bias, bool sameBias)
+    {
+        if (seed && !sameBias)
+            accept(*seed, seedBias, bias);
+        else
+            setBias(bias);
+        current = std::move(accepted);
+        seed = &current;
+        seedBias = bias;
+    }
+
+    DDSolution predict(const SweepPredictorConfig& config, const DDSolution& current,
+                       Real targetBias, int retryCount, Real lowDensityLimit) const
+    {
+        return predictDCSweepInitialState(config, previous(), current, previousBias(),
+                                          currentBias(), targetBias, retryCount, lowDensityLimit);
+    }
+
+private:
+    std::optional<DDSolution> previous_;
+    Real previousBias_ = 0.0;
+    std::optional<Real> currentBias_;
+};
 
 } // namespace vela::detail

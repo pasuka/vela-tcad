@@ -9674,3 +9674,54 @@ TEST_CASE("Newton shares natural continuity transport before replacing prescribe
         CHECK(counters.value("newton.continuity_shared_natural_hits", 0) == 1);
     }
 }
+
+TEST_CASE("Newton conditioning retains the production and diagnostic correction policies",
+          "[newton][linear_equilibration][refinement]")
+{
+    const auto mesh = makePNMesh();
+    MaterialDatabase materials;
+    const auto doping = makePNDoping(mesh);
+    const std::unordered_map<std::string, Real> biases{{"anode", -0.1}, {"cathode", 0.0}};
+    NewtonConfig cfg;
+    cfg.inputScaling.mode = UnitScalingMode::UnitScaling;
+    cfg.recombination = {"none"};
+    cfg.maxIter = 1;
+    cfg.verbose = false;
+    cfg.warmStart = true;
+    cfg.continuityRowScaling.enabled = true;
+    cfg.linearEquilibration.mode = "l2_row_column";
+    cfg.linearRefinementIterations = 2;
+    const NewtonSolver solver(mesh, materials, doping, biases, cfg);
+    DDSolution state;
+    const auto n = mesh.numNodes();
+    state.psi = VectorXd::LinSpaced(n, -0.02, 0.02);
+    state.phin = VectorXd::Constant(n, -0.01);
+    state.phip = VectorXd::Constant(n, 0.01);
+
+    for (bool diagnostic : {false, true}) {
+        CAPTURE(diagnostic);
+        PerformanceProfiler profiler({true, "unused.json"});
+        {
+            ActivePerformanceProfilerScope active(&profiler);
+            if (diagnostic) {
+                const auto step = solver.evaluateStep(state);
+                REQUIRE(step.rawLinearBackwardErrors.maxCoeff() < 1.0e-12);
+            } else {
+                const auto result = solver.solve(state);
+                REQUIRE(result.solution.psi.allFinite());
+                REQUIRE(solver.evaluateResidual(result.solution).blockNorms.combined <
+                        solver.evaluateResidual(state).blockNorms.combined);
+            }
+        }
+        const auto report = profiler.toJson();
+        std::unordered_map<std::string, int> calls;
+        for (const auto& stage : report.at("stages"))
+            calls[stage.at("name").get<std::string>()] = stage.at("calls").get<int>();
+        REQUIRE(calls.at("newton.linear_row_scaling") == 1);
+        REQUIRE(calls.at("newton.linear_refinement") == 1);
+        // Production corrects the row-scaled system. The step probe also
+        // applies column equilibration to each correction.
+        REQUIRE(calls.at("newton.linear_l2_row_column") ==
+                (diagnostic ? 1 + cfg.linearRefinementIterations : 1));
+    }
+}

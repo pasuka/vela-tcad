@@ -96,6 +96,38 @@ resolves contacts and continuation controls before stepping.
 [Sweep diagnostics](../src/simulation/DCSweepDiagnostics.cpp) reuse the fixed
 material data across accepted points. Trial-dependent fields are recomputed.
 
+## Newton steps and bias control
+
+The [Newton driver](../src/solver/NewtonSolver.cpp) owns the nonlinear loop,
+accepted iterate and failure handling. The [private declarations](../src/solver/NewtonInternal.h)
+separate the following operations so that a diagnostic can request one step
+without running a sweep.
+
+- [State packing](../src/solver/NewtonState.cpp) preserves the coordinate frame
+  of a saved solution. [Convergence](../src/solver/NewtonConvergence.cpp)
+  defines residual scaling, carrier checks and global continuity constraints.
+- [Linear systems](../src/solver/NewtonLinearSystem.cpp) apply regularization,
+  row weights and optional two-sided L2 equilibration using the caller's
+  linear solver. Ordinary solves and [step diagnostics](../src/solver/NewtonDiagnostics.cpp)
+  use the same initial conditioning. The correction policy is explicit.
+  Production refines the row-scaled equations. The step probe reapplies
+  equilibration for each correction. Closure row replacement and guarded
+  factor refinement retain their separate constraints.
+- [Step control](../src/solver/NewtonStepControl.cpp) limits updates and can
+  recorrect Poisson after clipping. [Arclength](../src/solver/NewtonArclength.cpp)
+  exposes device equations and contact current functionals to continuation.
+
+[Point solving](../src/simulation/DCSweepPointSolver.cpp) handles Newton,
+Gummel, hybrid handoff, frozen replay, Poisson and a fixed-current contact.
+The sweep still owns the outer voltage, resistor and current controllers.
+[DCSweepHistory](../include/vela/simulation/DCSweepPredictor.h) tracks the
+accepted **inner** device bias for extrapolation. A repeated boundary bias
+replaces the seed without discarding the previous distinct bias. A retry
+uses the accepted solution directly. [State storage](../src/simulation/DCSweepState.cpp)
+binds HDF5 metadata to the current mesh and inputs and records the bias and
+role of each checkpoint. Prepared input reuse leaves accepted bias history
+local to each sweep.
+
 ## SG edge flux
 
 [SGEdgeFlux](../include/vela/discretization/SGEdgeFlux.h) evaluates one carrier

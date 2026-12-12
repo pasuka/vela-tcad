@@ -1,3 +1,5 @@
+#include "DCSweepPointSolver.h"
+#include "DCSweepState.h"
 #include "DCSweepConfigParsing.h"
 #include "DCSweepDiagnostics.h"
 #include "vela/core/ArithmeticPrecision.h"
@@ -22,11 +24,6 @@
 #include "vela/simulation/ConfigParsing.h"
 #include "vela/io/CSVWriter.h"
 #include "vela/io/CsvUtils.h"
-#include "vela/io/DDSolutionCsv.h"
-#ifdef VELA_ENABLE_HDF5_STATE
-#include "vela/io/DDSolutionState.h"
-#include "vela/io/StateIdentity.h"
-#endif
 #include "vela/io/MeshReader.h"
 #include "vela/material/MaterialDatabase.h"
 #include "vela/physics/BandgapNarrowing.h"
@@ -65,47 +62,6 @@ namespace vela {
 using namespace sweep_detail;
 
 namespace {
-
-const Contact& requireContactByName(const DeviceMesh& mesh, const std::string& contactName)
-{
-    for (const Contact& contact : mesh.contacts()) {
-        if (contact.name == contactName)
-            return contact;
-    }
-    throw std::runtime_error(
-        "DCSweep: contact_current_qf_floor references unknown contact '" +
-        contactName + "'.");
-}
-
-ContactCurrentEdgeOverrides buildContactCurrentQfFloorOverrides(
-    const DeviceMesh& mesh,
-    const DDSolution& initial,
-    const std::vector<std::string>& contacts)
-{
-    ContactCurrentEdgeOverrides overrides;
-    if (initial.phip.size() != static_cast<int>(mesh.numNodes()))
-        return overrides;
-
-    for (const std::string& contactName : contacts) {
-        const Contact& contact = requireContactByName(mesh, contactName);
-        const std::unordered_set<Index> contactNodes(
-            contact.node_ids.begin(), contact.node_ids.end());
-        for (Index edgeId = 0; edgeId < mesh.numEdges(); ++edgeId) {
-            const Edge& edge = mesh.getEdge(edgeId);
-            const bool n0Contact = contactNodes.contains(edge.n0);
-            const bool n1Contact = contactNodes.contains(edge.n1);
-            if (n0Contact == n1Contact)
-                continue;
-
-            const Real drop =
-                initial.phip(static_cast<int>(edge.n1)) -
-                initial.phip(static_cast<int>(edge.n0));
-            if (std::isfinite(drop) && drop != 0.0)
-                overrides.holeQuasiFermiDropByEdge[edgeId] = drop;
-        }
-    }
-    return overrides;
-}
 
 std::string vtkFilename(const std::string& prefix, int index, Real voltage,
                         const std::string& extension = ".vtk")
@@ -188,9 +144,7 @@ struct DCSweep::PreparedInputs {
     DopingModel doping;
     CarrierTransportCoupleProfileReport transport;
     PoissonCoupleProfileReport poisson;
-    std::string stateMeshSha256;
-    std::string stateSourceKey;
-    nlohmann::json stateSources;
+    ArchiveCache archive;
 };
 
 DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
@@ -235,23 +189,6 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
     // are compared on every request (not timestamps), including relative paths
     // resolved against this request's directory. Contact and solve state stay
     // outside the cache and are rebuilt below.
-    const auto includeFiles = [&](auto&& self, nlohmann::json& value) -> void {
-        if (value.is_array()) {
-            for (auto& child : value) self(self, child);
-        } else if (value.is_object()) {
-            for (auto& [name, child] : value.items()) {
-                if (name.ends_with("_file") && child.is_string()) {
-                    const auto path = std::filesystem::absolute(
-                        resolve(child.template get<std::string>())).lexically_normal();
-                    std::ifstream file(path, std::ios::binary);
-                    if (!file) throw std::runtime_error(
-                        "DCSweep: cannot read prepared input: " + path.string());
-                    const std::string bytes((std::istreambuf_iterator<char>(file)), {});
-                    child = {{"path", path.string()}, {"bytes", bytes}};
-                } else self(self, child);
-            }
-        }
-    };
     std::string preparedKey;
     if (reusePreparedInputs_) {
         ScopedPerformanceTimer stage("dc.prepared_inputs.check");
@@ -260,7 +197,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                                  "mesh_file", "materials_file", "doping",
                                  "node_doping_file", "node_doping_decimal_input"})
             if (cfg.contains(field)) key[field] = cfg.at(field);
-        includeFiles(includeFiles, key);
+        includeInputFiles(key, cfgDir);
         preparedKey = key.dump();
     }
     DeviceMesh mesh;
@@ -294,42 +231,9 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 std::move(preparedKey), mesh, matdb, doping,
                 transportCoupleProfile, poissonCoupleProfile});
     }
-    const auto stateFormat = cfg.value("state_format", std::string("hdf5"));
     const std::string stateSuffix = ".h5";
-    if (stateFormat != "hdf5")
-        throw std::invalid_argument("DCSweep: unknown state_format");
-#ifdef VELA_ENABLE_HDF5_STATE
-    std::unique_ptr<DDStateArchiveScope> archiveScope;
-    if (stateFormat == "hdf5") {
-        if (reusePreparedInputs_ && preparedInputs_ && preparedInputs_->stateMeshSha256.empty())
-            preparedInputs_->stateMeshSha256 = stateMeshIdentity(mesh, scaling);
-        const auto identity = reusePreparedInputs_ && preparedInputs_ ? preparedInputs_->stateMeshSha256 : stateMeshIdentity(mesh, scaling);
-        nlohmann::json inputSources;
-        if (reusePreparedInputs_ && preparedInputs_) {
-            // Base input bytes were already checked above. Additional mobility
-            // file bytes are also compared, so same-path edits invalidate hashes.
-            nlohmann::json extra = nlohmann::json::object();
-            for (const char* key : {"mobility", "mobility_SI"})
-                if (cfg.contains(key)) extra[key] = cfg.at(key);
-            if (cfg.contains("solver") && cfg.at("solver").contains("mobility"))
-                extra["solver"]["mobility"] = cfg.at("solver").at("mobility");
-            includeFiles(includeFiles, extra);
-            const auto extraKey = extra.dump();
-            if (preparedInputs_->stateSources.is_null() || preparedInputs_->stateSourceKey != extraKey) {
-                preparedInputs_->stateSources = stateInputProvenance(cfg, cfgDir);
-                preparedInputs_->stateSourceKey = extraKey;
-            }
-            inputSources = preparedInputs_->stateSources;
-        } else inputSources = stateInputProvenance(cfg, cfgDir);
-        archiveScope = std::make_unique<DDStateArchiveScope>(nlohmann::json{
-            {"mode", "dd"}, {"mesh_sha256", identity},
-            {"potential_origin_V", cfg.value("potential_origin_V", 0.)},
-            {"input_file_sha256", inputSources},
-            {"source_config_sha256", stateSha256(cfg.dump())}});
-    }
-#else
-    if (stateFormat == "hdf5") throw std::invalid_argument("HDF5 state archives not enabled in this build");
-#endif
+    const SweepArchiveScope archive(cfg, cfgDir, mesh, scaling,
+        reusePreparedInputs_ && preparedInputs_ ? &preparedInputs_->archive : nullptr);
     std::vector<RegionFixedChargeSpec> fixedChargeSpecs =
         parseRegionFixedChargeSpecs(cfg, scaling);
     std::vector<InterfaceSheetChargeSpec> sheetChargeSpecs =
@@ -340,47 +244,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
     canonicalizeSweepContactsInPlace(mesh, sweep);
     std::unordered_map<std::string, Real>& baseBiases = contactConfig.biases;
     ContactSpecsMap& contactSpecs = contactConfig.specs;
-    const auto saveBiasState = [&](const std::filesystem::path& path,
-                                   const DDSolution& solution, Real bias,
-                                   const char* role) {
-#ifdef VELA_ENABLE_HDF5_STATE
-        auto metadata = *activeDDStateArchiveMetadata();
-        metadata["bias_V"] = bias;
-        metadata["bias_contact"] = sweep.contact;
-        metadata["state_role"] = role;
-        metadata["contact_biases_V"] = baseBiases;
-        metadata["contact_biases_V"][sweep.contact] = bias;
-        DDStateArchiveScope stateScope(std::move(metadata));
-#endif
-        writeDDSolutionState(path, solution, sweep.scaling);
-    };
-    const auto transportContactBiases = [&](const auto& allBiases) {
-        std::unordered_map<std::string, Real> filtered;
-        for (const auto& [name, bias] : allBiases) {
-            const auto specIt = contactSpecs.find(name);
-            if (specIt != contactSpecs.end()) {
-                const auto& spec = specIt->second;
-                // A thermionic Robin contact constrains carrier flux, so its
-                // quasi-Fermi potentials need not equal the applied voltage.
-                if (spec.type == ContactType::MetalGate ||
-                    (spec.type == ContactType::Schottky && spec.emissionModel == "thermionic_robin")) {
-                    continue;
-                }
-            }
-            filtered.emplace(name, bias);
-        }
-        return filtered;
-    };
-    const auto sweptContactPotential = [&](Real appliedVoltage) {
-        const auto specIt = contactSpecs.find(sweep.contact);
-        if (specIt == contactSpecs.end() ||
-            specIt->second.type != ContactType::MetalGate) {
-            return appliedVoltage;
-        }
-        ContactBoundarySpec sweptSpec = specIt->second;
-        sweptSpec.bias = appliedVoltage;
-        return effectivePoissonDirichletPotential(sweptSpec);
-    };
+    const SweepStateFiles stateFiles{mesh.numNodes(), sweep, baseBiases};
 
     const nlohmann::json solverCfg = cfg.value("solver", nlohmann::json::object());
     const PoissonChargeVolumePolicy poissonChargeVolumePolicy =
@@ -1700,71 +1564,8 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
         int evaluations = 0;
     } boundaryObservation;
     DDSolution previousSolution;
-    DDSolution predictorPreviousSolution;
-    Real predictorPreviousBias = 0.0;
-    Real currentSolutionBias = 0.0;
-    bool hasPredictorPreviousSolution = false;
-    bool hasCurrentSolutionBias = false;
+    detail::DCSweepHistory biasHistory;
     int vtkIndex = 0;
-
-    struct SolvePointAttempt {
-        std::optional<std::array<Real, 3>> wellCurrents;
-        std::optional<Real> fixedCurrentVoltage;
-        int fixedCurrentDeviceSolves = 0;
-        int fixedCurrentNewtonIterations = 0;
-        std::uint64_t attemptId = 0;
-        bool ok = false;
-        DDSolution solution;
-        DDSolution bestNewtonSolution;
-        bool hasBestNewtonSolution = false;
-        int bestNewtonIteration = 0;
-        Real bestNewtonResidualNorm = std::numeric_limits<Real>::infinity();
-        Real bestNewtonContactMajorityQfDrop =
-            std::numeric_limits<Real>::infinity();
-        std::string failureReason;
-        std::string validationDiagnostics;
-        std::string solverMethod;
-        int gummelIterations = 0;
-        int newtonIterations = 0;
-        std::string handoffStage;
-        std::string newtonConvergenceReason;
-        NewtonBlockResidualInfo finalBlockResiduals;
-        int carrierRowViolations = 0;
-        Real carrierRowMaxRatio = 0.0;
-        NewtonGlobalContinuityClosureEvaluation globalContinuityClosure;
-        bool carrierRowRecoveryAttempted = false;
-        int carrierRowRecoveryElectronRows = 0;
-        int carrierRowRecoveryHoleRows = 0;
-        int carrierRowRecoveryDensityPasses = 0;
-        int carrierRowRecoveryCycles = 0;
-        Real carrierRowRecoveryMaxDensityRelativeChange = 0.0;
-        Real carrierRowRecoveryMaxPsiDelta_V = 0.0;
-        Real carrierRowRecoveryMaxDensityRatio = 0.0;
-        NewtonFailureDiagnostics newtonFailureDiagnostics;
-        std::vector<NewtonIterationInfo> newtonHistory;
-        std::vector<NewtonIterationInfo> newtonTrace;
-        Real initialResidualNorm = 0.0;
-        Real finalResidualNorm = 0.0;
-        std::string initialStateHash;
-        DDSolution initialSolution;
-        bool hasInitialSolution = false;
-        bool predictedInitialState = false;
-        std::string branchAcceptanceStatus;
-        std::string branchAcceptanceReason;
-        Real terminalCurrentConsistencyRatio = 1.0;
-        Real terminalKclResidual = 0.0;
-        Real currentToTerminalKclRatio = 0.0;
-        Real psiPhinMaxJump_V = 0.0;
-        Real electronDensityJumpMedianDex = 0.0;
-        Real electronDensityJumpP95AbsDex = 0.0;
-        Real electronDensityJumpMaxAbsDex = 0.0;
-        Index electronDensityJumpMaxNode = -1;
-        ContactCurrentEdgeOverrides contactCurrentOverrides;
-        QfBoundsEvaluation qfBoundsEvaluation;
-        bool qfBoundsRecovered = false;
-        bool nonlinearTraceWritten = false;
-    };
-    std::uint64_t nextNonlinearAttemptId = 1;
 
     struct BoundaryEvaluationRecord {
         std::string mode;
@@ -1888,385 +1689,10 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
         }
     }
 
-    std::optional<NewtonResult> singlePointPoisson;
-    auto solveDevicePoint = [&](Real voltage,
-                                const DDSolution* initial,
-                                bool allowContactCurrentQfFloorCapture,
-                                std::optional<Real> fixedCurrentVoltage) -> SolvePointAttempt {
-        ScopedPerformanceTimer timer("dc.solve_point");
-        incrementPerformanceCounter("dc.solve_point_calls");
-        auto biases = baseBiases;
-        biases[sweep.contact] = sweptContactPotential(voltage);
-        if (fixedCurrentVoltage) {
-            biases.at(sweep.fixedCurrentContact) = *fixedCurrentVoltage;
-        }
-        try {
-            bool solverConverged = false;
-            DDSolution sol;
-            SolvePointAttempt attempt;
-            attempt.fixedCurrentVoltage = fixedCurrentVoltage;
-            attempt.attemptId = nextNonlinearAttemptId++;
-            attempt.initialStateHash =
-                initial != nullptr ? ddSolutionStateHash(*initial)
-                                   : std::string("solver_default");
-            if (initial != nullptr &&
-                !sweep.diagnostics.newtonHistory.rejectedStateDirectory.empty()) {
-                attempt.initialSolution = *initial;
-                attempt.hasInitialSolution = true;
-            }
-            if ((sweep.diagnostics.contactCurrentQfFloor.enabled ||
-                 sweep.diagnostics.terminalCurrentMethodCompare.enabled) &&
-                allowContactCurrentQfFloorCapture &&
-                initial != nullptr) {
-                attempt.contactCurrentOverrides = buildContactCurrentQfFloorOverrides(
-                    mesh, *initial, contactCurrentQfFloorContacts);
-            }
-            if (solverMethod == SolverMethod::FrozenState) {
-                if (initial == nullptr) {
-                    throw std::invalid_argument(
-                        "DCSweep: frozen_state replay requires an initial state at every point.");
-                }
-                sol = *initial;
-                sol.converged = true;
-                sol.iters = 0;
-                solverConverged = true;
-                attempt.solverMethod = "frozen_state";
-                attempt.gummelIterations = 0;
-                attempt.newtonIterations = 0;
-                attempt.handoffStage = "diagnostic_state_replay";
-                attempt.newtonConvergenceReason = "frozen_state_no_solve";
-            } else if (solverMethod == SolverMethod::Newton) {
-                NewtonResult result = initial != nullptr
-                    ? runNewton(mesh, matdb, doping, biases, *initial, newton,
-                                fixedChargeSpecs, sheetChargeSpecs, contactSpecs)
-                    : runNewton(mesh, matdb, doping, biases, newton,
-                                fixedChargeSpecs, sheetChargeSpecs, contactSpecs);
-                solverConverged = result.converged;
-                attempt.solverMethod = "newton";
-                attempt.gummelIterations = 0;
-                attempt.newtonIterations = result.iters;
-                attempt.handoffStage = solverConverged ? "newton" : "newton_failed";
-                attempt.newtonFailureDiagnostics = result.failureDiagnostics;
-                attempt.newtonHistory = result.history;
-                attempt.newtonTrace = result.trace;
-                attempt.bestNewtonSolution = result.bestSolution;
-                attempt.hasBestNewtonSolution = result.hasBestSolution;
-                attempt.bestNewtonIteration = result.bestIteration;
-                attempt.bestNewtonResidualNorm = result.bestResidualNorm;
-                attempt.bestNewtonContactMajorityQfDrop =
-                    result.bestContactMajorityQfDrop;
-                attempt.initialResidualNorm = result.initialResidualNorm;
-                attempt.finalResidualNorm = result.finalResidualNorm;
-                attempt.newtonConvergenceReason = result.convergenceReason;
-                attempt.finalBlockResiduals = result.finalBlockNorms;
-                attempt.carrierRowViolations = static_cast<int>(
-                    result.finalCarrierRowConvergence.violations.size());
-                attempt.carrierRowMaxRatio = result.finalCarrierRowConvergence.maxRatio;
-                attempt.globalContinuityClosure = result.finalGlobalContinuityClosure;
-                attempt.carrierRowRecoveryAttempted = result.carrierRowRecovery.attempted;
-                attempt.carrierRowRecoveryElectronRows = result.carrierRowRecovery.electronRowsUpdated;
-                attempt.carrierRowRecoveryHoleRows = result.carrierRowRecovery.holeRowsUpdated;
-                attempt.carrierRowRecoveryDensityPasses = result.carrierRowRecovery.densityPasses;
-                attempt.carrierRowRecoveryCycles = result.carrierRowRecovery.cyclesAttempted;
-                attempt.carrierRowRecoveryMaxDensityRelativeChange = result.carrierRowRecovery.maxDensityRelativeChange;
-                attempt.carrierRowRecoveryMaxPsiDelta_V = result.carrierRowRecovery.maxPsiDelta_V;
-                attempt.carrierRowRecoveryMaxDensityRatio = result.carrierRowRecovery.maxCarrierDensityRatio;
-                if (!solverConverged) {
-                    attempt.failureReason = result.failureDiagnostics.failureReason.empty()
-                        ? "newton_non_convergence"
-                        : result.failureDiagnostics.failureReason;
-                }
-                sol = std::move(result.solution);
-            } else if (solverMethod == SolverMethod::PoissonOnly) {
-                // Sentaurus ABA initializes with a coupled equilibrium solve,
-                // then advances bias with only the nonlinear Poisson equation.
-                NewtonResult result;
-                if (singlePointPoisson && voltage == sweep.start && !fixedCurrentVoltage) {
-                    result = std::move(*singlePointPoisson);
-                    singlePointPoisson.reset();
-                } else {
-                    result = initial != nullptr
-                        ? runNewtonPoissonOnly(mesh, matdb, doping, biases, *initial, newton,
-                            fixedChargeSpecs, sheetChargeSpecs, contactSpecs)
-                        : runNewton(mesh, matdb, doping, biases, newton,
-                            fixedChargeSpecs, sheetChargeSpecs, contactSpecs);
-                }
-                solverConverged = result.converged;
-                attempt.solverMethod = "poisson_only";
-                attempt.gummelIterations = 0;
-                attempt.newtonIterations = result.iters;
-                attempt.handoffStage = initial == nullptr
-                    ? (solverConverged ? "poisson_only_initial_coupled"
-                                       : "poisson_only_initial_coupled_failed")
-                    : (solverConverged ? "poisson_only" : "poisson_only_failed");
-                attempt.newtonFailureDiagnostics = result.failureDiagnostics;
-                attempt.newtonHistory = result.history;
-                attempt.newtonTrace = result.trace;
-                attempt.bestNewtonSolution = result.bestSolution;
-                attempt.hasBestNewtonSolution = result.hasBestSolution;
-                attempt.bestNewtonIteration = result.bestIteration;
-                attempt.bestNewtonResidualNorm = result.bestResidualNorm;
-                attempt.bestNewtonContactMajorityQfDrop =
-                    result.bestContactMajorityQfDrop;
-                attempt.initialResidualNorm = result.initialResidualNorm;
-                attempt.finalResidualNorm = result.finalResidualNorm;
-                attempt.newtonConvergenceReason = result.convergenceReason;
-                attempt.finalBlockResiduals = result.finalBlockNorms;
-                if (!solverConverged) {
-                    attempt.failureReason = result.failureDiagnostics.failureReason.empty()
-                        ? "poisson_only_non_convergence"
-                        : result.failureDiagnostics.failureReason;
-                }
-                sol = std::move(result.solution);
-            } else if (solverMethod == SolverMethod::GummelNewton) {
-                attempt.solverMethod = "gummel_newton";
-
-                NewtonConfig handoffNewton = newton;
-                handoffNewton.warmStart = true;
-                if (hybrid.newtonMaxIter >= 0)
-                    handoffNewton.maxIter = hybrid.newtonMaxIter;
-                if (handoffNewton.carrierRowConvergence.mode == "enforce" &&
-                    handoffNewton.maxIter < handoffNewton.carrierRowConvergence.minEnforceMaxIter) {
-                    handoffNewton.maxIter = handoffNewton.carrierRowConvergence.minEnforceMaxIter;
-                }
-
-                DDSolution gummelInitial;
-                DDSolutionValidationResult gummelValidation;
-                NewtonResult result;
-                if (hybrid.gummelMaxIter == 0) {
-                    attempt.gummelIterations = 0;
-                    result = initial != nullptr
-                        ? runNewton(mesh, matdb, doping, biases, *initial,
-                                    handoffNewton, fixedChargeSpecs, sheetChargeSpecs,
-                                    contactSpecs)
-                        : runNewton(mesh, matdb, doping, biases,
-                                    handoffNewton, fixedChargeSpecs, sheetChargeSpecs,
-                                    contactSpecs);
-                    attempt.newtonFailureDiagnostics = result.failureDiagnostics;
-                    attempt.newtonHistory = result.history;
-                    attempt.newtonTrace = result.trace;
-                    attempt.bestNewtonSolution = result.bestSolution;
-                    attempt.hasBestNewtonSolution = result.hasBestSolution;
-                    attempt.bestNewtonIteration = result.bestIteration;
-                    attempt.bestNewtonResidualNorm = result.bestResidualNorm;
-                    attempt.bestNewtonContactMajorityQfDrop =
-                        result.bestContactMajorityQfDrop;
-                    attempt.initialResidualNorm = result.initialResidualNorm;
-                    attempt.finalResidualNorm = result.finalResidualNorm;
-                    attempt.newtonConvergenceReason = result.convergenceReason;
-                    attempt.finalBlockResiduals = result.finalBlockNorms;
-                    attempt.carrierRowViolations = static_cast<int>(
-                        result.finalCarrierRowConvergence.violations.size());
-                    attempt.carrierRowMaxRatio = result.finalCarrierRowConvergence.maxRatio;
-                    attempt.globalContinuityClosure = result.finalGlobalContinuityClosure;
-                attempt.carrierRowRecoveryAttempted = result.carrierRowRecovery.attempted;
-                attempt.carrierRowRecoveryElectronRows = result.carrierRowRecovery.electronRowsUpdated;
-                attempt.carrierRowRecoveryHoleRows = result.carrierRowRecovery.holeRowsUpdated;
-                attempt.carrierRowRecoveryDensityPasses = result.carrierRowRecovery.densityPasses;
-                attempt.carrierRowRecoveryCycles = result.carrierRowRecovery.cyclesAttempted;
-                attempt.carrierRowRecoveryMaxDensityRelativeChange = result.carrierRowRecovery.maxDensityRelativeChange;
-                attempt.carrierRowRecoveryMaxPsiDelta_V = result.carrierRowRecovery.maxPsiDelta_V;
-                attempt.carrierRowRecoveryMaxDensityRatio = result.carrierRowRecovery.maxCarrierDensityRatio;
-                } else {
-                    GummelConfig initializerGummel = gummel;
-                    if (hybrid.gummelMaxIter >= 0)
-                        initializerGummel.maxIter = hybrid.gummelMaxIter;
-                    gummelInitial = initial != nullptr
-                        ? runGummel(mesh, matdb, doping, biases, contactSpecs, initializerGummel, *initial,
-                                    fixedChargeSpecs, sheetChargeSpecs)
-                        : runGummel(mesh, matdb, doping, biases, contactSpecs, initializerGummel,
-                                    fixedChargeSpecs, sheetChargeSpecs);
-                    attempt.gummelIterations = gummelInitial.iters;
-
-                    if (!gummelInitial.converged && hybrid.requireGummelConvergence) {
-                        attempt.ok = false;
-                        attempt.solution = std::move(gummelInitial);
-                        attempt.handoffStage = "gummel_failed";
-                        attempt.failureReason = "gummel_non_convergence";
-                        return attempt;
-                    }
-
-                    gummelValidation = validateDDSolution(
-                        gummelInitial, mesh, transportContactBiases(biases),
-                        validationOptions);
-                    if (!gummelValidation.valid) {
-                        attempt.ok = false;
-                        attempt.solution = std::move(gummelInitial);
-                        attempt.handoffStage = "gummel_validation_failed";
-                        attempt.failureReason = "gummel_validation_failed";
-                        attempt.validationDiagnostics = gummelValidation.diagnosticsString();
-                        return attempt;
-                    }
-
-                    result = runNewton(mesh, matdb, doping, biases, gummelInitial,
-                                       handoffNewton, fixedChargeSpecs, sheetChargeSpecs,
-                                       contactSpecs);
-                    attempt.newtonFailureDiagnostics = result.failureDiagnostics;
-                    attempt.newtonHistory = result.history;
-                    attempt.newtonTrace = result.trace;
-                    attempt.bestNewtonSolution = result.bestSolution;
-                    attempt.hasBestNewtonSolution = result.hasBestSolution;
-                    attempt.bestNewtonIteration = result.bestIteration;
-                    attempt.bestNewtonResidualNorm = result.bestResidualNorm;
-                    attempt.bestNewtonContactMajorityQfDrop =
-                        result.bestContactMajorityQfDrop;
-                    attempt.initialResidualNorm = result.initialResidualNorm;
-                    attempt.finalResidualNorm = result.finalResidualNorm;
-                    attempt.newtonConvergenceReason = result.convergenceReason;
-                    attempt.finalBlockResiduals = result.finalBlockNorms;
-                    attempt.carrierRowViolations = static_cast<int>(
-                        result.finalCarrierRowConvergence.violations.size());
-                    attempt.carrierRowMaxRatio = result.finalCarrierRowConvergence.maxRatio;
-                    attempt.globalContinuityClosure = result.finalGlobalContinuityClosure;
-                attempt.carrierRowRecoveryAttempted = result.carrierRowRecovery.attempted;
-                attempt.carrierRowRecoveryElectronRows = result.carrierRowRecovery.electronRowsUpdated;
-                attempt.carrierRowRecoveryHoleRows = result.carrierRowRecovery.holeRowsUpdated;
-                attempt.carrierRowRecoveryDensityPasses = result.carrierRowRecovery.densityPasses;
-                attempt.carrierRowRecoveryCycles = result.carrierRowRecovery.cyclesAttempted;
-                attempt.carrierRowRecoveryMaxDensityRelativeChange = result.carrierRowRecovery.maxDensityRelativeChange;
-                attempt.carrierRowRecoveryMaxPsiDelta_V = result.carrierRowRecovery.maxPsiDelta_V;
-                attempt.carrierRowRecoveryMaxDensityRatio = result.carrierRowRecovery.maxCarrierDensityRatio;
-                    const bool acceptedNewton =
-                        result.converged && !(hybrid.newtonMaxIter == 0 && result.iters == 0);
-                    if (!acceptedNewton && hybrid.fallbackToGummelOnNewtonFailure) {
-                        if (!gummelInitial.converged) {
-                            attempt.ok = false;
-                            attempt.solution = std::move(gummelInitial);
-                            attempt.newtonIterations = result.iters;
-                            attempt.handoffStage = "gummel_fallback_rejected";
-                            attempt.failureReason = "gummel_non_convergence";
-                            attempt.validationDiagnostics =
-                                gummelValidation.diagnosticsString();
-                            return attempt;
-                        }
-                        attempt.ok = true;
-                        attempt.solution = std::move(gummelInitial);
-                        attempt.newtonIterations = result.iters;
-                        attempt.handoffStage = "gummel_fallback";
-                        attempt.validationDiagnostics = gummelValidation.diagnosticsString();
-                        return attempt;
-                    }
-                }
-                solverConverged =
-                    result.converged && !(hybrid.newtonMaxIter == 0 && result.iters == 0);
-                attempt.newtonIterations = result.iters;
-                attempt.handoffStage = solverConverged ? "newton" : "newton_failed";
-                if (!solverConverged) {
-                    attempt.failureReason = result.failureDiagnostics.failureReason.empty()
-                        ? "newton_non_convergence"
-                        : result.failureDiagnostics.failureReason;
-                }
-                sol = std::move(result.solution);
-            } else {
-                sol = initial != nullptr
-                    ? runGummel(mesh, matdb, doping, biases, contactSpecs, gummel, *initial, fixedChargeSpecs, sheetChargeSpecs)
-                    : runGummel(mesh, matdb, doping, biases, contactSpecs, gummel, fixedChargeSpecs, sheetChargeSpecs);
-                solverConverged = sol.converged;
-                attempt.solverMethod = "gummel";
-                attempt.gummelIterations = sol.iters;
-                attempt.newtonIterations = 0;
-                attempt.handoffStage = solverConverged ? "gummel" : "gummel_failed";
-            }
-
-
-            const DDSolutionValidationResult validation =
-                validateDDSolution(
-                    sol, mesh, transportContactBiases(biases), validationOptions);
-            attempt.ok = solverConverged && validation.valid;
-            attempt.solution = std::move(sol);
-            attempt.validationDiagnostics = validation.diagnosticsString();
-            if (!solverConverged && attempt.failureReason.empty())
-                attempt.failureReason = "non_convergence";
-            else if (!validation.valid)
-                attempt.failureReason = "validation_failed";
-            return attempt;
-        } catch (const std::exception& ex) {
-            std::throw_with_nested(std::runtime_error(
-                "DCSweep: solver threw at voltage " + formatReal(voltage) +
-                " V: " + ex.what()));
-        } catch (...) {
-            std::throw_with_nested(std::runtime_error(
-                "DCSweep: solver threw an unknown exception at voltage " +
-                formatReal(voltage) + " V."));
-        }
-    };
-
-    auto solvePoint = [&](Real voltage, const DDSolution* initial,
-                          bool allowContactCurrentQfFloorCapture) -> SolvePointAttempt {
-        if (!fixedCurrentEnabled) {
-            return solveDevicePoint(voltage, initial, allowContactCurrentQfFloorCapture, std::nullopt);
-        }
-
-        // Eliminate the current-constrained terminal voltage with a scalar root.
-        // Every device trial holds the swept terminal at its requested voltage.
-        detail::MonotoneBoundaryRootConfig rootConfig;
-        rootConfig.maxStep = 0.001;
-        rootConfig.residualTolerance = std::max(1e-18, std::abs(sweep.fixedCurrent_A_per_um) * 1e-4);
-        SolvePointAttempt trial;
-        int deviceSolves = 0;
-        int newtonIterations = 0;
-        const auto solveTrial = [&](const DDSolution* seed, bool capture, Real terminalVoltage) {
-            auto attempt = solveDevicePoint(voltage, seed, capture, terminalVoltage);
-            ++deviceSolves;
-            newtonIterations += attempt.newtonIterations;
-            return attempt;
-        };
-        try {
-            const auto root = detail::solveMonotoneBoundaryRoot(
-                baseBiases.at(sweep.fixedCurrentContact), rootConfig, [&](Real terminalVoltage) {
-                    const DDSolution* seed = trial.ok ? &trial.solution : initial;
-                    auto candidate = solveTrial(seed, allowContactCurrentQfFloorCapture, terminalVoltage);
-                    if (!candidate.ok && trial.ok) {
-                        // Retry a difficult current-root probe along the held
-                        // terminal's voltage, with the same swept voltage.
-                        const Real start = *trial.fixedCurrentVoltage;
-                        const Real span = std::abs(terminalVoltage - start);
-                        if (span > 1e-6) {
-                            detail::DCSweepStepControlConfig steps;
-                            steps.start = start;
-                            steps.stop = terminalVoltage;
-                            steps.step = terminalVoltage - start;
-                            steps.initialStep = std::max<Real>(1e-6, 0.5 * span);
-                            steps.minStep = 1e-6;
-                            steps.maxStep = span;
-                            steps.growthFactor = 1.5;
-                            steps.shrinkFactor = 0.5;
-                            steps.maxRetries = 12;
-                            steps.stopOnFailure = true;
-                            detail::runDCSweepStepControl(steps,
-                                [&](Real intermediateVoltage, Real, int) {
-                                    candidate = solveTrial(&trial.solution, false, intermediateVoltage);
-                                    if (candidate.ok) {
-                                        trial = std::move(candidate);
-                                        return true;
-                                    }
-                                    return false;
-                                }, [](const auto&) {});
-                            if (std::abs(*trial.fixedCurrentVoltage - terminalVoltage) <= 1e-12) {
-                                candidate = std::move(trial);
-                            }
-                        }
-                    }
-                    trial = std::move(candidate);
-                    if (!trial.ok) {
-                        throw std::runtime_error("device trial at " + formatReal(terminalVoltage)
-                                                 + " V failed: " + trial.failureReason);
-                    }
-                    const auto measured = contactCurrent.compute(trial.solution, sweep.fixedCurrentContact);
-                    return currentPerInternalDepthToAPerUm(sweep.scaling, measured.totalCurrent)
-                        - sweep.fixedCurrent_A_per_um;
-                });
-            if (!root.converged || std::abs(root.residual) > rootConfig.residualTolerance) {
-                throw std::runtime_error("current residual exceeds tolerance");
-            }
-        } catch (const std::runtime_error& error) {
-            trial.ok = false;
-            trial.failureReason = std::string("fixed_contact_current: ") + error.what();
-        }
-        trial.fixedCurrentDeviceSolves = deviceSolves;
-        trial.fixedCurrentNewtonIterations = newtonIterations;
-        return trial;
-    };
+    SweepPointSolver device{
+        mesh, matdb, doping, sweep, baseBiases, contactSpecs, fixedChargeSpecs,
+        sheetChargeSpecs, newton, gummel, hybrid, solverMethod, validationOptions,
+        contactCurrentQfFloorContacts, contactCurrent};
 
     auto applyBranchAcceptance = [&](SolvePointAttempt& attempt) {
         const bool checkTerminalCurrent =
@@ -2347,7 +1773,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 return;
             }
         }
-        if (checkPsiPhinJump && hasCurrentSolutionBias) {
+        if (checkPsiPhinJump && biasHistory.initialized()) {
             checked = true;
             attempt.psiPhinMaxJump_V =
                 detail::maxPsiPhinJump(previousSolution, attempt.solution);
@@ -2361,7 +1787,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 return;
             }
         }
-        if (checkCarrierDensityJump && hasCurrentSolutionBias) {
+        if (checkCarrierDensityJump && biasHistory.initialized()) {
             checked = true;
             const auto stats =
                 detail::electronDensityJumpStats(previousSolution, attempt.solution);
@@ -2397,24 +1823,17 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                                           int retryCount = 0) -> SolvePointAttempt {
         if (initial == nullptr ||
             sweep.continuation.predictor.mode == "none" ||
-            !hasPredictorPreviousSolution ||
+            !biasHistory.previous() ||
             retryCount > 0) {
-            SolvePointAttempt attempt = solvePoint(
+            SolvePointAttempt attempt = device.solvePoint(
                 voltage, initial, allowContactCurrentQfFloorCapture);
             applyBranchAcceptance(attempt);
             return attempt;
         }
 
-        DDSolution predicted = detail::predictDCSweepInitialState(
-            sweep.continuation.predictor,
-            hasPredictorPreviousSolution ? &predictorPreviousSolution : nullptr,
-            *initial,
-            predictorPreviousBias,
-            currentSolutionBias,
-            voltage,
-            retryCount,
-            predictorLowDensityLimit);
-        SolvePointAttempt attempt = solvePoint(voltage, &predicted, false);
+        DDSolution predicted = biasHistory.predict(
+            sweep.continuation.predictor, *initial, voltage, retryCount, predictorLowDensityLimit);
+        SolvePointAttempt attempt = device.solvePoint(voltage, &predicted, false);
         if (sweep.diagnostics.contactCurrentQfFloor.enabled &&
             allowContactCurrentQfFloorCapture) {
             attempt.contactCurrentOverrides =
@@ -2428,11 +1847,11 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
 
     auto qfContactBiasesForVoltage = [&](Real voltage, std::optional<Real> fixedCurrentVoltage) {
         auto biases = baseBiases;
-        biases[sweep.contact] = sweptContactPotential(voltage);
+        biases[sweep.contact] = device.sweptContactPotential(voltage);
         if (fixedCurrentVoltage) {
             biases.at(sweep.fixedCurrentContact) = *fixedCurrentVoltage;
         }
-        return transportContactBiases(biases);
+        return device.transportContactBiases(biases);
     };
 
     auto appendQfBoundsDiagnostics = [](std::string diagnostics,
@@ -2509,7 +1928,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
         DDSolution resetInitial = resetQfBoundsViolationsToNearestContactBias(
             attempt.solution,
             attempt.qfBoundsEvaluation);
-        SolvePointAttempt recovered = solvePoint(
+        SolvePointAttempt recovered = device.solvePoint(
             voltage,
             &resetInitial,
             allowContactCurrentQfFloorCapture && initial != nullptr && retryCount == 0);
@@ -2530,18 +1949,6 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
         }
         return recovered;
     };
-    auto acceptPredictorHistory = [&](const DDSolution& previous,
-                                      Real              previousBias,
-                                      Real              acceptedBias) {
-        if (hasCurrentSolutionBias) {
-            predictorPreviousSolution = previous;
-            predictorPreviousBias = previousBias;
-            hasPredictorPreviousSolution = true;
-        }
-        currentSolutionBias = acceptedBias;
-        hasCurrentSolutionBias = true;
-    };
-
     auto lastConvergedPoint = [&]() -> const DCSweepPoint* {
         for (auto it = points.rbegin(); it != points.rend(); ++it) {
             if (it->converged)
@@ -2584,7 +1991,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             return;
         }
         if (attempt.attemptId == 0)
-            attempt.attemptId = nextNonlinearAttemptId++;
+            attempt.attemptId = device.nextNonlinearAttemptId++;
         attempt.nonlinearTraceWritten = true;
 
         Real lastDamping = 0.0;
@@ -2634,26 +2041,26 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             if (parentAcceptedState != nullptr) {
                 const std::filesystem::path path =
                     stateDir / (stem + "_parent" + stateSuffix);
-                saveBiasState(path, *parentAcceptedState, parentAcceptedBias, "accepted_parent");
+                stateFiles.save(path, *parentAcceptedState, parentAcceptedBias, "accepted_parent");
                 rejectedParentStateFile = path.string();
             }
             if (attempt.hasInitialSolution) {
                 const std::filesystem::path path =
                     stateDir / (stem + "_initial" + stateSuffix);
-                saveBiasState(path, attempt.initialSolution, actualTargetBias, "trial_initial");
+                stateFiles.save(path, attempt.initialSolution, actualTargetBias, "trial_initial");
                 rejectedInitialStateFile = path.string();
             }
             if (attempt.solution.psi.size() == mesh.numNodes()) {
                 const std::filesystem::path path =
                     stateDir / (stem + "_final" + stateSuffix);
-                saveBiasState(path, attempt.solution, actualTargetBias, "trial_final");
+                stateFiles.save(path, attempt.solution, actualTargetBias, "trial_final");
                 rejectedFinalStateFile = path.string();
             }
             if (attempt.hasBestNewtonSolution &&
                 attempt.bestNewtonSolution.psi.size() == mesh.numNodes()) {
                 const std::filesystem::path path =
                     stateDir / (stem + "_best" + stateSuffix);
-                saveBiasState(path, attempt.bestNewtonSolution, actualTargetBias, "trial_best");
+                stateFiles.save(path, attempt.bestNewtonSolution, actualTargetBias, "trial_best");
                 rejectedBestStateFile = path.string();
             }
         }
@@ -2737,17 +2144,6 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
         }
     };
 
-    auto writeAcceptedState = [&](const std::string& prefixString,
-                                  Real voltage,
-                                  const DDSolution& solution) {
-        if (prefixString.empty())
-            return;
-        const std::filesystem::path prefix(prefixString);
-        const std::filesystem::path path =
-            prefix.parent_path() /
-            (prefix.filename().string() + "_bias_" + biasToken(voltage) + stateSuffix);
-        saveBiasState(path, solution, voltage, "accepted");
-    };
 
     VtuSurfaceGeometryCache vtuSurfaceGeometry;
     std::optional<detail::BvMethodsTri3Context> abaSourceContext;
@@ -5023,11 +4419,11 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             }
         }
         if (converged && !sweep.writeStateFile.empty())
-            saveBiasState(sweep.writeStateFile, sol, voltage, "accepted");
+            stateFiles.save(sweep.writeStateFile, sol, voltage, "accepted");
         if (converged)
-            writeAcceptedState(sweep.writeStateEveryPointPrefix, voltage, sol);
+            stateFiles.saveAccepted(sweep.writeStateEveryPointPrefix, voltage, sol);
         if (converged)
-            writeAcceptedState(sweep.writeStateEveryAcceptedStepPrefix, voltage, sol);
+            stateFiles.saveAccepted(sweep.writeStateEveryAcceptedStepPrefix, voltage, sol);
 
         points.push_back(std::move(point));
         const DCSweepPoint& loggedPoint = points.back();
@@ -5106,12 +4502,11 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
     std::unique_ptr<DDSolution> initialState;
     if (!sweep.initialStateFile.empty()) {
         initialState = std::make_unique<DDSolution>(
-            readDDSolutionState(
-                sweep.initialStateFile, mesh.numNodes(), sweep.scaling));
+            stateFiles.load(sweep.initialStateFile));
     } else if (sweep.initialization.mode == "poisson_block") {
         const Real initialBias = !sweep.biasPoints.empty() ? sweep.biasPoints.front() : sweep.start;
         auto initializationBiases = baseBiases;
-        initializationBiases[sweep.contact] = sweptContactPotential(initialBias);
+        initializationBiases[sweep.contact] = device.sweptContactPotential(initialBias);
         NewtonSolver initializer(
             mesh,
             matdb,
@@ -5166,11 +4561,11 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 sweep.start == initialBias && sweep.stop == initialBias &&
                 !sweep.externalResistor.enabled && !sweep.voltageToCurrent.enabled &&
                 !sweep.continuation.arclength.enabled && sweep.fixedCurrentContact.empty())
-                singlePointPoisson = std::move(poisson);
+                device.singlePointPoisson = std::move(poisson);
         }
         initialState = std::make_unique<DDSolution>(initialization.poissonBlockInitial);
         if (!sweep.initialization.writeStateFile.empty())
-            saveBiasState(sweep.initialization.writeStateFile, *initialState, initialBias, "initialization");
+            stateFiles.save(sweep.initialization.writeStateFile, *initialState, initialBias, "initialization");
         if (!sweep.initialization.diagnosticCsv.empty()) {
             writePoissonBlockInitializationDiagnosticCsv(
                 std::filesystem::path(sweep.initialization.diagnosticCsv),
@@ -5267,11 +4662,11 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             evaluationState = *seedState;
         if (predictorPreviousState != nullptr)
             previousEvaluationState = *predictorPreviousState;
-        if (hasEvaluationState && hasPredictorPreviousSolution &&
-            sameBoundaryValue(currentSolutionBias, seedVoltage) &&
-            !sameBoundaryValue(predictorPreviousBias, seedVoltage)) {
-            previousEvaluationState = predictorPreviousSolution;
-            previousEvaluationVoltage = predictorPreviousBias;
+        if (hasEvaluationState && biasHistory.previous() &&
+            sameBoundaryValue(biasHistory.currentBias(), seedVoltage) &&
+            !sameBoundaryValue(biasHistory.previousBias(), seedVoltage)) {
+            previousEvaluationState = *biasHistory.previous();
+            previousEvaluationVoltage = biasHistory.previousBias();
             hasPreviousEvaluationState = true;
         }
         detail::MonotoneBoundaryRootConfig activeRootConfig = rootConfig;
@@ -5306,8 +4701,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 previousEvaluationVoltage = evaluationStateVoltage;
                 hasPreviousEvaluationState = true;
             }
-            evaluationState = readDDSolutionState(
-                best->stateFile, mesh.numNodes(), sweep.scaling);
+            evaluationState = stateFiles.load(best->stateFile);
             hasEvaluationState = true;
             seedVoltage = best->innerVoltage_V;
             evaluationStateVoltage = best->innerVoltage_V;
@@ -5404,7 +4798,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 }
                 auto solveWithInitial = [&](const DDSolution* candidate) {
                     SolvePointAttempt candidateAttempt =
-                        solvePoint(candidateVoltage, candidate, false);
+                        device.solvePoint(candidateVoltage, candidate, false);
                     candidateAttempt = enforceQfBounds(
                         candidateVoltage,
                         candidate,
@@ -5508,7 +4902,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 {
                     ScopedPerformanceTimer timer("boundary.checkpoint_write");
                     incrementPerformanceCounter("boundary.checkpoint_writes");
-                    saveBiasState(checkpointPath, attempt.solution, innerVoltage, "boundary_trial");
+                    stateFiles.save(checkpointPath, attempt.solution, innerVoltage, "boundary_trial");
                 }
                 stateFile = checkpointPath.string();
             }
@@ -5599,7 +4993,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             if (initialState != nullptr) {
                 coupledSeed = *initialState;
             } else {
-                SolvePointAttempt seedAttempt = solvePoint(
+                SolvePointAttempt seedAttempt = device.solvePoint(
                     sweep.externalResistor.initialInnerVoltage_V,
                     nullptr,
                     false);
@@ -5773,10 +5167,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 std::isfinite(
                     sweep.continuation.arclength.initialSecantBias_V)) {
                 const DDSolution secantPreviousSolution =
-                    readDDSolutionState(
-                        sweep.continuation.arclength.initialSecantStateFile,
-                        mesh.numNodes(),
-                        sweep.scaling);
+                    stateFiles.load(sweep.continuation.arclength.initialSecantStateFile);
                 ArclengthState secantPrevious;
                 secantPrevious.x = coupledDeviceSolver.packArclengthState(
                     secantPreviousSolution, &coupledReferenceState);
@@ -5840,7 +5231,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                         const std::string seedPath = sweep.writeStateFile +
                             ".coupled_seed_" + formatReal(outerVoltage) + "_" +
                             std::to_string(retryCount) + ".h5";
-                        saveBiasState(seedPath, coupledStateUnpacker(solveSeed.x),
+                        stateFiles.save(seedPath, coupledStateUnpacker(solveSeed.x),
                             solveSeed.lambda, "coupled_initial_guess_only");
                         const Real seedCurrent = coupledCurrentValue(solveSeed.x, solveSeed.lambda);
                         runtimeLogInfo("external_circuit: coupled seed state_file=" + seedPath +
@@ -5861,7 +5252,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                                 ".coupled_update_" + formatReal(outerVoltage) + "_" +
                                 std::to_string(retryCount) + "_" +
                                 std::to_string(update) + ".h5";
-                            saveBiasState(path, coupledStateUnpacker(accepted.x),
+                            stateFiles.save(path, coupledStateUnpacker(accepted.x),
                                 accepted.lambda, "coupled_update_diagnostic_only");
                             runtimeLogInfo("external_circuit: diagnostic accepted_update=" +
                                 std::to_string(update) + " state_file=" + path);
@@ -5874,7 +5265,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                                 std::to_string(retryCount) + "_" +
                                 std::to_string(info.iteration) + "_" +
                                 std::to_string(info.lineSearch) + ".h5";
-                            saveBiasState(path, coupledStateUnpacker(trial.x),
+                            stateFiles.save(path, coupledStateUnpacker(trial.x),
                                 trial.lambda, "coupled_trial_diagnostic_only");
                             runtimeLogInfo("external_circuit: diagnostic trial iteration=" +
                                 std::to_string(info.iteration) + " line_search=" +
@@ -6041,7 +5432,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                                 const std::filesystem::path directory(
                                     sweep.diagnostics.newtonHistory.rejectedStateDirectory);
                                 std::filesystem::create_directories(directory);
-                                saveBiasState(directory / ("coupled_physical_" +
+                                stateFiles.save(directory / ("coupled_physical_" +
                                     std::to_string(++coupledPhysicalRejectionId) + ".h5"),
                                     candidate, pendingCoupled.state.lambda,
                                     "coupled_physical_rejection");
@@ -6249,8 +5640,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 }
                 previousOuterVoltage = outerVoltage;
                 coupledState = pendingCoupled.state;
-                currentSolutionBias = pendingCoupled.state.lambda;
-                hasCurrentSolutionBias = true;
+                biasHistory.setBias(pendingCoupled.state.lambda);
                 hasPendingCoupled = false;
                 (void)attemptedOuterStep;
             };
@@ -6435,10 +5825,8 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                     sweep.externalResistor.resistance_ohm_um,
                     seedVoltage,
                     seedState,
-                    hasPredictorPreviousSolution
-                        ? &predictorPreviousSolution
-                        : nullptr,
-                    predictorPreviousBias,
+                    biasHistory.previous(),
+                    biasHistory.previousBias(),
                     sweep.externalResistor.currentDirection,
                     pointRootConfig,
                     [&](Real innerVoltage, Real directedCurrent) {
@@ -6475,18 +5863,11 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                     ? outerStep : solved.root.voltage - previousInnerVoltage,
                 retryCount);
 
-            if (seedState != nullptr &&
-                !sameBoundaryValue(seedVoltage, solved.root.voltage)) {
-                acceptPredictorHistory(
-                    *seedState, seedVoltage, solved.root.voltage);
-            }
-            previousSolution = std::move(solved.attempt.solution);
-            seedState = &previousSolution;
+            biasHistory.acceptBoundary(previousSolution, seedState, seedVoltage,
+                std::move(solved.attempt.solution), solved.root.voltage,
+                sameBoundaryValue(seedVoltage, solved.root.voltage));
             previousInnerVoltage = solved.root.voltage;
-            seedVoltage = solved.root.voltage;
             outerInnerHistory.emplace_back(outerVoltage, solved.root.voltage);
-            currentSolutionBias = solved.root.voltage;
-            hasCurrentSolutionBias = true;
             return true;
         };
         if (!sweep.boundaryControl.adaptiveOuterContinuation) {
@@ -6557,7 +5938,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
         std::vector<std::pair<Real, Real>> currentVoltageHistory;
         for (std::size_t i = 0; i < voltageTargets.size(); ++i) {
             const Real voltage = voltageTargets.at(i);
-            SolvePointAttempt attempt = solvePoint(voltage, seedState, false);
+            SolvePointAttempt attempt = device.solvePoint(voltage, seedState, false);
             attempt = enforceQfBounds(
                 voltage, seedState, false, 0, std::move(attempt), points.size());
             if (!attempt.ok)
@@ -6581,13 +5962,8 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 i == 0 ? 0.0 : voltage - voltageTargets.at(i - 1),
                 i == 0 ? 0.0 : voltage - voltageTargets.at(i - 1),
                 0);
-            if (seedState != nullptr && !sameBoundaryValue(seedVoltage, voltage))
-                acceptPredictorHistory(*seedState, seedVoltage, voltage);
-            previousSolution = std::move(attempt.solution);
-            seedState = &previousSolution;
-            seedVoltage = voltage;
-            currentSolutionBias = voltage;
-            hasCurrentSolutionBias = true;
+            biasHistory.acceptBoundary(previousSolution, seedState, seedVoltage,
+                std::move(attempt.solution), voltage, sameBoundaryValue(seedVoltage, voltage));
         }
 
         detail::MonotoneBoundaryRootConfig rootConfig;
@@ -6620,10 +5996,8 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 0.0,
                 seedVoltage,
                 seedState,
-                hasPredictorPreviousSolution
-                    ? &predictorPreviousSolution
-                    : nullptr,
-                predictorPreviousBias,
+                biasHistory.previous(),
+                biasHistory.previousBias(),
                 sweep.voltageToCurrent.currentDirection,
                 pointRootConfig,
                 [&](Real, Real current) { return current - targetCurrent; });
@@ -6642,17 +6016,10 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 solved.root.voltage - seedVoltage,
                 solved.root.voltage - seedVoltage,
                 0);
-            if (seedState != nullptr &&
-                !sameBoundaryValue(seedVoltage, solved.root.voltage)) {
-                acceptPredictorHistory(
-                    *seedState, seedVoltage, solved.root.voltage);
-            }
-            previousSolution = std::move(solved.attempt.solution);
-            seedState = &previousSolution;
-            seedVoltage = solved.root.voltage;
+            biasHistory.acceptBoundary(previousSolution, seedState, seedVoltage,
+                std::move(solved.attempt.solution), solved.root.voltage,
+                sameBoundaryValue(seedVoltage, solved.root.voltage));
             currentVoltageHistory.emplace_back(targetCurrent, solved.root.voltage);
-            currentSolutionBias = solved.root.voltage;
-            hasCurrentSolutionBias = true;
             previousTarget = targetCurrent;
         }
         return finishResult();
@@ -6786,16 +6153,16 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                             }
                             failureReason.clear();
                             if (!sweep.writeStateFile.empty()) {
-                                saveBiasState(sweep.writeStateFile, attempt.solution, event.voltage, "accepted");
+                                stateFiles.save(sweep.writeStateFile, attempt.solution, event.voltage, "accepted");
                             }
-                            writeAcceptedState(
+                            stateFiles.saveAccepted(
                                 sweep.writeStateEveryAcceptedStepPrefix,
                                 event.voltage,
                                 attempt.solution);
                             // The next predictor uses this intermediate state,
                             // so its two history states must carry their actual
                             // accepted biases, not the enclosing output target.
-                            acceptPredictorHistory(
+                            biasHistory.accept(
                                 localPreviousSolution, localPreviousBias, event.voltage);
                             localPreviousSolution = attempt.solution;
                             localPreviousBias = event.voltage;
@@ -6834,8 +6201,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             }
             if (!havePreviousBias) {
                 previousSolution = std::move(attempt.solution);
-                currentSolutionBias = bias;
-                hasCurrentSolutionBias = true;
+                biasHistory.setBias(bias);
                 initial = &previousSolution;
             }
             previousBias = bias;
@@ -6888,8 +6254,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
         return finishResult();
     }
     previousSolution = std::move(startAttempt.solution);
-    currentSolutionBias = sweep.start;
-    hasCurrentSolutionBias = true;
+    biasHistory.setBias(sweep.start);
 
     if (sweep.mode == CurveSweepMode::BVReverse &&
         sweep.continuation.arclength.enabled) {
@@ -6939,10 +6304,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
         anchor.lambda = sweep.start;
         std::optional<ArclengthTangent> initialSecantTangent;
         if (!sweep.continuation.arclength.initialSecantStateFile.empty()) {
-            const DDSolution secantPreviousSolution = readDDSolutionState(
-                sweep.continuation.arclength.initialSecantStateFile,
-                mesh.numNodes(),
-                sweep.scaling);
+            const DDSolution secantPreviousSolution = stateFiles.load(sweep.continuation.arclength.initialSecantStateFile);
             ArclengthState secantPrevious;
             secantPrevious.x =
                 arclengthSolver.packArclengthState(
@@ -7046,11 +6408,11 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
 
             auto arclengthBiases = baseBiases;
             arclengthBiases[sweep.contact] =
-                sweptContactPotential(stepResult.state.lambda);
+                device.sweptContactPotential(stepResult.state.lambda);
             const DDSolutionValidationResult validation = validateDDSolution(
                 attempt.solution,
                 mesh,
-                transportContactBiases(arclengthBiases),
+                device.transportContactBiases(arclengthBiases),
                 validationOptions);
             attempt.validationDiagnostics = validation.diagnosticsString();
             if (!validation.valid) {
@@ -7097,9 +6459,8 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             if (!points.empty() && sweepStopRequestedByCriterion(points.back())) {
                 return finishResult();
             }
-            acceptPredictorHistory(previousSolution, currentSolutionBias, stepResult.state.lambda);
+            biasHistory.accept(previousSolution, biasHistory.currentBias(), stepResult.state.lambda);
             previousSolution = std::move(attempt.solution);
-            currentSolutionBias = stepResult.state.lambda;
             anchor = stepResult.state;
             previousTangent = tangent;
             havePreviousTangent = true;
@@ -7157,10 +6518,10 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                     attempt,
                     points.size(),
                     &previousSolution,
-                    currentSolutionBias,
+                    biasHistory.currentBias(),
                     activeRequestedTargetBias,
                     voltage,
-                    voltage - currentSolutionBias,
+                    voltage - biasHistory.currentBias(),
                     stepRetryCount);
                 lastStepAttempt = std::move(attempt);
                 lastStepFailureReason = lastStepAttempt.ok ? std::string() : lastStepAttempt.failureReason;
@@ -7189,7 +6550,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                         event.attemptedStep, event.acceptedStep, event.retryCount, failureReason,
                         lastStepValidationDiagnostics);
             if (event.converged) {
-                acceptPredictorHistory(previousSolution, currentSolutionBias, event.voltage);
+                biasHistory.accept(previousSolution, biasHistory.currentBias(), event.voltage);
                 previousSolution = std::move(lastStepAttempt.solution);
             }
         });
