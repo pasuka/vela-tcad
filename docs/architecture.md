@@ -41,6 +41,29 @@ Shared [strategies](../scripts/vela_sdevice/deck_emit/strategies.py) still
 qualify combinations of sections. The emitter retains the order of profile
 and sidecar overrides, Save/Load handling and stage-specific solver dispatch.
 
+### Adding a device with existing models
+
+Use `sd-sim --check device.cmd` to inspect the emitted stage plan, the
+`simulation_stage*.json` files and the model decisions before running a
+new CMD. Supply the same material library, grid, numerical options and
+profile that will be used in the solve. Check-only emission validates inputs
+and translates the equations. It cannot establish convergence or check the
+final bias reached after a sweep.
+
+For a fixed set of inputs and controls, renaming the CMD may change paths
+and provenance. It should preserve the numerical decks. The [deck emission
+tests](../tests/regression/test_sdevice_deck_emit.py) exercise this invariant.
+When extending [strategy selection](../scripts/vela_sdevice/deck_emit/strategies.py),
+base eligibility on the contacts, materials, physics, mesh and solve stages.
+
+Explicit controls still matter. The PN2D population options select coordinates
+and update controls. [Numerical profiles](../scripts/vela_sdevice/orchestrator/configuration.py)
+can also change material or discretization settings. Bound SLOT IALMob inputs
+require their qualified reference deck, grid and parameter identities.
+Do not infer these choices from the CMD filename. Compare the [recorded
+stages and states](../tests/regression/README.md#comparing-two-sdevice-frontends)
+when migrating a profile into a more general decision rule.
+
 ## Coupled transport state
 
 [TransportState](../src/equation/CoupledDDTransport.cpp) owns the carrier

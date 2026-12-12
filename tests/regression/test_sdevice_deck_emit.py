@@ -33,12 +33,12 @@ SUPPORTED = [f for f in json.loads((FIXTURES / "fixtures.json").read_text())["fi
              if f["compare"] == "full"]
 
 
-def accepted(relative: str) -> dict:
+def accepted(relative: str, *, path_name: str | None = None) -> dict:
     path = FIXTURES / relative
     text = path.read_text(encoding="utf-8")
     if not re.search(r"Parameter\s*=", text):
         text = re.sub(r"\bFile\s*\{", 'File { Parameter="models.par" ', text, count=1)
-    ir = parse_cmd_text(text, path_name=path.name)
+    ir = parse_cmd_text(text, path_name=path_name or path.name)
     assert ir["verdict"]["accepted"], ir["errors"]
     return ir
 
@@ -855,6 +855,22 @@ Material="Silicon" {
         self.assertTrue(result.decks)
         self.assertTrue(all(d["physical_constants_profile"] == "sentaurus_u2022_12" for d in result.decks))
         self.assertTrue(all("physical_constants_profile" not in d for d in emit(ir).decks))
+
+    def test_cmd_filename_does_not_select_a_numerical_strategy(self):
+        for fixture in SUPPORTED:
+            with self.subTest(deck=fixture["deck"]):
+                original = accepted(fixture["deck"])
+                renamed = accepted(fixture["deck"], path_name="unrelated_device.cmd")
+                materials = ("Si", "SiO2") if fixture["case"] == "bvmethods_sentaurus2018" else ("Si",)
+
+                def generate(ir):
+                    return emit(ir, mesh_qualification=qualification(ir, materials),
+                                materials_report=material_result(ir, materials).report)
+
+                before, after = generate(original), generate(renamed)
+                self.assertNotEqual(before.stage_plan["cmd"]["path"], after.stage_plan["cmd"]["path"])
+                self.assertEqual(before.stage_plan["cmd"]["sha256"], after.stage_plan["cmd"]["sha256"])
+                self.assertEqual(before.decks, after.decks)
 
     def test_accepted_fixture_goldens_and_full_schema_validation(self):
         try:
