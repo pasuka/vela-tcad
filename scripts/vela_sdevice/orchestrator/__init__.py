@@ -369,6 +369,7 @@ class DeviceRun:
                     defer_current_times=True, pn2d_population=bool(obtuse_case) or getattr(self.options, "pn2d_population", False),
                     compensated_population=bool(obtuse_case) or getattr(self.options, "compensated_population", False),
                     pn2d_obtuse_qualification=obtuse_case,
+                    population_linear_defect=getattr(self.options, "population_linear_defect", None),
                     diagnostics=tuple(getattr(self.options, "diagnostic", ()))),
                 sidecar=sidecar, slot_context=slot_context)
             if material_report.get("slot_idvd_population_coordinates"):

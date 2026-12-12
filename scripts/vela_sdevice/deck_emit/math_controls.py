@@ -7,6 +7,34 @@ from ..cmd_parser.solve import active_bank_rose_threshold
 from .common import DeckEmitError, _decision
 
 
+def apply_population_linear_defect(decks, decisions, value):
+    """Check resolved Newton coordinates without triggering any operator selection."""
+    if value is None:
+        return
+    flag = "--population-linear-defect"
+    if value not in ("eft", "mp100"):
+        raise DeckEmitError("E407", detail=f"{flag} must be eft or mp100")
+    targets = []
+    for index, deck in enumerate(decks):
+        solver = deck["solver"]
+        if solver["method"] in ("poisson_only", "frozen_state"):
+            continue
+        if not (solver["method"] == "newton"
+                and solver.get("state_variables") == "potential_density"
+                and solver.get("coupled_operator", "legacy") == "legacy"
+                and solver.get("primary_variable_coordinates") == "unit"):
+            raise DeckEmitError("E407", detail=f"{flag} requires legacy Unit population Newton at stage {index}")
+        if solver.get("population_linear_defect", value) != value:
+            raise DeckEmitError("E407", detail=f"{flag} conflicts with the configured defect at stage {index}")
+        targets.append((index, solver))
+    if not targets:
+        raise DeckEmitError("E407", detail=f"{flag} requires a population Newton stage")
+    for index, solver in targets:
+        solver["population_linear_defect"] = value
+        _decision(decisions, flag, value, "solver.population_linear_defect", value,
+                  "Select the original-system linear defect calculation", stage=index)
+
+
 def apply_precision(solver, math_cfg, *, pn2d_population):
     if "arithmetic_precision" in math_cfg:
         solver["arithmetic_precision"] = math_cfg["arithmetic_precision"]

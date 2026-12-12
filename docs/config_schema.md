@@ -855,7 +855,12 @@ Newton numerical and geometry controls added for explicit validation profiles:
   error-free binary64 accumulation with an exact row fallback in double
   mode. Both choices retain the original linear accuracy checks. The explicit
   EFT mode requires round-to-nearest, gradual underflow and strict binary64
-  support in the build.
+  support in the build. The `sd-sim --population-linear-defect eft|mp100`
+  option selects this calculation after stage controls are resolved. It
+  requires at least one legacy Unit population Newton stage, skips Poisson
+  initialization and frozen replay, and rejects incompatible coupled stages,
+  conflicting settings, qualified obtuse controls and bound SLOT inputs. It leaves coordinates, physical
+  models and stopping tolerances unchanged.
 - `solver.linear_factor_refinement_steps`: integer 0--3, default 0. Opt-in guarded
   refinement for the ordinary three-block Newton loop, separate from the SLOT
   population option. Audits the actual regularized/closure-replaced equations

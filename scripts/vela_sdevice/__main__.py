@@ -113,6 +113,8 @@ def main(argv=None):
                           help="Select versioned numerical controls used by a qualified case")
     controls.add_argument("--vela-config", type=Path, metavar="FILE",
                           help="Explicit numerical overrides for development (v1 schema)")
+    device.add_argument("--population-linear-defect", choices=("eft", "mp100"),
+                        help="Evaluate the linear defect for legacy Unit population Newton stages")
     device.add_argument("--field-snapshot", metavar="STAGE:VOLTAGES", action="append", default=[],
                         help="Select comma-separated VTU biases for a zero-based stage; STAGE: selects none")
     device.add_argument("--dg-coupling", choices=("outer", "monolithic_box"),

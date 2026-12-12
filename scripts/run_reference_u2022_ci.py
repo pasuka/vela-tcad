@@ -44,7 +44,6 @@ CASES = {
 
 NUMERICS_PROFILES = {
     "bjt_m0_des": "bjt-m0-v1",
-    "bjt_m1_des": "bjt-m1-v1",
     "bjtcurrentbc_des": "bjt-current-bc-v1",
     "pp12_des": "transport-idvd-v1",
     "pp13_des": "transport-dg-idvd-v1",
@@ -56,6 +55,8 @@ NUMERICS_PROFILES = {
 
 
 def numerics_arguments(stem):
+    if stem == "bjt_m1_des":
+        return ["--population-linear-defect", "eft"]
     profile = NUMERICS_PROFILES.get(stem)
     return ["--numerics-profile", profile] if profile else []
 

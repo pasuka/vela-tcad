@@ -1252,6 +1252,48 @@ Material="Silicon" {
             self.assertEqual(solver["population_update_convergence"],
                              {"digits": 5, "electron_reference_cm3": 1e7, "hole_reference_cm3": 1e7})
 
+    def test_linear_defect_option_is_independent_of_device_and_profile(self):
+        path = REPO / "reference_tcad/genius_bjt_sentaurus2022/ci_u2022_12/bjt_m1_des.cmd"
+        text = path.read_text(encoding="utf-8").replace("emitter", "left").replace(
+            "base", "center").replace("collector", "right")
+        ir = parse_cmd_text(text, path_name="sample.cmd")
+        original = emit(ir)
+        legacy = emit(ir, sidecar=json.loads(PROFILES["bjt-m1-v1"]))
+        for value in ("eft", "mp100"):
+            selected = emit(ir, options=EmitOptions(allow_lossy=True, population_linear_defect=value))
+            choices = [d for d in selected.decisions if d["keyword"] == "--population-linear-defect"]
+            self.assertEqual([d["stage"] for d in choices], list(range(len(original.decks))))
+            if value == "eft":
+                self.assertEqual(selected.decks, legacy.decks)
+            for before, after in zip(original.decks, selected.decks, strict=True):
+                self.assertEqual(after["solver"].pop("population_linear_defect"), value)
+                self.assertEqual(before, after)
+        with self.assertRaisesRegex(DeckEmitError, "qualified obtuse"):
+            emit(ir, options=EmitOptions(allow_lossy=True, population_linear_defect="eft",
+                                         pn2d_obtuse_qualification="obtuse_delaunay"))
+        with self.assertRaisesRegex(DeckEmitError, "conflicts"):
+            emit(ir, options=EmitOptions(allow_lossy=True, population_linear_defect="mp100"),
+                 sidecar=json.loads(PROFILES["bjt-m1-v1"]))
+
+    def test_linear_defect_requires_compatible_stages_and_preserves_initialization(self):
+        from vela_sdevice.deck_emit.math_controls import apply_population_linear_defect
+
+        start = {"solver": {"method": "poisson_only"}}
+        unit = {"solver": {"method": "newton", "state_variables": "potential_density",
+                           "primary_variable_coordinates": "unit"}}
+        for mismatch in ({"state_variables": "potential_quasi_fermi"}, {"method": "gummel"},
+                         {"primary_variable_coordinates": "physical"}, {"coupled_operator": "bvmethods_tri3_qf"}):
+            incompatible = {"solver": {**unit["solver"], **mismatch}}
+            with self.assertRaisesRegex(DeckEmitError, "stage 2"):
+                apply_population_linear_defect([start, unit, incompatible], [], "eft")
+            self.assertNotIn("population_linear_defect", unit["solver"])
+        with self.assertRaisesRegex(DeckEmitError, "requires"):
+            apply_population_linear_defect([start], [], "eft")
+        decisions = []
+        apply_population_linear_defect([start, unit], decisions, "eft")
+        self.assertNotIn("population_linear_defect", start["solver"])
+        self.assertEqual(decisions[0]["stage"], 1)
+
     def test_bvmethods_voltage_rule_matches_the_frozen_sidecar(self):
         from run_bvmethods_ci import DECK, FAMILY, execution_deck
 

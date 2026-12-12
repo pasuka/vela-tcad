@@ -374,8 +374,9 @@ BJT M1 initializes at 0 V, ramps the base to 0.70 V, and compares both terminal
 balance and all 31 collector output points through 3.0 V. In the 0.5-to-3.0 V
 window, each terminal current and the current gain must agree to 0.05 dex.
 The CMD and the supported Fermi bipolar voltage-sweep strategy define the
-solver settings. The bundled `bjt-m1-v1` profile selects EFT for the
-original-system linear defect calculation. The test records the requested collector points in CSV.
+solver settings. The test requests `--population-linear-defect eft` for the
+original-system linear defect calculation. The archived `bjt-m1-v1` profile
+remains available and produces the same numerical decks for this CMD. The test records the requested collector points in CSV.
 `sd-sim` publishes only the final
 collector field, with intermediate runner artifacts in the report directory.
 

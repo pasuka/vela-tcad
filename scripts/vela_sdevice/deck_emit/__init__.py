@@ -19,8 +19,8 @@ from ..resources import resource_root
 from .bvmethods import apply_bvmethods_profile
 from .strategies import THERMIONIC, select_voltage_strategies
 from .common import DeckEmitError, StageControls, _decimal, _decision, _finite
-from .math_controls import (apply_precision, apply_stage_math, emit_decimal_controls,
-                            record_math_decisions)
+from .math_controls import (apply_population_linear_defect, apply_precision, apply_stage_math,
+                            emit_decimal_controls, record_math_decisions)
 from .physics import apply_interface_transport, emit_physics, v2_key
 from .profiles import (AVALANCHE_PROFILES, PN2D_OBTUSE_PROFILE, apply_pn2d_population,
                        apply_sidecar, apply_voltage_profile)
@@ -59,6 +59,7 @@ class EmitOptions:
     compensated_population: bool = False
     diagnostics: tuple[str, ...] = ()
     pn2d_obtuse_qualification: str | None = None
+    population_linear_defect: str | None = None
 
 
 @dataclass
@@ -794,6 +795,9 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         decks.append(deck)
     if not decks:
         raise DeckEmitError("E407", detail="no executable stages")
+    if (slot_context or options.pn2d_obtuse_qualification) and options.population_linear_defect is not None:
+        raise DeckEmitError("E407", detail="Bound SLOT and qualified obtuse runs cannot override the linear defect")
+    apply_population_linear_defect(decks, decisions, options.population_linear_defect)
     if sidecar and any(i >= len(decks) for i in sidecar.get("apply_to", [])):
         raise DeckEmitError("E409", file="sidecar", detail="apply_to names an absent stage")
     if stage_reltols.keys() - {str(index) for index in range(len(decks))}:
