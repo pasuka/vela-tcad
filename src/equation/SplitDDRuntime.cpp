@@ -2,7 +2,7 @@
 #include "vela/equation/SplitDDRuntime.h"
 #include "vela/equation/SplitDDOperator.h"
 #include "vela/equation/CoupledDDAssembler.h"
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/ElementAvalanche.h"
 #include "vela/solver/GummelSolver.h"
 #include "vela/post/ContactCurrent.h"
 #include "vela/core/PhysicalConstants.h"

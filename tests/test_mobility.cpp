@@ -1041,3 +1041,27 @@ TEST_CASE("JSON mobility object parses surface settings", "[mobility][json][surf
     REQUIRE(cfg.mobility.surface.surfaceRegion == "p_body");
     REQUIRE(cfg.mobility.surface.surfaceInterface.size() == 2);
 }
+
+TEST_CASE("Field saturation preserves polarity symmetry and model validation",
+          "[mobility][field][ialmob]")
+{
+    const auto silicon = MaterialDatabase{}.getMaterial("Si");
+    auto config = mobilityModelConfig("caughey_thomas_field");
+    DopingDependentMobility mobility(config);
+    const auto holes = [&](Real drive) {
+        return mobility.holeMobility(silicon, 1.0e20, 0.0, 0.0, drive);
+    };
+    CHECK(holes(0.0) > holes(1.0e6));
+    CHECK(holes(1.0e6) == holes(-1.0e6));
+    config.holeField.beta = 0.0;
+    CHECK_THROWS_AS(DopingDependentMobility(config).holeMobility(
+        silicon, 1.0e20, 0.0, 0.0, 0.0), std::invalid_argument);
+
+    const auto ial = makeMobilityModel(mobilityModelConfig("ialmob_field"));
+    const auto electrons = [&](Real drive) {
+        return ial->electronMobility(silicon, 0, 3e24, 4e23, drive, 2e7, 2e-9, {2e23, 8e22});
+    };
+    CHECK(electrons(0.0) > electrons(1.0e6));
+    CHECK(electrons(1.0e6) == electrons(-1.0e6));
+    CHECK_THROWS_AS(electrons(std::numeric_limits<Real>::infinity()), std::invalid_argument);
+}

@@ -2,7 +2,8 @@
 
 #include "vela/core/PhysicalConstants.h"
 #include "vela/core/PerformanceProfiler.h"
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/EdgeAvalanche.h"
+#include "vela/equation/NodeBandData.h"
 #include "vela/physics/IalMobilityJson.h"
 
 #include <algorithm>

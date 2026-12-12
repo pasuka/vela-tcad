@@ -1,4 +1,5 @@
 #include "vela/physics/MobilityModel.h"
+#include "vela/physics/FieldMobility.h"
 #include "vela/physics/ExtendedPhuMobEvaluation.h"
 #include "vela/physics/SlotIALMobility.h"
 #include "vela/equation/IalTransport.h"
@@ -575,11 +576,7 @@ Real DopingDependentMobility::fieldLimit(Real lowFieldMobility,
     if (params.saturationVelocity <= 0.0 || params.beta <= 0.0)
         throw std::invalid_argument(
             "DopingDependentMobility: field saturation velocity and beta must be positive.");
-    const Real field = std::abs(electricField);
-    if (field <= 0.0)
-        return lowFieldMobility;
-    const Real ratio = lowFieldMobility * field / params.saturationVelocity;
-    return lowFieldMobility / std::pow(1.0 + std::pow(ratio, params.beta), 1.0 / params.beta);
+    return detail::applyFieldMobilityLimit(lowFieldMobility, electricField, params);
 }
 
 Real DopingDependentMobility::surfaceLimit(Real bulkMobility,

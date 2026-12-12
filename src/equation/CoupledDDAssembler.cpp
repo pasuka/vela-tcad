@@ -12,7 +12,9 @@
 #include "vela/discretization/Bernoulli.h"
 #include "vela/discretization/ElementQfGradient.h"
 #include <optional>
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/ChargeAssembly.h"
+#include "vela/equation/EdgeAvalanche.h"
+#include "vela/equation/BandToBandSource.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cmath>

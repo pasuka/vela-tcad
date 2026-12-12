@@ -2,7 +2,6 @@
 #include "vela/equation/SplitDDRuntime.h"
 #include "vela/equation/LegacyPopulationRuntime.h"
 #include "vela/solver/SlotPopulationNumerics.h"
-#include "vela/equation/AssemblerUtils.h"
 #include <cmath>
 #include <stdexcept>
 #include <utility>

@@ -1,4 +1,4 @@
-// Included from AssemblerUtils.h inside namespace vela::detail after the
+// Included from ElementAvalanche.h inside namespace vela::detail after the
 // Tri3 geometry/current-reconstruction helpers have been declared.
 
 template <typename Scalar>

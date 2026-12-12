@@ -96,6 +96,26 @@ resolves contacts and continuation controls before stepping.
 [Sweep diagnostics](../src/simulation/DCSweepDiagnostics.cpp) reuse the fixed
 material data across accepted points. Trial-dependent fields are recomputed.
 
+## Assembly helper dependencies
+
+[AssemblerUtils.h](../include/vela/equation/AssemblerUtils.h) remains available
+for compatibility. Production callers include the modules they use. For
+example, Poisson needs charge and geometry, while Newton configuration only
+needs the avalanche option checks.
+
+| Operation | Entry points |
+| --- | --- |
+| Mesh adjacency, transport measures and charge rows | [FiniteVolumeGeometry](../include/vela/equation/FiniteVolumeGeometry.h), [ChargeAssembly](../include/vela/equation/ChargeAssembly.h), [InterfaceAssemblyConfig](../include/vela/equation/InterfaceAssemblyConfig.h) |
+| Surface fields, carrier averaging and mobility | [SurfaceFields](../include/vela/equation/SurfaceFields.h), [TransportMobility](../include/vela/equation/TransportMobility.h) |
+| Model selection, field reconstruction and source volumes | [AvalancheOptions](../include/vela/equation/AvalancheOptions.h), [DrivingFields](../include/vela/equation/DrivingFields.h), [AvalancheGeometry](../include/vela/equation/AvalancheGeometry.h) |
+| Currents and ionization rates | [CurrentReconstruction](../include/vela/equation/CurrentReconstruction.h), [TriangleAvalanche](../include/vela/equation/TriangleAvalanche.h), [ElementAvalanche](../include/vela/equation/ElementAvalanche.h), [EdgeAvalanche](../include/vela/equation/EdgeAvalanche.h) |
+
+The scalar [Canali formula](../include/vela/physics/FieldMobility.h) is shared
+by doping-dependent and IAL mobility and the coupled edge kernels. The model
+entry points retain their input checks. The element law keeps its calibrated
+field cutoff and derivative arithmetic. The [potential perturbation](../include/vela/numerics/FiniteDifference.h)
+uses physical potential units for the coupled source and Jacobian paths.
+
 ## Newton steps and bias control
 
 The [Newton driver](../src/solver/NewtonSolver.cpp) owns the nonlinear loop,

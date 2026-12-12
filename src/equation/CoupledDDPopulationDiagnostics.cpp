@@ -6,7 +6,7 @@
 #include "vela/core/PerformanceProfiler.h"
 #include "vela/core/PhysicalConstants.h"
 #include "vela/discretization/Bernoulli.h"
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/ElementAvalanche.h"
 #include <Eigen/Sparse>
 #include <algorithm>
 #include <cstdlib>

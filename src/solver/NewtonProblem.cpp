@@ -4,7 +4,7 @@
 #include "vela/numerics/SplitContactVoltage.h"
 #include "vela/core/PhysicalConstants.h"
 #include "vela/core/UnitScalingSystem.h"
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/FiniteVolumeGeometry.h"
 #include "vela/physics/CarrierStatistics.h"
 #include <algorithm>
 #include <cctype>

@@ -1,4 +1,5 @@
 #include "vela/physics/SlotIALMobility.h"
+#include "vela/physics/FieldMobility.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
@@ -270,8 +271,7 @@ Real IALMobility::evaluate(const Material& material, CarrierType carrier, Mobili
         const auto& parameters = carrier == CarrierType::Electron ? config_.electronField : config_.holeField;
         if (!std::isfinite(field) || parameters.saturationVelocity <= 0.0 || parameters.beta <= 0.0)
             throw std::invalid_argument("IALMob: invalid high-field drive or saturation parameters");
-        const Real ratio = mobility * std::abs(field) / parameters.saturationVelocity;
-        mobility /= std::pow(1.0 + std::pow(ratio, parameters.beta), 1.0 / parameters.beta);
+        mobility = detail::canaliMobility(mobility, std::abs(field), parameters);
     }
     return mobility;
 }

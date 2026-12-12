@@ -7,7 +7,9 @@
 #include "vela/discretization/ElementQfGradient.h"
 #include "vela/discretization/SGEdgeFlux.h"
 #include "vela/physics/ElectronTransport.h"
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/DrivingFields.h"
+#include "vela/equation/TransportMobility.h"
+#include "vela/equation/NodeBandData.h"
 #include <unordered_set>
 #include <cmath>
 #include <stdexcept>

@@ -1,6 +1,6 @@
 #include "vela/equation/PoissonAssembler.h"
 #include "vela/equation/ExtendedAveragePoissonGeometry.h"
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/ChargeAssembly.h"
 #include "vela/core/PhysicalConstants.h"
 #include "vela/physics/CarrierStatistics.h"
 #include <Eigen/Sparse>

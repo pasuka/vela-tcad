@@ -1,4 +1,5 @@
 #include "CoupledDDParallel.h"
+#include "vela/physics/FieldMobility.h"
 #include "CoupledDDTransport.h"
 #include "vela/physics/detail/MobilityChainProduct.h"
 #include "vela/equation/experimental/PopulationCapture.h"
@@ -12,7 +13,9 @@
 #include "vela/discretization/Bernoulli.h"
 #include "vela/discretization/ElementQfGradient.h"
 #include <optional>
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/EdgeAvalanche.h"
+#include "vela/equation/BandToBandSource.h"
+#include "vela/numerics/FiniteDifference.h"
 #include <Eigen/Sparse>
 #include <algorithm>
 #include <atomic>

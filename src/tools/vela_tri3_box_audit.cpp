@@ -1,4 +1,4 @@
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/AvalancheGeometry.h"
 #include "vela/io/MeshReader.h"
 #include "vela/simulation/ConfigParsing.h"
 

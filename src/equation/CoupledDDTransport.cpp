@@ -1,5 +1,5 @@
 #include "CoupledDDTransport.h"
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/EdgeAvalanche.h"
 #include <cmath>
 #include <stdexcept>
 

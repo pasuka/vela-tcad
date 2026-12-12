@@ -5,7 +5,8 @@
 #include "vela/core/PerformanceProfiler.h"
 #include "vela/core/PhysicalConstants.h"
 #include <boost/multiprecision/cpp_dec_float.hpp>
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/ElementAvalanche.h"
+#include "vela/numerics/FiniteDifference.h"
 #include <Eigen/Sparse>
 #include <algorithm>
 #include <bit>

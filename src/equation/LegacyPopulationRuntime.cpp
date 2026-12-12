@@ -1,5 +1,5 @@
 #include "vela/equation/LegacyPopulationRuntime.h"
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/ElementAvalanche.h"
 #include "vela/discretization/Bernoulli.h"
 #include "vela/discretization/ScharfetterGummel.h"
 #include "vela/solver/SlotPopulationNumerics.h"

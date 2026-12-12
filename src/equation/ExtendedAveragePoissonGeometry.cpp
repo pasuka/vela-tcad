@@ -2,7 +2,7 @@
 
 #include "vela/core/PhysicalConstants.h"
 #include "vela/core/ArithmeticStageInput.h"
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/FiniteVolumeGeometry.h"
 #include "vela/mesh/AverageBox.h"
 #include <fstream>
 

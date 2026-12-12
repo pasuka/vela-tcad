@@ -6,7 +6,8 @@
 #include "vela/solver/SlotPopulationNumerics.h"
 #include "vela/core/PhysicalConstants.h"
 #include "vela/core/UnitScalingSystem.h"
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/AvalancheOptions.h"
+#include "vela/mesh/ContactCell.h"
 #include "vela/physics/CarrierStatistics.h"
 #include <nlohmann/json.hpp>
 #include <Eigen/SparseLU>

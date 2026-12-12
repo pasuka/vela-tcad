@@ -9,7 +9,7 @@
 #include "vela/core/PhysicalConstants.h"
 #include "vela/core/RuntimeLog.h"
 #include "vela/core/UnitScalingSystem.h"
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/CellMaterials.h"
 #include "vela/physics/CarrierStatistics.h"
 #include <nlohmann/json.hpp>
 #include <Eigen/SparseLU>

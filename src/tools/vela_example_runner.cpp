@@ -1,5 +1,11 @@
 #include "vela/io/CsvUtils.h"
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/DrivingFields.h"
+#include "vela/equation/TransportMobility.h"
+#include "vela/equation/NodeBandData.h"
+#ifdef VELA_ARITHMETIC_EXTENDED80
+#include "vela/equation/ChargeAssembly.h"
+#include "vela/equation/ElementAvalanche.h"
+#endif
 #include "vela/equation/BVProcessProbe.h"
 #include "vela/io/DDSolutionCsv.h"
 #ifdef VELA_ENABLE_HDF5_STATE

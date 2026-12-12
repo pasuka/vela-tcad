@@ -1,7 +1,7 @@
 #pragma once
 
 #include "vela/equation/BVProcessProbe.h"
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/ElementAvalanche.h"
 #include "vela/material/MaterialDatabase.h"
 #include "vela/solver/GummelSolver.h"
 

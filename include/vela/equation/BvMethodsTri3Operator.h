@@ -5,7 +5,13 @@
 #include "vela/core/ArithmeticPrecision.h"
 #include "vela/physics/experimental/BvMethodsAvValues.h"
 
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/AvalancheGeometry.h"
+#include "vela/equation/SurfaceFields.h"
+#include "vela/equation/Tri3LocalForwardAD.h"
+#include "vela/equation/BvMethodsNumericalOptions.h"
+#include "vela/physics/DopingModel.h"
+#include "vela/physics/CarrierStatistics.h"
+#include "vela/core/UnitScaling.h"
 #include <limits>
 // Opt-in BVMethods Tri3 element contract. Physical fields are volts and
 // caller-internal populations; local jets use physical-voltage columns.

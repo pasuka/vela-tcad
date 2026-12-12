@@ -1,5 +1,7 @@
 #include "vela/equation/DDAssembler.h"
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/ChargeAssembly.h"
+#include "vela/equation/EdgeAvalanche.h"
+#include "vela/equation/BandToBandSource.h"
 #include "vela/core/PhysicalConstants.h"
 #include "vela/discretization/ScharfetterGummel.h"
 #include <Eigen/Sparse>

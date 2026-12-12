@@ -1,5 +1,5 @@
 #include "vela/solver/NewtonSolver.h"
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/AvalancheOptions.h"
 #include "vela/physics/CarrierStatistics.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>

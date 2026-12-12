@@ -3,7 +3,8 @@
 
 #include "vela/discretization/ScharfetterGummel.h"
 #include "vela/core/PhysicalConstants.h"
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/FiniteVolumeGeometry.h"
+#include "vela/equation/Tri3LocalForwardAD.h"
 #include "vela/mesh/AverageBox.h"
 #include "vela/physics/CarrierStatistics.h"
 #include <algorithm>

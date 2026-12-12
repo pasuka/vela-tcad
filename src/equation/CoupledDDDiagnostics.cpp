@@ -6,7 +6,9 @@
 #include "vela/core/PhysicalConstants.h"
 #include "vela/discretization/Bernoulli.h"
 #include <boost/multiprecision/cpp_dec_float.hpp>
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/ChargeAssembly.h"
+#include "vela/equation/EdgeAvalanche.h"
+#include "vela/equation/BandToBandSource.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>

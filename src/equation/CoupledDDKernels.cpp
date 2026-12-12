@@ -1,6 +1,9 @@
 #include "CoupledDDTransport.h"
+#include "vela/physics/FieldMobility.h"
 #include "vela/core/PhysicalConstants.h"
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/equation/ChargeAssembly.h"
+#include "vela/equation/DrivingFields.h"
+#include "vela/equation/TransportMobility.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>

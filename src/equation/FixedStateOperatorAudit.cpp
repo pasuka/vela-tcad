@@ -1,6 +1,8 @@
 #include "vela/equation/FixedStateOperatorAudit.h"
 
 #include "vela/core/PhysicalConstants.h"
+#include "vela/equation/EdgeAvalanche.h"
+#include "vela/equation/NodeBandData.h"
 #include "vela/material/MaterialDatabase.h"
 #include "vela/physics/DopingModel.h"
 #include "vela/physics/ImpactIonizationModel.h"

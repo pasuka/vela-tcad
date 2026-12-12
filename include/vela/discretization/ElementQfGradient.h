@@ -1,7 +1,7 @@
 #pragma once
 
 #include "vela/core/Types.h"
-#include "vela/equation/AssemblerUtils.h"
+#include "vela/discretization/CellScalarGradient.h"
 #include "vela/mesh/DeviceMesh.h"
 #include <array>
 #include <utility>
