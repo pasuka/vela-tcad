@@ -41,7 +41,7 @@ def effective(run):
     return data
 
 
-def collect(root):
+def collect(root, environments=None):
     cases = defaultdict(list)
     for path in sorted(root.glob("*/*/baseline.json")):
         run = read(path)
@@ -67,6 +67,14 @@ def collect(root):
                     raise ValueError(f"Invalid {key} at stage {index}: {path}")
             if inputs:
                 resolve_bindings(directory, stage, entry["deck"], inputs)
+        if environments is not None:
+            # Keep provenance separate from equality of the recorded artifacts.
+            settings = directory / "numerical_environment.json"
+            environments[case].append({
+                "inputs": run["inputs"], "profile": run["profile"],
+                "linear_solver_override": run["linear_solver_override"],
+                "settings": read(settings) if settings.is_file() else None,
+            })
         cases[case].append(run)
     for runs in cases.values():
         runs.sort(key=lambda run: json.dumps(effective(run), sort_keys=True))
@@ -96,7 +104,8 @@ def compare(reference, candidate, inventory):
     expected = {test["name"] for test in inventory["tests"] if "--launcher" in test.get("command", [])}
     if not expected:
         raise ValueError("No sd-sim cases in the selected CTest inventory")
-    left, right = collect(reference), collect(candidate)
+    left_env, right_env = defaultdict(list), defaultdict(list)
+    left, right = collect(reference, left_env), collect(candidate, right_env)
     report = {}
     for case in sorted(expected | set(left) | set(right)):
         a, b = left.get(case, []), right.get(case, [])
@@ -112,6 +121,15 @@ def compare(reference, candidate, inventory):
         result = {"status": status, "reference": list(map(summary, a))}
         if status != "identical":
             result["candidate"] = list(map(summary, b))
+        before, after = left_env[case], right_env[case]
+        if any(item["settings"] is not None for item in before + after):
+            for items in (before, after):
+                items.sort(key=lambda x: json.dumps(x, sort_keys=True))
+            complete = bool(before and after) and all(item["settings"] is not None for item in before + after)
+            result["environment"] = {
+                "status": ("same" if before == after else "different") if complete else "incomplete",
+                "reference": before, "candidate": after,
+            }
         report[case] = result
     return report
 
@@ -126,6 +144,9 @@ def main():
     failures = {name: row["status"] for name, row in report.items() if row["status"] not in ("identical", "relocated_inputs")}
     relocated = sum(row["status"] == "relocated_inputs" for row in report.values())
     print(f"Matching numerical cases: {len(report) - len(failures)}/{len(report)} (relocated inputs: {relocated})")
+    for case, item in report.items():
+        if "environment" in item and item["environment"]["status"] != "same":
+            print(f"Check numerical environment for {case}: {item['environment']['status']}")
     if failures:
         print(json.dumps(failures, indent=2))
         raise SystemExit(1)

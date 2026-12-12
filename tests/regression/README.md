@@ -455,6 +455,14 @@ inspection, including generated paths and output formatting. State archives
 and diagnostics remain available for separate fixed-state analysis. Keep
 these recordings private and outside version control.
 
+The recorder saves stage threads and selected runtime controls in
+`numerical_environment.json`. Match `VELA_LINEAR_THREADS`, `MKL_THREADING_LAYER`,
+`MKL_CBWR`, `MKL_DYNAMIC` and `OMP_DYNAMIC` when reproducing a run. In particular,
+the PARDISO reference scripts set `MKL_THREADING_LAYER=SEQUENTIAL` in addition
+to a thread count of one. The comparison reports these settings separately
+from the artifact status. Missing settings on one side give an incomplete
+environment comparison. Two older recordings preserve their previous report.
+
 For a stricter check, compare the stage state arrays and all CSVs retained
 by the recorder. This optional step needs `h5py` and a fresh report directory.
 Use the same pair of recording directories as above. Supply both dedicated

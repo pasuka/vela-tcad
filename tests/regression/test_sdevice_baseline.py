@@ -70,6 +70,23 @@ class RecordingTests(unittest.TestCase):
         bind(self.right, "b" * 64)
         self.assertEqual(compare(self.left, self.right, self.inventory)["sample"]["status"], "changed")
 
+    def test_threading_layer_is_reported_separately_from_numerical_results(self):
+        roots = [self.root / name for name in ("implicit", "sequential")]
+        for root, layer in zip(roots, (None, "SEQUENTIAL")):
+            (root / "sample").mkdir(parents=True)
+            env = {"VELA_LINEAR_THREADS": "1", "PRIVATE_DATA": "unrelated"}
+            if layer:
+                env["MKL_THREADING_LAYER"] = layer
+            capture(self.work, root / "sample", "pardiso_mkl", environment=env)
+        result = compare(*roots, self.inventory)["sample"]
+        self.assertEqual(result["status"], "identical")
+        self.assertEqual(result["environment"]["status"], "different")
+        self.assertEqual(result["environment"]["candidate"][0]["settings"]["MKL_THREADING_LAYER"],
+                         "SEQUENTIAL")
+        self.assertNotIn("unrelated", json.dumps(result))
+        mixed = compare(self.left, roots[0], self.inventory)["sample"]
+        self.assertEqual(mixed["environment"]["status"], "incomplete")
+
     def test_rejects_corrupt_output(self):
         next(self.right.glob("*/*/stage00.csv")).write_text("truncated\n")
         with self.assertRaisesRegex(ValueError, "Invalid csv"):

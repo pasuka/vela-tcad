@@ -24,7 +24,7 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def capture(work, destination, backend):
+def capture(work, destination, backend, *, environment=None):
     manifest = read(work / "run_manifest.json")
     plan = read(work / "stage_plan.json")
     target = Path(tempfile.mkdtemp(prefix=work.name + "-", dir=destination))
@@ -42,6 +42,15 @@ def capture(work, destination, backend):
         "exit_code": manifest["exit_code"],
         "stages": [],
     }
+    if environment is not None:
+        # The runner receives its OMP/BLAS thread counts from the stage plan.
+        # A one-thread MKL call can still use different threading layers.
+        controls = ("VELA_LINEAR_THREADS", "MKL_THREADING_LAYER", "MKL_CBWR",
+                    "MKL_DYNAMIC", "OMP_DYNAMIC")
+        settings = {key: environment.get(key) for key in controls}
+        settings["stage_threads"] = plan.get("threads")
+        (target / "numerical_environment.json").write_text(
+            json.dumps(settings, indent=2, sort_keys=True), encoding="utf-8")
     for runtime in manifest["stages"]:
         entry = plan["stages"][runtime["index"]]
         deck = work / entry["deck"]
@@ -89,7 +98,7 @@ def record(argv):
     if not code or ((work / "run_manifest.json").exists() and (work / "stage_plan.json").exists()):
         destination = Path(env["VELA_BASELINE_DIR"]) / env["VELA_BASELINE_CASE"]
         destination.mkdir(exist_ok=True, parents=True)
-        capture(work, destination, env.get("VELA_LINEAR_SOLVER"))
+        capture(work, destination, env.get("VELA_LINEAR_SOLVER"), environment=env)
     return code
 
 
