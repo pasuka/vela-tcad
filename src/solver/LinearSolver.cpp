@@ -455,6 +455,39 @@ VectorXd LinearSolver::solveDirect(const SparseMatrixd& a, const VectorXd& b) {
         }
         if (!direct_) createDirectBackend();
         const bool same=patternMatches(a), reuse=same && valuesMatchFactorization(a);
+        if (const char* audit = std::getenv("VELA_BVMETHODS_PATTERN_AUDIT");
+            audit && std::string_view(audit) == "1" && activePerformanceProfiler()) {
+            struct PatternWitness {
+                const LinearSolver* owner = nullptr;
+                Eigen::Index rows = 0;
+                Eigen::Index columns = 0;
+                std::vector<int> outer, inner;
+            };
+            static thread_local PatternWitness previous;
+            const bool sameShape = previous.rows == a.rows() && previous.columns == a.cols();
+            const bool sameGraph = sameShape &&
+                previous.outer.size() == static_cast<std::size_t>(a.outerSize() + 1) &&
+                previous.inner.size() == static_cast<std::size_t>(a.nonZeros()) &&
+                std::equal(previous.outer.begin(), previous.outer.end(), a.outerIndexPtr()) &&
+                std::equal(previous.inner.begin(), previous.inner.end(), a.innerIndexPtr());
+            incrementPerformanceCounter(sameGraph ? "linear.pattern_audit.same_as_previous"
+                                                   : "linear.pattern_audit.different_from_previous");
+            incrementPerformanceCounter(previous.owner == this ? "linear.pattern_audit.same_address"
+                                                                 : "linear.pattern_audit.different_address");
+            if (!same) {
+                incrementPerformanceCounter(!previous.owner ? "linear.pattern_audit.first_miss" :
+                    sameGraph ? "linear.pattern_audit.miss_same_graph" :
+                    sameShape ? "linear.pattern_audit.miss_changed_graph" :
+                                "linear.pattern_audit.miss_changed_shape");
+            }
+            if (!sameGraph) {
+                previous.rows = a.rows();
+                previous.columns = a.cols();
+                previous.outer.assign(a.outerIndexPtr(), a.outerIndexPtr() + a.outerSize() + 1);
+                previous.inner.assign(a.innerIndexPtr(), a.innerIndexPtr() + a.nonZeros());
+            }
+            previous.owner = this;
+        }
         if(!reuse) {
             // Some vendor symbolic paths assume every row and column is present.
             // Reject these provably singular inputs before calling that code.

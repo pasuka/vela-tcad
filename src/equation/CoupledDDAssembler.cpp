@@ -20,6 +20,7 @@
 #include "vela/discretization/Bernoulli.h"
 #include "vela/discretization/ElementQfGradient.h"
 #include "vela/discretization/ScharfetterGummel.h"
+#include <optional>
 #include <boost/multiprecision/cpp_dec_float.hpp>
 #include "vela/equation/AssemblerUtils.h"
 #include "vela/physics/CarrierStatistics.h"
@@ -93,7 +94,8 @@ EdgeAssemblyExperiment edgeAssemblyExperiment()
 
 template <class ProcessRange>
 void runJacobianRanges(Index length, Index workers, const ProcessRange& process,
-                       EdgeDispatcher dispatcher = EdgeDispatcher::JThread, bool observeDispatch = false)
+                       EdgeDispatcher dispatcher = EdgeDispatcher::JThread, bool observeDispatch = false,
+                       std::string_view observation = "jacobian.dispatch_threads_observed")
 {
     if (workers <= 1 || length <= 1) {
         process(0, 0, length);
@@ -141,12 +143,24 @@ void runJacobianRanges(Index length, Index workers, const ProcessRange& process,
     if (observeDispatch) {
         std::sort(threadIds.begin(), threadIds.end());
         const auto unique = std::unique(threadIds.begin(), threadIds.end());
-        observePerformanceValue("jacobian.dispatch_threads_observed",
+        observePerformanceValue(observation,
                                 static_cast<double>(unique - threadIds.begin()));
     }
     for (const auto& error : errors)
         if (error)
             std::rethrow_exception(error);
+}
+
+Index igbtAssemblyWorkers(const MobilityModelConfig& mobility)
+{
+    if constexpr (compiledArithmeticPrecision != ArithmeticPrecision::Double)
+        return 1;
+    const char* request = std::getenv("VELA_IGBT_BUFFERED_THREADS");
+    if (!request || mobility.model != "phumob_field_lombardi" ||
+        mobility.edgeAveraging != "element_box_phumob" ||
+        mobility.highFieldDrivingForce != "electric_field_parallel_to_interface")
+        return 1;
+    return detail::selectAssemblyThreads(request, detail::availableAssemblyPhysicalCores());
 }
 
 void validateAssemblyAudit(const CoupledDDAssemblyAuditOptions& options, Index count)
@@ -2174,6 +2188,17 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
     const VectorXd& low, const CoupledDDBoundaryConditions& bcs,
     bool includeImpactIonization, SparseMatrixd* transportJacobian) const
 {
+    ScopedPerformanceTimer whole(transportJacobian ? "compensated_population.jacobian_and_residual"
+                                                    : "compensated_population.residual_only");
+    std::optional<ScopedPerformanceTimer> phase(std::in_place, "compensated_population.prepare");
+    Index workers = 1;
+    if constexpr (compiledArithmeticPrecision == ArithmeticPrecision::Double) {
+        if (const char* setting = std::getenv("VELA_PN2D_COMPENSATED_THREADS");
+            setting && !usesFermiDirac_ && mobilityConfig_.model == "masetti_field" &&
+            !surfaceMobilityEnabled_ && detail::usesElementEdgeGssLauxAvalancheSource(impactIonizationConfig_)) {
+            workers = detail::selectAssemblyThreads(setting, detail::availableAssemblyPhysicalCores());
+        }
+    }
     const int count = static_cast<int>(mesh_.numNodes());
     const bool integralFermi = carrierStatisticsModel_ == CarrierStatisticsModel::FermiDirac &&
         carrierStatistics_.sgFormulation == FermiSgFormulation::EffectivePotential &&
@@ -2360,7 +2385,18 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
         add(i,column,value);
         add(j,column,-value);
     };
-    for (Index id = 0; id < mesh_.numEdges(); ++id) {
+    struct EdgeTerms {
+        struct Derivative { int first, second, column; Real value; };
+        std::array<Derivative, 10> derivatives;
+        std::size_t derivativeCount = 0;
+        ArithmeticReal dielectric = 0;
+        Real high = 0, tail = 0, electron = 0, hole = 0;
+        bool transport = false;
+    };
+    const auto evaluateEdge = [&](Index id, EdgeTerms& out) {
+        const auto scatter = [&](int i, int j, int column, Real value) {
+            out.derivatives.at(out.derivativeCount++) = {i, j, column, value};
+        };
         const auto& edge = edgeAssemblyKernels_[id];
         const Index i = edge.n0, j = edge.n1;
         const auto dpsi = drop(i,j);
@@ -2375,14 +2411,10 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
             flux.addProduct(edge.poissonCoupling, tail.hi);
             flux.addProduct(edge.poissonCoupling, tail.lo);
             const auto parts = flux.parts();
-            poissonPair[i].add(-parts.high);
-            poissonPair[i].add(-parts.low);
-            poissonPair[j].add(parts.high);
-            poissonPair[j].add(parts.low);
+            out.high = parts.high;
+            out.tail = parts.low;
         } else {
-            const auto dielectric = edge.poissonCoupling * dpsi;
-            poisson[i] -= dielectric;
-            poisson[j] += dielectric;
+            out.dielectric = edge.poissonCoupling * dpsi;
         }
         if (transportJacobian) {
             const Real g = edge.poissonCoupling * scaling_.V0 / poissonScale;
@@ -2391,7 +2423,7 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
         }
         if (edge.length <= 1e-30 || edge.coupling == 0. ||
             (integralFermi && (!edge.activeTransport || ni_[i] <= 0. || ni_[j] <= 0.)))
-            continue;
+            return;
         const Real factor = fieldFactor / edge.length;
         const auto sg = [&](CarrierType carrier, const VectorXd& density,
                             const VectorXd& correction, const std::vector<Real>& fields) {
@@ -2469,8 +2501,30 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
                 density[i], density[j], eta, Vt_, coef,
                 correction[i], correction[j], sign * lowDrop(i,j));
         };
-        const Real fe = sg(CarrierType::Electron,n,en,enFields);
-        const Real fh = sg(CarrierType::Hole,p,hp,hpFields);
+        out.electron = sg(CarrierType::Electron,n,en,enFields);
+        out.hole = sg(CarrierType::Hole,p,hp,hpFields);
+        out.transport = true;
+    };
+    const auto accumulateEdge = [&](Index id, const EdgeTerms& edge) {
+        const auto& kernel = edgeAssemblyKernels_[id];
+        const Index i = kernel.n0, j = kernel.n1;
+        if constexpr (binary64) {
+            poissonPair[i].add(-edge.high);
+            poissonPair[i].add(-edge.tail);
+            poissonPair[j].add(edge.high);
+            poissonPair[j].add(edge.tail);
+        } else {
+            poisson[i] -= edge.dielectric;
+            poisson[j] += edge.dielectric;
+        }
+        for (std::size_t index = 0; index < edge.derivativeCount; ++index) {
+            const auto& [first, second, column, value] = edge.derivatives[index];
+            scatter(first, second, column, value);
+        }
+        if (!edge.transport)
+            return;
+        const auto fe = edge.electron;
+        const auto fh = edge.hole;
         electronFlux[i] += fe;
         electronFlux[j] -= fe;
         holeFlux[i] += fh;
@@ -2479,11 +2533,29 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
         terms[j].electronFluxAbsSum += std::abs(fe);
         terms[i].holeFluxAbsSum += std::abs(fh);
         terms[j].holeFluxAbsSum += std::abs(fh);
+    };
+    phase.emplace("compensated_population.edge");
+    if (workers > 1) {
+        std::vector<EdgeTerms> buffered(mesh_.numEdges());
+        runJacobianRanges(buffered.size(), workers, [&](Index, Index begin, Index end) {
+            for (Index id = begin; id < end; ++id)
+                evaluateEdge(id, buffered[id]);
+        }, EdgeDispatcher::JThread, activePerformanceProfiler() != nullptr);
+        for (Index id = 0; id < buffered.size(); ++id)
+            accumulateEdge(id, buffered[id]);
+        incrementPerformanceCounter("compensated_population.parallel_edge_calls");
+    } else {
+        for (Index id = 0; id < mesh_.numEdges(); ++id) {
+            EdgeTerms result;
+            evaluateEdge(id, result);
+            accumulateEdge(id, result);
+        }
     }
 
+    phase.emplace("compensated_population.avalanche");
     if (evaluateAvalanche) {
         const Real scale = sourceFactor / continuityScale;
-        for (Index id = 0; id < mesh_.numCells(); ++id) {
+        const auto evaluateCell = [&](Index id) {
             const Cell& cell = mesh_.getCell(id);
             const Index anchor = cell.node_ids.front();
             std::array<Real,3> localPsi{}, localPhin{}, localPhip{}, localN{}, localP{}, localNi{};
@@ -2510,19 +2582,36 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
                 if constexpr (binary64)
                     dropCorrections[k] += numerics::SplitCoordinate::sum(psi[j], -psi[i]).lo;
             }
-            const auto source = detail::elementEdgeGssLauxAvalancheSourceIntegralsLocal<Real>(
+            return detail::elementEdgeGssLauxAvalancheSourceIntegralsLocal<Real>(
                 impactIonizationConfig_,mobilityConfig_,*mobility_,cellEdges_[id],mesh_,
                 doping_,cellMaterials_,id,localPsi,localPhin,localPhip,localN,localP,localNi,
                 Vt_,fieldFactor,true,&drops,&localEn,&localHp,&dropCorrections);
+        };
+        const auto accumulateCell = [&](Index id, const auto& source) {
+            const auto& cell = mesh_.getCell(id);
             for (std::size_t k = 0; k < 3; ++k) {
                 auto& term = terms[cell.node_ids[k]];
                 term.impactElectronSource += source.electron[k] * scale;
                 term.impactHoleSource += source.hole[k] * scale;
                 term.impactCombinedSource += source.combined[k] * scale;
             }
+        };
+        if (workers > 1) {
+            std::vector<decltype(evaluateCell(Index{}))> buffered(mesh_.numCells());
+            runJacobianRanges(buffered.size(), workers, [&](Index, Index begin, Index end) {
+                for (Index id = begin; id < end; ++id)
+                    buffered[id] = evaluateCell(id);
+            }, EdgeDispatcher::JThread, activePerformanceProfiler() != nullptr);
+            for (Index id = 0; id < buffered.size(); ++id)
+                accumulateCell(id, buffered[id]);
+            incrementPerformanceCounter("compensated_population.parallel_avalanche_calls");
+        } else {
+            for (Index id = 0; id < mesh_.numCells(); ++id)
+                accumulateCell(id, evaluateCell(id));
         }
     }
 
+    phase.emplace("compensated_population.node_and_boundary");
     result.residual.resize(3*count);
     for (int i = 0; i < count; ++i) {
         auto& term = terms[i];
@@ -2676,6 +2765,7 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
         result.residual[count+i] = term.electronResidual;
         result.residual[2*count+i] = term.holeResidual;
     }
+    phase.emplace("compensated_population.finalize");
     if (transportJacobian) {
         for (const auto& [i,target] : bcs.ohmicPopulation)
             for (int block = 0; block < 3; ++block)
@@ -3270,12 +3360,13 @@ VectorXd CoupledDDAssembler::residualImpl(
     const auto& couple = couple_;
     const auto& poissonCouple = poissonCouple_;
 
-    for (Index ordinal = 0; ordinal < mesh_.numEdges(); ++ordinal) {
+    const auto evaluateResidualEdge = [&](Index ordinal, const auto& addEdge,
+                                          const auto& markElectron, const auto& markHole) {
         const Index e = audit && !audit->edgeOrder.empty() ? audit->edgeOrder[ordinal] : ordinal;
         const Edge& edge = mesh_.getEdge(e);
         const EdgeAssemblyKernel& edgeKernel = edgeAssemblyKernels_[e];
         const Real h = edge.length;
-        if (h < 1.0e-30) continue;
+        if (h < 1.0e-30) return;
 
         const int i = static_cast<int>(edge.n0);
         const int j = static_cast<int>(edge.n1);
@@ -3321,19 +3412,18 @@ VectorXd CoupledDDAssembler::residualImpl(
             ? edgeKernel.poissonCoupling
             : poissonConductance(e);
         const Real psiFlux = G * (psi_i - psi_j);
-        add(psiOffset() + i, psiFlux);
-        add(psiOffset() + j, -(psiFlux));
+        addEdge(psiOffset() + i, psiFlux);
+        addEdge(psiOffset() + j, -(psiFlux));
 
         if (elementQfCurrent)
-            continue;
+            return;
         const Real mun = frozenTransportMobility
             ? substitution->electronEdgeMobility(static_cast<int>(e))
             : cachedEdgeMobility(e, CarrierType::Electron, electronMobilityField,
                                  &psi, n(i), n(j), p(i), p(j), &n, &p, &phinPhysical, &phipPhysical,
                 vectorQfMobility ? &electronCellDrive : nullptr);
         if (mun > 0.0) {
-            hasElectronContribution[static_cast<std::size_t>(i)] = true;
-            hasElectronContribution[static_cast<std::size_t>(j)] = true;
+            markElectron(i, j);
 
             const Real coef = mun * Vt_ * fieldFactor * couple[e] / h;
             const Index idxI = static_cast<Index>(i);
@@ -3375,8 +3465,8 @@ VectorXd CoupledDDAssembler::residualImpl(
                     SGBoltzmannFluxPolicy{
                         bgnEnabled_, compensatedEqualNiFlux_});
             }
-            add(phinOffset() + i, nFlux);
-            add(phinOffset() + j, -(nFlux));
+            addEdge(phinOffset() + i, nFlux);
+            addEdge(phinOffset() + j, -(nFlux));
             if (wellOrientation)
                 addCompensated(wellFlux[0], wellFluxCompensation[0], wellOrientation * nFlux);
         }
@@ -3387,8 +3477,7 @@ VectorXd CoupledDDAssembler::residualImpl(
                                  &psi, n(i), n(j), p(i), p(j), &n, &p, &phinPhysical, &phipPhysical,
                 vectorQfMobility ? &holeCellDrive : nullptr);
         if (mup > 0.0) {
-            hasHoleContribution[static_cast<std::size_t>(i)] = true;
-            hasHoleContribution[static_cast<std::size_t>(j)] = true;
+            markHole(i, j);
 
             const Real coef = mup * Vt_ * fieldFactor * couple[e] / h;
             const Index idxI = static_cast<Index>(i);
@@ -3421,10 +3510,54 @@ VectorXd CoupledDDAssembler::residualImpl(
                     SGBoltzmannFluxPolicy{
                         bgnEnabled_, compensatedEqualNiFlux_});
             }
-            add(phipOffset() + i, pFlux);
-            add(phipOffset() + j, -(pFlux));
+            addEdge(phipOffset() + i, pFlux);
+            addEdge(phipOffset() + j, -(pFlux));
             if (wellOrientation)
                 addCompensated(wellFlux[1], wellFluxCompensation[1], wellOrientation * pFlux);
+        }
+    };
+    const auto markElectron = [&](int i, int j) {
+        hasElectronContribution[static_cast<std::size_t>(i)] = true;
+        hasElectronContribution[static_cast<std::size_t>(j)] = true;
+    };
+    const auto markHole = [&](int i, int j) {
+        hasHoleContribution[static_cast<std::size_t>(i)] = true;
+        hasHoleContribution[static_cast<std::size_t>(j)] = true;
+    };
+    const Index edgeWorkers = (!audit && !terminalWell && !substitution && !nonlocal &&
+        !vectorQfMobility && !elementQfCurrent && !impactIonizationEnabled_)
+        ? igbtAssemblyWorkers(mobilityConfig_) : 1;
+    {
+        ScopedPerformanceTimer edgeTimer("dd.residual_edges");
+        if (edgeWorkers > 1) {
+            struct EdgeValues {
+                std::array<std::pair<int, Real>, 6> values;
+                std::size_t count = 0;
+                std::optional<std::pair<int, int>> electron, hole;
+            };
+            std::vector<EdgeValues> buffered(mesh_.numEdges());
+            runJacobianRanges(buffered.size(), edgeWorkers, [&](Index, Index begin, Index end) {
+                for (Index id = begin; id < end; ++id) {
+                    auto& out = buffered[id];
+                    evaluateResidualEdge(id,
+                        [&](int row, Real value) { out.values.at(out.count++) = {row, value}; },
+                        [&](int i, int j) { out.electron = std::pair{i, j}; },
+                        [&](int i, int j) { out.hole = std::pair{i, j}; });
+                }
+            }, EdgeDispatcher::JThread, activePerformanceProfiler() != nullptr,
+               "igbt.residual_threads_observed");
+            for (const auto& out : buffered) {
+                if (out.electron) markElectron(out.electron->first, out.electron->second);
+                if (out.hole) markHole(out.hole->first, out.hole->second);
+                for (std::size_t index = 0; index < out.count; ++index) {
+                    const auto& [row, value] = out.values[index];
+                    add(row, value);
+                }
+            }
+            incrementPerformanceCounter("igbt.parallel_residual_calls");
+        } else {
+            for (Index ordinal = 0; ordinal < mesh_.numEdges(); ++ordinal)
+                evaluateResidualEdge(ordinal, add, markElectron, markHole);
         }
     }
 
@@ -6069,6 +6202,21 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         incrementPerformanceCounter("jacobian.parallel_ineligible");
         edgeExperiment = {};
     }
+    // The local Boltzmann PhuMob edge kernel reads immutable SG band offsets
+    // and sends every contribution through the worker buffer.
+    bool igbtBuffered = false;
+    if (!usesFermiDirac_ && !vectorQfMobility && !impactIonizationEnabled_ &&
+        !quantumTransport && !directPopulationTransport && !elementQfCurrent) {
+        const auto workers = igbtAssemblyWorkers(mobilityConfig_);
+        if (workers > 1) {
+            bool auditing = false;
+            experimental::AssemblyAuditScope::record([&](auto&) { auditing = true; });
+            if (!auditing) {
+                edgeExperiment = {EdgeAssemblyMode::Buffered, workers};
+                igbtBuffered = true;
+            }
+        }
+    }
     const char* serialGradients = edgeExperiment.mode == EdgeAssemblyMode::Serial
         ? nullptr : std::getenv("VELA_JACOBIAN_SERIAL_QF_GRADIENTS");
     const bool parallelGradients = edgeExperiment.mode != EdgeAssemblyMode::Serial &&
@@ -8428,6 +8576,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             mergeWorkerCounters(worker);
         } else {
             const bool buffered = edgeExperiment.mode == EdgeAssemblyMode::Buffered;
+            if (igbtBuffered)
+                incrementPerformanceCounter("igbt.parallel_jacobian_calls");
             const Index workers = std::bit_floor(std::min(edgeExperiment.workers, mesh_.numEdges()));
             incrementPerformanceCounter(buffered ? "jacobian.parallel_buffered"
                                                  : "jacobian.parallel_atomic");
