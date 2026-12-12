@@ -162,6 +162,67 @@ class NumericalStrategyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 selected(**conflict)
 
+    def test_box_transport_resolves_cmd_equations_and_terminal_roles(self):
+        from vela_sdevice.box_transport import BoxTransport
+
+        root = REPO / "reference_tcad/transportmodels_sentaurus2022/ci_u2022_12"
+        for file_id, compensated, profile in (
+                (12, False, "transport-idvd-v1"), (13, False, "transport-dg-idvd-v1"),
+                (6, False, "transport-idvg-v1"), (7, False, "transport-dg-idvg-v1"),
+                (6, True, "transport-deep-off-v1")):
+            text = (root / f"pp{file_id}_des.cmd").read_text(encoding="utf-8")
+            box = BoxTransport.from_command(parse_cmd_text(text, path_name="mos.cmd"), compensated=compensated)
+            for coupling in (None, "outer", "monolithic_box") if box.quantum else (None,):
+                selected, source, _ = resolve_configuration(
+                    SimpleNamespace(mos_box_transport=True, dg_coupling=coupling), box=box)
+                legacy, previous, _ = resolve_configuration(SimpleNamespace(numerics_profile=profile,
+                                                                            dg_coupling=coupling))
+                self.assertEqual(source["effective_sha256"], previous["effective_sha256"])
+                self.assertEqual(json.dumps(selected), json.dumps(legacy))
+                self.assertNotIn("profile", source)
+            renamed = text.replace('"gate"', '"control"').replace('"drain"', '"output"')
+            other = BoxTransport.from_command(parse_cmd_text(renamed, path_name="x.cmd"), compensated=compensated)
+            self.assertIn("control", other.contacts)
+            self.assertEqual(other.ramps[0], "output")
+            mesh = {"materials": ["Si", "SiO2", "PolySilicon"],
+                    "contacts": [{"name": n, "adjacent_materials": ["PolySilicon" if n == "control" else "Si"]}
+                                 for n in reversed(other.contacts)]}
+            other.validate_mesh(mesh)
+            controls = other.controls()
+            balance = controls["sweep"]["diagnostics"]["terminal_balance"]
+            self.assertEqual(balance["contacts"], list(other.contacts))
+            self.assertEqual(controls["solver"], box.controls()["solver"])
+            for c in mesh["contacts"]:
+                c["adjacent_materials"] = ["PolySilicon" if c["name"] == "output" else "Si"]
+            with self.assertRaisesRegex(ValueError, "polysilicon gate"):
+                other.validate_mesh(mesh)
+
+    def test_box_transport_does_not_guess_physics_or_compensation(self):
+        from vela_sdevice.box_transport import BoxTransport
+
+        root = REPO / "reference_tcad/transportmodels_sentaurus2022/ci_u2022_12"
+        def command(n):
+            return parse_cmd_text((root / f"pp{n}_des.cmd").read_text(encoding="utf-8"), path_name="mos.cmd")
+
+        for n in (7, 12, 13):
+            with self.assertRaisesRegex(ValueError, "classical gate sweep"):
+                BoxTransport.from_command(command(n), compensated=True)
+        ir = command(6)
+        ir["stages"][-1]["goal"] = ir["stages"][-2]["goal"]
+        with self.assertRaisesRegex(ValueError, "voltage goals"):
+            BoxTransport.from_command(ir)
+        ir = command(7)
+        ir["stages"][-1]["equations"].remove("eQuantumPotential")
+        with self.assertRaisesRegex(ValueError, "voltage goals"):
+            BoxTransport.from_command(ir)
+        ir = command(6)
+        ir["physics"]["effective"] = [m for m in ir["physics"]["effective"] if m["key"] != "Fermi"]
+        with self.assertRaisesRegex(ValueError, "Fermi"):
+            BoxTransport.from_command(ir)
+        with self.assertRaisesRegex(ValueError, "density-gradient"):
+            resolve_configuration(SimpleNamespace(mos_box_transport=True, dg_coupling="outer"),
+                                  box=BoxTransport.from_command(command(6)))
+
     def test_dg_controls_are_local_to_one_invocation(self):
         options = SimpleNamespace(numerics_profile="transport-dg-idvg-v1", dg_coupling="monolithic_box")
         changed, _, _ = resolve_configuration(options)

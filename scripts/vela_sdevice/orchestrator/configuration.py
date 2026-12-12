@@ -20,7 +20,7 @@ def _fingerprint_value(value):
     return value
 
 
-def resolve_configuration(options):
+def resolve_configuration(options, *, box=None):
     profile = getattr(options, "numerics_profile", None)
     path = getattr(options, "vela_config", None)
     operator = getattr(options, "coupled_operator", None)
@@ -28,7 +28,14 @@ def resolve_configuration(options):
     if basic_state and not operator:
         raise ValueError("--basic-state-plot requires --coupled-operator tri3_qf")
     source = {}
-    if operator is not None:
+    if getattr(options, "mos_box_transport", False):
+        if box is None or operator or path or profile or getattr(options, "slot_reference_deck", None):
+            raise ValueError("--mos-box-transport requires an independent MOS box selection")
+        # Preserve the same decimal tokens as the versioned numerical controls.
+        overrides = json.loads(json.dumps(box.controls(), allow_nan=False), parse_float=SourceNumber)
+        source.update(transport_discretization="element_box", voltage_goals=list(box.ramps),
+                      quantum=box.quantum, compensated=box.compensated)
+    elif operator is not None:
         if operator != "tri3_qf" or profile or path or getattr(options, "pn2d_population", False):
             raise ValueError("Expected a standalone tri3_qf operator selection")
         history = "solver-history" in getattr(options, "diagnostic", ())

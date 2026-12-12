@@ -65,6 +65,12 @@ for the selection limits. The optional `--population-linear-defect` is
 applied after all stages have selected their operators. It cannot enable a
 different coordinate system or override a conflicting configured method.
 
+[MOS box transport](../scripts/vela_sdevice/box_transport.py) resolves the
+equation sets, voltage goals and compensation request before constructing
+the numerical controls. The imported mesh must confirm three Si terminals
+and one polysilicon gate. The terminal-balance list follows CMD order.
+Archived profiles share the same DD and density-gradient builders.
+
 Explicit controls still matter. [Numerical profiles](../scripts/vela_sdevice/orchestrator/configuration.py)
 can also change material or discretization settings. Bound SLOT IALMob inputs
 require their qualified reference deck, grid and parameter identities.

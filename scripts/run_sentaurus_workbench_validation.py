@@ -200,7 +200,7 @@ def replay_arguments(metadata, inputs):
     args = list(metadata["replay_argv"])
     archived_config = inputs / Path(args[-1]).with_suffix(".vela.json")
     controls = {"--vela-config", "--numerics-profile", "--slot-reference-deck",
-                "--population-linear-defect", "--two-terminal-population", "--coupled-operator"}
+                "--population-linear-defect", "--two-terminal-population", "--coupled-operator", "--mos-box-transport"}
     if archived_config.is_file() and not any(arg.split("=", 1)[0] in controls for arg in args):
         args[-1:-1] = replay_options(archived_config)
     return args

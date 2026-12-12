@@ -850,6 +850,21 @@ Newton numerical and geometry controls added for explicit validation profiles:
   solve each correction with the same row weights, configured L2 row/column
   equilibration and backend. This does not
   alter nonlinear acceptance criteria or enable refinement in other solvers.
+- `sd-sim --mos-box-transport` requests the qualified four-contact
+  element-box MOS discretization. The CMD must specify uniform 300 K
+  Fermi, OldSlotboom, doping-dependent mobility, electron and hole
+  high-field saturation with GradQF, Enormal, SRH, RelErrControl and
+  double precision. Use a Si/SiO2/polysilicon mesh with optional nitride,
+  three Si contacts and one polysilicon contact. Contact labels are free.
+  Start with Poisson and coupled initialization, sweep one Si terminal
+  and optionally sweep the gate. The classical branch uses Unit density
+  coordinates and effective-potential SG. A classical two-ramp run may
+  explicitly request `--compensated-population` for the deep-off policy,
+  including report-only closure controls. Electron quantum potential in
+  Physics and all equation sets selects density-gradient transport,
+  generalized Einstein SG and the qualified mass ratio 1.0906506732296395.
+  `--dg-coupling outer|monolithic_box` then controls coupling separately.
+  This selection does not cover Save/Load interface calibrations.
 - `sd-sim --coupled-operator tri3_qf` explicitly selects the existing
   `bvmethods_tri3_qf` operator and its qualified geometry. The same
   checks on Physics, Math and boundary control apply as for the archived

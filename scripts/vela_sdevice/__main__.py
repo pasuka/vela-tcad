@@ -113,6 +113,8 @@ def main(argv=None):
                           help="Select versioned numerical controls used by a qualified case")
     controls.add_argument("--vela-config", type=Path, metavar="FILE",
                           help="Explicit numerical overrides for development (v1 schema)")
+    controls.add_argument("--mos-box-transport", action="store_true",
+                          help="Choose four-terminal MOS box transport from the CMD equations and voltage goals")
     controls.add_argument("--coupled-operator", choices=("tri3_qf",),
                           help="Select the qualified Tri3 operator with quasi-Fermi currents")
     device.add_argument("--basic-state-plot", action="store_true",
@@ -137,7 +139,7 @@ def main(argv=None):
     population.add_argument("--pn2d-population", action="store_true",
                             help="Use the historical PN2D controls, including mixed precision on extended inputs")
     device.add_argument("--compensated-population", action="store_true",
-                        help="Use compensated state with either two-terminal population strategy")
+                        help="Compensate two-terminal density states or a classical MOS box gate sweep")
     device.add_argument("-i", action="store_true", dest="initial_only",
                         help="Vela limitation: run only the first emitted stage; native initial-save semantics not verified")
     device.add_argument("--exit-on-failure", action="store_true")
@@ -188,8 +190,11 @@ def main(argv=None):
         parser.error("No command file given (reading from stdin is not supported)")
     if options.threads is not None and options.threads < 1:
         parser.error("--threads must be positive")
-    if options.compensated_population and not (options.pn2d_population or options.two_terminal_population):
-        parser.error("--compensated-population requires --pn2d-population or --two-terminal-population")
+    if options.mos_box_transport and (options.pn2d_population or options.two_terminal_population):
+        parser.error("MOS box transport and two-terminal controls are mutually exclusive")
+    if options.compensated_population and not (
+            options.pn2d_population or options.two_terminal_population or options.mos_box_transport):
+        parser.error("--compensated-population requires a two-terminal or MOS box population strategy")
     if options.check_arithmetic_input:
         if options.initial_only:
             parser.error("--check-arithmetic-input cannot be combined with -i")
