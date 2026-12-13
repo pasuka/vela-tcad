@@ -30,10 +30,29 @@ def apply_population_linear_defect(stage, value):
     return True
 
 
-def apply_precision(solver, math_cfg, *, pn2d_population):
+def mixed_population_policy(math_cfg, options):
+    """Resolve the precision contract before mesh import and during standalone deck emission."""
+    precision = math_cfg.get("arithmetic_precision", "double")
+    legacy = getattr(options, "pn2d_population", False)
+    generic = getattr(options, "two_terminal_population", False)
+    if getattr(options, "allow_mixed_extended80", False):
+        if (not generic or legacy or not getattr(options, "compensated_population", False)
+                or precision != "extended80"):
+            raise DeckEmitError("E407", detail="--allow-mixed-extended80 requires ExtendedPrecision(80), "
+                                "--two-terminal-population and --compensated-population")
+        return "two_terminal_mixed_reference"
+    if generic and precision != "double":
+        raise DeckEmitError("E407", detail="--two-terminal-population requires double precision unless "
+                            "the compensated mixed path is explicitly requested with --allow-mixed-extended80")
+    if legacy and precision == "extended80":
+        return "pn2d_mixed_reference"
+    return None
+
+
+def apply_precision(solver, math_cfg, *, mixed_population):
     if "arithmetic_precision" in math_cfg:
         solver["arithmetic_precision"] = math_cfg["arithmetic_precision"]
-        if solver["arithmetic_precision"] == "extended80" and not pn2d_population:
+        if solver["arithmetic_precision"] == "extended80" and not mixed_population:
             solver["require_end_to_end_precision"] = True
 
 

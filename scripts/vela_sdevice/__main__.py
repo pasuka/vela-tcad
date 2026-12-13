@@ -137,9 +137,11 @@ def main(argv=None):
                         help="Bind a native SLOT Load prefix to a qualified Vela restart state")
     population = device.add_mutually_exclusive_group()
     population.add_argument("--two-terminal-population", action="store_true",
-                            help="Unit density Newton and voltage stepping for double-precision Si with two ohmic contacts")
+                            help="Unit density Newton and voltage stepping for Si with two ohmic contacts")
     population.add_argument("--pn2d-population", action="store_true",
                             help="Use the historical PN2D controls, including mixed precision on extended inputs")
+    device.add_argument("--allow-mixed-extended80", action="store_true",
+                        help="Explicitly use the mixed linear/state path with compensated two-terminal ExtendedPrecision(80)")
     device.add_argument("--compensated-population", action="store_true",
                         help="Compensate two-terminal density states or a classical MOS box gate sweep")
     device.add_argument("-i", action="store_true", dest="initial_only",
@@ -195,6 +197,8 @@ def main(argv=None):
     if (options.mos_box_transport or options.bipolar_population) and (
             options.pn2d_population or options.two_terminal_population):
         parser.error("MOS or bipolar controls cannot be combined with two-terminal population controls")
+    if options.allow_mixed_extended80 and options.check_arithmetic_input:
+        parser.error("--allow-mixed-extended80 cannot be combined with --check-arithmetic-input")
     if options.compensated_population and not (
             options.pn2d_population or options.two_terminal_population or options.mos_box_transport):
         parser.error("--compensated-population requires a two-terminal or MOS box population strategy")

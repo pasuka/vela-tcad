@@ -733,10 +733,16 @@ schema 之外、golden 夹具所依赖的确定性规则：
    `break_at_ion_integral=null`、`exit_on_failure=false`、`number_of_threads=1`；`ErrRef` 缺省 null。
    省略 `ExtendedPrecision` 或写 `-ExtendedPrecision` 时使用 `double`。
    `ExtendedPrecision` 和 `ExtendedPrecision(80)` 均映射到
-   `solver.arithmetic_precision="extended80"` 和
+   `solver.arithmetic_precision="extended80"`，默认要求
    `solver.require_end_to_end_precision=true`。运行前，`sd-sim` 核对求解器的
    实际浮点格式、求解链覆盖和后端能力，并写入 `run_manifest.json`。
    当前混合精度构建会拒绝此端到端请求。其他位数和互相矛盾的开关会在解析时被拒绝。
+   纯硅双欧姆接触的电压扫描可显式选择
+   `--two-terminal-population --compensated-population --allow-mixed-extended80`。
+   该组合沿用混合精度线性求解和状态接口，仍有 binary64 环节。
+   运行时能力检查通过后标记为 `two_terminal_mixed_reference`，各阶段
+   `require_end_to_end` 为 false。该选项与 `--check-arithmetic-input` 互斥。
+   旧入口 `--pn2d-population` 继续保留原有接触名和混合精度规则。
    `--check` 可以检查生成的各阶段配置，求解器能力标为 `not_evaluated`。
    对启用 `ExtendedPrecision` 的 DF-ISE GRD/DAT 输入，还可通过
    `sd-sim device.cmd --check-arithmetic-input` 核对原始数值在 C++ 扩展标量中的表示。

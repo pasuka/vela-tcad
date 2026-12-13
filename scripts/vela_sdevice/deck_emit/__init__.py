@@ -20,7 +20,7 @@ from .bvmethods import apply_bvmethods_profile
 from .strategies import THERMIONIC, select_voltage_strategies
 from .common import DeckEmitError, StageControls, _decimal, _decision, _finite
 from .math_controls import (apply_population_linear_defect, apply_precision, apply_stage_math,
-                            emit_decimal_controls, record_math_decisions)
+                            emit_decimal_controls, mixed_population_policy, record_math_decisions)
 from .physics import apply_interface_transport, emit_physics, v2_key
 from .profiles import (AVALANCHE_PROFILES, PN2D_OBTUSE_PROFILE, apply_two_terminal_population,
                        apply_sidecar, apply_voltage_profile)
@@ -61,6 +61,7 @@ class EmitOptions:
     pn2d_obtuse_qualification: str | None = None
     population_linear_defect: str | None = None
     two_terminal_population: bool = False
+    allow_mixed_extended80: bool = False
 
 
 @dataclass
@@ -247,8 +248,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     if options.two_terminal_population:
         if options.pn2d_population or options.pn2d_obtuse_qualification or slot_profile:
             raise DeckEmitError("E407", detail="--two-terminal-population conflicts with PN2D or SLOT controls")
-        if ir["math"].get("arithmetic_precision", "double") != "double":
-            raise DeckEmitError("E407", detail="--two-terminal-population requires double precision")
+    mixed_policy = mixed_population_policy(ir["math"], options)
     try:
         sv.validate(sv.load_schema(REPO / "schemas/vela.sentaurus_execution_ir.v2.schema.json"), ir)
         sv.validate(sv.load_schema(REPO / "schemas/vela.mesh_qualification.v1.schema.json"), mesh)
@@ -323,7 +323,10 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                  or solver_overrides.get("quasi_fermi_reference", "none") != "none"
                  or solver_overrides.get("quasi_fermi_update_limit_V", 0.0) != 0.0)):
             raise DeckEmitError("E409", file="sidecar", detail="monolithic DG population coordinates require Unit scaling without QF controls")
-    apply_precision(solver, ir["math"], pn2d_population=options.pn2d_population)
+    apply_precision(solver, ir["math"], mixed_population=mixed_policy is not None)
+    if options.allow_mixed_extended80:
+        _decision(decisions, "--allow-mixed-extended80", True, "solver.require_end_to_end_precision",
+                  False, "Explicit mixed linear solver and state path with extended arithmetic")
     interface_parallel_hfs = apply_interface_transport(solver, ir["math"], mesh, decisions)
     contacts, electrodes = _contacts(ir, mesh, report, decisions)
     if mesh["angles"]["obtuse_element_count"]:

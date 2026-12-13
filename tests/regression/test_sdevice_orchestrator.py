@@ -211,6 +211,32 @@ class OrchestratorTests(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in self.count.read_text().splitlines()] if self.count.exists() else []
 
+    def test_mixed_extended80_needs_compensated_two_terminal_opt_in(self):
+        source = self.cmd.read_text()
+        flag = "--allow-mixed-extended80"
+        controls = ["--two-terminal-population", "--compensated-population"]
+        for math, args in (("RelErrControl", [*controls, flag]),
+                           ("ExtendedPrecision RelErrControl", controls),
+                           ("ExtendedPrecision RelErrControl", [controls[0], flag]),
+                           ("ExtendedPrecision RelErrControl", ["--pn2d-population", controls[1], flag]),
+                           ("ExtendedPrecision RelErrControl", [flag])):
+            with self.subTest(math=math, options=args):
+                self.cmd.write_text(source.replace("Solve {", f"Math {{ {math} }} Solve {{", 1))
+                done = self.call(str(self.cmd), "--check", *args)
+                self.assert_exit(4, done)
+                self.assertIn(flag, done.stderr)
+        done = self.call(str(self.cmd), "--check", *controls, flag)
+        self.assert_exit(0, done)
+        manifest = json.loads((self.work / "run_manifest.json").read_text())
+        stages = manifest["arithmetic"]["planned_stages"]
+        self.assertTrue(stages)
+        self.assertTrue(all(s["requested"] == "extended80" and not s["require_end_to_end"] for s in stages))
+        self.assertTrue(any(d["keyword"] == flag for d in manifest["decisions"]))
+        done = self.call(str(self.cmd), "--check-arithmetic-input", *controls, flag)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(flag, done.stderr)
+        self.assertEqual(self.calls(), [])
+
     def test_arithmetic_precision_dispatches_before_first_solve(self):
         source = self.cmd.read_text()
         missing = str(self.root / "missing-runner")

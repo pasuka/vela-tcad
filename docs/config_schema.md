@@ -886,7 +886,7 @@ Newton numerical and geometry controls added for explicit validation profiles:
   restrict it to potential, carrier densities, space charge and doping.
   `--diagnostic solver-history` requests Newton diagnostics separately.
   The three settings together reproduce `bvmethods-method-v1`.
-- For a double-precision silicon voltage run with two distinct ohmic
+- For a silicon voltage run with two distinct ohmic
   contacts, `sd-sim --two-terminal-population` requests Unit population
   coordinates, the CMD relative update criterion and Newton-based bias
   steps. Contact labels are arbitrary and must match the mesh. This path
@@ -896,7 +896,16 @@ Newton numerical and geometry controls added for explicit validation profiles:
   Field snapshots are allowed. Adding `--compensated-population` requests
   compensated state and retains the complete qualified GradQF avalanche
   bundle when applicable. The generic option never grants an obtuse-mesh
-  exception. The original `--pn2d-population` keeps its Anode/Cathode
+  exception. This selector requires double precision by default.
+  With Math ExtendedPrecision or ExtendedPrecision(80), explicitly add both
+  `--compensated-population` and `--allow-mixed-extended80` to use the
+  extended80 runner with the mixed linear solver and state interfaces.
+  The mixed path retains binary64 consumers. The run manifest records
+  `two_terminal_mixed_reference` after the capability check. Each planned
+  stage has `require_end_to_end: false`. The opt-in rejects double inputs,
+  uncompensated state and `--check-arithmetic-input`. Other extended inputs
+  continue to request end-to-end precision unless a legacy policy applies.
+  The original `--pn2d-population` keeps its Anode/Cathode
   contract and the PN2D extended-precision reference behavior.
 - `solver.population_linear_defect` selects `mp100` (default) or `eft` for
   legacy `potential_density` solves in Unit primary coordinates. `eft` uses

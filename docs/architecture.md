@@ -57,10 +57,13 @@ When extending [strategy selection](../scripts/vela_sdevice/deck_emit/strategies
 base eligibility on the contacts, materials, physics, mesh and solve stages.
 
 The explicit `--two-terminal-population` option selects density coordinates
-and update controls for a double-precision silicon voltage problem with two
-ohmic contacts. The roles follow the CMD and grid, including the electrode
-selected by each Goal. The PN2D compatibility option retains its original
-contact names and precision policy. See [the configuration schema](config_schema.md)
+and update controls for a silicon voltage problem with two ohmic contacts.
+The roles follow the CMD and grid, including the electrode selected by each
+Goal. The [Math policy](../scripts/vela_sdevice/deck_emit/math_controls.py)
+resolves mixed precision before mesh import and again during standalone deck
+emission. The two-terminal selector requires double precision unless the user
+explicitly requests the compensated mixed path with `--allow-mixed-extended80`.
+The PN2D compatibility option retains its original contact names and precision policy. See [the configuration schema](config_schema.md)
 for the selection limits. The optional `--population-linear-defect` is
 applied after all stages have selected their operators. It cannot enable a
 different coordinate system or override a conflicting configured method.

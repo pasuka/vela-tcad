@@ -92,7 +92,7 @@ class SectionBoundaryTests(unittest.TestCase):
         solver = deepcopy(template)
         math_cfg = dict(ir["math"], arithmetic_precision="extended80",
                         aval_derivatives=False, aval_postprocessing=True)
-        apply_precision(solver, math_cfg, pn2d_population=False)
+        apply_precision(solver, math_cfg, mixed_population=False)
         apply_stage_math(math_cfg, solver, {}, {}, [], 0)
         self.assertTrue(solver["require_end_to_end_precision"])
         self.assertEqual(solver["impact_ionization"]["model"], original["impact_ionization"]["model"])
@@ -747,6 +747,34 @@ Material="Silicon" {
                         self.assertNotIn("predictor", sweep)
                         self.assertEqual(sweep["continuation"]["predictor"]["mode"],
                                          "linear" if ir["math"]["extrapolate"] else "none")
+
+    def test_explicit_mixed_precision_matches_legacy_without_bypassing_mesh_gates(self):
+        legacy = EmitOptions(pn2d_population=True, compensated_population=True)
+        generic = EmitOptions(two_terminal_population=True, compensated_population=True, allow_mixed_extended80=True)
+        source = REPO / "reference_tcad/pn2d_sentaurus2018/source/pn2d_bv_sdevice.cmd"
+        cmd = source.read_text(encoding="utf-8").replace("File {", 'File { Parameter="models.par"', 1)
+        cmd = cmd.replace("Math {", "Math { ExtendedPrecision(80)", 1)
+        ir = parse_cmd_text(cmd, path_name=source.name)
+        strict = emit(ir)
+        self.assertTrue(all(deck["solver"]["require_end_to_end_precision"] for deck in strict.decks))
+        expected = emit(ir, options=legacy)
+        actual = emit(ir, options=generic)
+        self.assertEqual(actual.decks, expected.decks)
+        for deck in actual.decks:
+            solver = deck["solver"]
+            self.assertTrue(solver["compensated_population_state"])
+            self.assertEqual(solver["arithmetic_precision"], "extended80")
+            self.assertNotIn("require_end_to_end_precision", solver)
+        renamed = parse_cmd_text(cmd.replace("Anode", "top").replace("Cathode", "bottom"), path_name="other.cmd")
+        with self.assertRaisesRegex(DeckEmitError, "Anode and Cathode"):
+            emit(renamed, options=legacy)
+        self.assertEqual(json.loads(json.dumps(expected.decks).replace("Anode", "top")
+                                    .replace("Cathode", "bottom")), emit(renamed, options=generic).decks)
+        mesh = qualification(renamed)
+        mesh["qualification"]["non_obtuse"] = False
+        mesh["angles"].update(max_deg=100, obtuse_element_count=1, obtuse_fraction=0.5)
+        with self.assertRaisesRegex(DeckEmitError, "non-obtuse"):
+            emit(renamed, options=generic, mesh_qualification=mesh)
 
     def test_two_terminal_population_preserves_signed_sweeps_with_renamed_electrodes(self):
         generic = EmitOptions(two_terminal_population=True, compensated_population=True)

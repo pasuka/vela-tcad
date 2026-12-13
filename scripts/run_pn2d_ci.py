@@ -89,8 +89,11 @@ def sdevice_arguments(deck, compensated, *, variant_diagnostics=False, mixed_pre
     args = ['--physical-constants-profile', 'sentaurus_u2022_12',
             '--threads', '1', '--allow-lossy', '--exit-on-failure']
     if compensated:
-        population = '--pn2d-population' if mixed_precision else '--two-terminal-population'
-        args.extend((population, '--compensated-population'))
+        args.extend(('--two-terminal-population', '--compensated-population'))
+    if mixed_precision:
+        if not compensated:
+            raise ValueError("Mixed extended arithmetic requires compensated population")
+        args.append('--allow-mixed-extended80')
     if variant_diagnostics:
         for diagnostic in ("terminal-balance", "continuity-balance", "transport"):
             args.extend(("--diagnostic", diagnostic))

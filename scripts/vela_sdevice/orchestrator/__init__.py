@@ -21,6 +21,7 @@ from ..cmd_parser import parse_cmd_file
 from .configuration import resolve_configuration, select_transport
 from ..deck_emit import DeckEmitError, EmitOptions, bind_current_start, emit_stage_plan, rebase_stage, write_stage_plan
 from ..materials import MaterialsError, active_models_from_ir, default_models_par_path, emit_materials, write_materials
+from ..deck_emit.math_controls import mixed_population_policy
 from ..log_levels import WORKBENCH_COMMAND_ENV, log_enabled
 from ..mesh_import import MeshImportError, import_grid, check_electrodes
 from ..mesh_import.doping import DopingPolicy
@@ -244,8 +245,8 @@ class DeviceRun:
                     raise RunError(identifier, f"{key.capitalize()} file '{path}' not found")
             location = Path(os.environ.get("VELA_BIN", Path(sys.argv[0]).resolve().parent))
             precision = self.ir["math"].get("arithmetic_precision", "double")
-            pn2d_reference = getattr(self.options, "pn2d_population", False)
-            strict_extended80 = precision == "extended80" and not pn2d_reference
+            mixed_policy = mixed_population_policy(self.ir["math"], self.options)
+            strict_extended80 = precision == "extended80" and mixed_policy is None
             if self.arithmetic_input is not None and precision != "extended80":
                 raise RunError("E202", "--check-arithmetic-input requires ExtendedPrecision in Math")
             runner_name = "vela_example_runner_extended80" if precision == "extended80" else "vela_example_runner"
@@ -377,6 +378,7 @@ class DeviceRun:
                         transport is None and getattr(self.options, "compensated_population", False)),
                     pn2d_obtuse_qualification=obtuse_case,
                     two_terminal_population=getattr(self.options, "two_terminal_population", False),
+                    allow_mixed_extended80=getattr(self.options, "allow_mixed_extended80", False),
                     population_linear_defect=getattr(self.options, "population_linear_defect", None),
                     diagnostics=tuple(getattr(self.options, "diagnostic", ()))),
                 sidecar=sidecar, slot_context=slot_context)
@@ -404,8 +406,8 @@ class DeviceRun:
                 elif precision == "extended80":
                     audit = self.manifest["arithmetic"]
                     record_extended80_capabilities(runner, self.work, audit)
-                    audit["capability_check"] = "pn2d_mixed_reference"
-                    self.log("INFO", "PN2D population reference uses extended arithmetic with the qualified mixed-precision linear solver and state path")
+                    audit["capability_check"] = mixed_policy
+                    self.log("INFO", f"{mixed_policy} uses extended arithmetic with the mixed-precision linear solver and state path")
                 self.publisher = OutputPublisher(self.cmd.parent, self.work, self.result)
                 count = 1 if self.options.initial_only else len(self.result.decks)
                 for index in range(count):

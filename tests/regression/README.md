@@ -133,8 +133,11 @@ The CI runner passes `--field-snapshot STAGE:VOLTAGES` for spatial comparison
 and the final device plot. A VTU file is expected for each selected bias. The
 solver still runs the complete CMD sweep and checks all required current
 points. See the [SDevice output contract](../../docs/sentaurus_sdevice_workflow.md).
-The I-V and variant simulations select compensated state with
-`--pn2d-population --compensated-population`. The variants request terminal balance, continuity
+The IV, BV and variant simulations select compensated state with
+`--two-terminal-population --compensated-population`. D1, D2, G1 and G2
+also select `--allow-mixed-extended80` for their extended-arithmetic CMDs.
+This preserves the qualified mixed linear and state path. The variants
+request terminal balance, continuity
 balance, and transport reports through `--diagnostic`. The BV case derives
 its qualified avalanche bundle on the non-obtuse mesh. The archive retains
 the historical sidecars for comparison.
