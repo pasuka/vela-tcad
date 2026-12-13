@@ -288,6 +288,8 @@ struct NewtonConfig {
     Real augerCn = 2.90e-43; ///< Electron Auger coefficient [m^6/s]
     Real augerCp = 1.028e-43; ///< Hole Auger coefficient [m^6/s]
     std::string augerExcessProduct = "generalized_fermi"; ///< "generalized_fermi" or "classical_np".
+    RegionRecombinationMap regionalRecombination;
+    RecombinationModelConfig sourceConfig() const;
     std::string recombinationVolumePolicy = "legacy_node";
     std::vector<std::string> recombinationMaterials; ///< Empty: all materials.
     bool augerWithGeneration = true; ///< Compatibility default; false clips Auger generation.

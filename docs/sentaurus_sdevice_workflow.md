@@ -210,8 +210,9 @@ C3 的单位由自身 schema 与 `unit_system` 定义；装载到 `format_versio
   `include/vela/core/PhysicalConstants.h` 一致）；`ni = sqrt(Nc Nv) exp(−(Eg(T)+dEg0)/2kT)`，`dEg0(OldSlotboom)`
   只在 OldSlotboom 激活时折入 `ni`，不进入 `bandgap_eV`；`mun/mup` 取 `ConstantMobility.mumax`。
 - 绝缘体只需 `Epsilon`（可带 `Bandgap`）。通用 PAR 导入按区域、材料、用户全局、默认材料库的顺序逐参数查找。
-  `Region=` 的活动参数须能在网格上唯一定位，同一材料的所有区域在继承后须完全一致。区域不明、值不一致或活动接口参数均报 E404。
-  CMD 的区域模型须覆盖全部硅输运区域并产生一致模型集。见[作用域示例和适用范围](config_schema.md#bulk-physics-and-regional-par-inputs)。
+  `Region=` 的活动参数须能在网格上唯一定位。300 K 纯硅三角网格的经典 Newton 路径支持分区设置常数迁移率、普通 SRH 寿命和 Auger 系数。
+  其他活动参数在同一材料内须一致。区域不明、未支持的参数差异或活动接口参数均报 E404。
+  CMD 的区域模型须覆盖全部硅输运区域，可按区选择 SRH 和 Auger。见[作用域示例和适用范围](config_schema.md#independent-silicon-regions)。
 - `approximated` 需 `--allow-lossy`；`unsupported_*`/`unmapped` 致命。发射器对以下矩阵行做有据可查的“无效果”
   降级并写入 `inert[]`：`Bandgap.alpha2=0`、`beta2`（alpha2=0）、`EgMin=0`、`dEgMin`（EgMin=0）、
   `Bgn2Chi`（无带边敏感接触/异质界面时；`--band-edge-sensitive` 保持有损）、`ConstantMobility.mutunnel`

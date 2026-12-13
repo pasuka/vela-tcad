@@ -55,6 +55,50 @@ def inputs(root, *, multistage=False, fixture=False):
     return cmd
 
 
+def silicon_slab(root, right_mu=500):
+    """Two equal-length silicon resistors with a shared vertical mesh edge."""
+    cmd = inputs(root)
+    nodes = {2*x+y: (float(x), float(y)) for x in range(3) for y in range(2)}
+    triangles = [(0, 2, 3), (0, 3, 1), (2, 4, 5), (2, 5, 3)]
+    contacts = {"anode": [0, 1], "cathode": [4, 5]}
+    grid = dfise_writers.render_dfise_grid(nodes, triangles, contacts)
+    grid = grid.replace('"Anode"', '"anode"').replace('"Cathode"', '"cathode"')
+    grid = grid.replace("nb_regions = 3", "nb_regions = 4").replace('[ "R.Si"', '[ "left" "right"')
+    grid = grid.replace("[ Silicon Contact", "[ Silicon Silicon Contact")
+    blocks = "".join(f'  Region ("{name}") {{\n    material = Silicon\n    Elements (2) {{\n {ids}\n    }}\n  }}\n'
+                     for name, ids in (("left", "0 1"), ("right", "2 3")))
+    grid = grid[:grid.index('  Region ("R.Si")')] + blocks + grid[grid.index('  Region ("cathode")'):]
+    (root / "mesh.grd").write_text(grid)
+    doping = root / "doping_source.csv"
+    doping.write_text("node_id,donors_cm3,acceptors_cm3\n" + "".join(f"{i},1e15,0\n" for i in nodes))
+    dat = dfise_writers.render_dfise_doping(nodes, triangles, contacts, doping)
+    (root / "mesh.dat").write_text(dat.replace("nb_regions = 3", "nb_regions = 4")
+                                  .replace('    validity = [ "R.Si" ]\n', ''))
+    (root / "models.par").write_text(f'''Material = "Silicon" {{
+ConstantMobility {{
+ mumax = 1000, 400
+}}
+}}
+Region = "left" {{
+Scharfetter {{
+ taumax = 2e-8, 3e-8
+}}
+}}
+Region = "right" {{
+ConstantMobility {{
+ mumax = {right_mu}, {right_mu * 0.4}
+}}
+Auger {{
+ A = 1e-31, 2e-31
+}}
+}}
+''')
+    cmd.write_text('Physics(Region="left") { Recombination(SRH) }\n'
+                   'Physics(Region="right") { Recombination(Auger) }\n'
+                   + cmd.read_text().replace("Voltage=1", "Voltage=0.01"))
+    return cmd
+
+
 class OrchestratorTests(unittest.TestCase):
     def test_workbench_main_log_keeps_progress_at_info_and_streams_it_at_error(self):
         inputs(self.root, multistage=True)
@@ -210,6 +254,55 @@ class OrchestratorTests(unittest.TestCase):
 
     def calls(self):
         return [json.loads(line) for line in self.count.read_text().splitlines()] if self.count.exists() else []
+
+    def test_two_region_physics_inheritance_and_rejections(self):
+        cmd = silicon_slab(self.root)
+        self.assert_exit(0, self.call(str(cmd), "--check"))
+        solver = json.loads((self.work / "simulation_stage01.json").read_text())["solver"]
+        self.assertEqual(solver["method"], "newton")
+        left, right = solver["region_physics"]
+        self.assertEqual([left["name"], right["name"]], ["left", "right"])
+        self.assertEqual([left["recombination"], right["recombination"]], [["srh"], ["auger"]])
+        self.assertEqual([left["mun_cm2_V_s"], right["mun_cm2_V_s"]], [1000, 500])
+        self.assertEqual([left["tau_n_s"], right["tau_n_s"]], [2e-8, 1e-5])
+        self.assertAlmostEqual(right["auger_cn_cm6_per_s"] / 1e-31, 1 + 2.45 - 0.22)
+        original = cmd.read_text()
+        cmd.write_text(original.replace("Recombination(Auger)", ""))
+        self.assert_exit(0, self.call(str(cmd), "--check"))
+        solver = json.loads((self.work / "simulation_stage01.json").read_text())["solver"]
+        self.assertEqual(solver["region_physics"][1]["recombination"], [])
+        cmd.write_text('Physics { Fermi }\n' + original)
+        failed = self.call(str(cmd), "--check")
+        self.assert_exit(4, failed)
+        self.assertIn("E407", failed.stderr)
+        cmd.write_text(original)
+        par = self.root / "models.par"
+        par.write_text(par.read_text().replace("500, 200", "0, 200"))
+        failed = self.call(str(cmd), "--check")
+        self.assert_exit(4, failed)
+        self.assertIn("E404", failed.stderr)
+
+    def test_two_region_series_conductance(self):
+        runner = os.environ.get("VELA_EXAMPLE_RUNNER")
+        if not runner or not Path(runner).is_file():
+            self.skipTest("VELA_EXAMPLE_RUNNER unavailable")
+        # At finite bias the self-consistent charge near the mobility step
+        # changes the conductance. Check the series law in the small-signal limit.
+        ratios = []
+        for voltage in ("0.01", "0.0001"):
+            currents = []
+            for mobility in (1000, 500):
+                cmd = silicon_slab(self.root, mobility)
+                cmd.write_text(cmd.read_text().replace("Voltage=0.01", "Voltage=" + voltage))
+                self.assert_exit(0, self.call(str(cmd), env={"VELA_EXAMPLE_RUNNER": runner}))
+                _, rows = read_plt_document((self.root / "current_des.plt").read_text())
+                a, b = (rows[-1][name]["total_current_A_per_um"] for name in ("anode", "cathode"))
+                self.assertGreater(abs(a), 1e-10)
+                self.assertAlmostEqual(b / a, -1., delta=1.e-5)
+                currents.append(a)
+            ratios.append(currents[1] / currents[0])
+        self.assertLess(abs(ratios[1] - 2 / 3), abs(ratios[0] - 2 / 3))
+        self.assertAlmostEqual(ratios[1], 2 / 3, delta=1.e-4)
 
     def test_region_model_and_par_binding_before_solving(self):
         original = self.cmd.read_text()

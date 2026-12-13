@@ -429,6 +429,7 @@ add_library(vela_core STATIC
     src/equation/CoupledDDKernels.cpp
     src/equation/CoupledDDJacobianPattern.cpp
     src/equation/CoupledDDDiagnostics.cpp
+    src/equation/RegionalRecombination.cpp
     src/equation/CoupledDDSources.cpp
     src/equation/CoupledDDJacobian.cpp
     src/equation/CoupledDDPopulationDiagnostics.cpp
@@ -1226,7 +1227,7 @@ target_link_libraries(test_fixed_state_operator_audit PRIVATE vela_core Catch2::
 add_executable(test_bv_process_probe tests/test_bv_process_probe.cpp)
 target_link_libraries(test_bv_process_probe PRIVATE vela_core Catch2::Catch2WithMain)
 
-add_executable(test_recombination tests/test_recombination.cpp)
+add_executable(test_recombination tests/test_recombination.cpp tests/test_region_physics.cpp)
 target_link_libraries(test_recombination PRIVATE vela_core Catch2::Catch2WithMain)
 add_executable(test_nonlocalpath_contract tests/test_nonlocalpath_contract.cpp)
 target_link_libraries(test_nonlocalpath_contract PRIVATE vela_core Catch2::Catch2WithMain)

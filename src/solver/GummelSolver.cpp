@@ -105,6 +105,8 @@ Real maxRelativePermittivityAcrossRegions(const DeviceMesh& mesh,
 
 GummelConfig gummelConfigFromJson(const nlohmann::json& json, UnitScalingConfig scaling)
 {
+    if (json.contains("region_physics"))
+        throw std::invalid_argument("region_physics requires Newton");
     GummelConfig cfg;
     cfg.inputScaling = scaling;
     cfg.maxIter = json.value("max_iter", cfg.maxIter);
@@ -141,8 +143,12 @@ GummelConfig gummelConfigFromJson(const nlohmann::json& json, UnitScalingConfig 
     cfg.dampingPsi = json.value("damping_psi", cfg.dampingPsi);
     cfg.equilibriumQuasiFermiLock = json.value(
         "equilibrium_quasi_fermi_lock", cfg.equilibriumQuasiFermiLock);
-    cfg.taun = json.value("taun", cfg.taun);
-    cfg.taup = json.value("taup", cfg.taup);
+    if (json.contains("taun") && json.contains("tau_n_s"))
+        throw std::invalid_argument("Specify only one of taun and tau_n_s");
+    cfg.taun = json.value("tau_n_s", json.value("taun", cfg.taun));
+    if (json.contains("taup") && json.contains("tau_p_s"))
+        throw std::invalid_argument("Specify only one of taup and tau_p_s");
+    cfg.taup = json.value("tau_p_s", json.value("taup", cfg.taup));
     if (json.contains("srh_doping_dependence")) {
         cfg.srhDopingDependence = srhDopingDependenceConfigFromJson(
             json.at("srh_doping_dependence"), scaling);

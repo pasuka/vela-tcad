@@ -482,17 +482,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
     if (solverMethod == SolverMethod::Newton ||
         solverMethod == SolverMethod::PoissonOnly ||
         solverMethod == SolverMethod::GummelNewton) {
-        sweepRecombinationConfig = recombinationModelConfig(
-            newton.recombination, newton.taun, newton.taup,
-            newton.srhDopingDependence);
-        sweepRecombinationConfig.activeMaterials = newton.recombinationMaterials;
-        sweepRecombinationConfig.volumePolicy = newton.recombinationVolumePolicy;
-        sweepRecombinationConfig.augerCn = newton.augerCn;
-        sweepRecombinationConfig.augerCp = newton.augerCp;
-        sweepRecombinationConfig.augerDensityDependence = newton.augerDensityDependence;
-        sweepRecombinationConfig.augerWithGeneration = newton.augerWithGeneration;
-        sweepRecombinationConfig.augerExcessProduct = newton.augerExcessProduct;
-        sweepRecombinationConfig.bandToBand = newton.bandToBand;
+        sweepRecombinationConfig = newton.sourceConfig();
         sweepBgnConfig = newton.bandgapNarrowing;
         sweepImpactIonizationConfig = newton.impactIonization;
     } else {

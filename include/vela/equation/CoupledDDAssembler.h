@@ -16,6 +16,7 @@
 #include "vela/physics/DensityGradientQuantumPotential.h"
 #include "vela/physics/ImpactIonizationModel.h"
 #include "vela/physics/MobilityModel.h"
+#include "vela/equation/RegionalRecombination.h"
 #include "vela/physics/RecombinationModel.h"
 #include <array>
 #include <cstdint>
@@ -820,6 +821,9 @@ private:
         Real rate=0.;
         std::array<Real,3> derivative{};
     };
+    NodeRecombinationDifferential localRecombinationDifferential(
+        const RecombinationModel& model, Index node, const VectorXd& x,
+        Real n, Real p, bool populationColumns) const;
     NodeRecombinationDifferential nodeRecombinationDifferential(
         Index node,const VectorXd& x,Real n,Real p,bool populationColumns=false) const;
     void rebuildFixedJacobianPattern(
@@ -839,6 +843,7 @@ private:
     mutable MobilityModelConfig mobilityConfig_;
     std::unique_ptr<MobilityModel> mobility_;
     RecombinationModelConfig recombinationConfig_;
+    detail::RegionalRecombination regionalSources_;
     RecombinationModel recombination_;
     std::vector<bool> recombinationNodes_;
     std::vector<Real> recombinationVol_;

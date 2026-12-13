@@ -217,6 +217,7 @@ CoupledDDAssembler::CoupledDDAssembler(
     , mobilityConfig_(mobilityConfig)
     , mobility_(makeMobilityModel(mobilityConfig))
     , recombinationConfig_(recombinationConfig)
+    , regionalSources_(mesh, recombinationConfig)
     , recombination_(recombinationConfig)
     , bandgapNarrowingConfig_(bandgapNarrowingConfig)
     , impactIonizationConfig_(impactIonizationConfig)
@@ -430,6 +431,17 @@ CoupledDDAssembler::CoupledDDAssembler(
                "cell_reconstructed_total_impurity") {
         mobilityDopingBasis_ =
             MobilityDopingBasis::CellReconstructedTotalImpurity;
+    }
+    if (!mobilityConfig_.regionMobility.empty()) {
+        if (mobilityConfig_.model != "constant" || mobilityConfig_.carrierCurrentDiscretization != "scharfetter_gummel_edge")
+            throw std::invalid_argument("Regional mobility requires constant SG transport");
+        for (const auto& [name, pair] : mobilityConfig_.regionMobility) {
+            const auto count = std::count_if(mesh_.regions().begin(), mesh_.regions().end(),
+                [&](const Region& r) { return r.name == name && r.material == "Si"; });
+            if (count != 1 || !(pair[0] > 0 && pair[1] > 0) ||
+                !std::isfinite(pair[0]) || !std::isfinite(pair[1]))
+                throw std::invalid_argument("Invalid regional mobility or silicon target: " + name);
+        }
     }
     buildEdgeAssemblyKernels();
     buildNodalCurrentReconstructionKernels();

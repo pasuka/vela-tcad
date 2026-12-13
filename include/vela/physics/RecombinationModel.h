@@ -6,6 +6,7 @@
 #include "vela/physics/BandToBandTunnelingModel.h"
 #include "vela/physics/CarrierStatistics.h"
 #include <nlohmann/json_fwd.hpp>
+#include <map>
 #include <array>
 #include <string>
 #include <vector>
@@ -87,6 +88,14 @@ struct AugerDensityDependenceConfig {
     Real holeReferenceDensity = 1.0e24;
 };
 
+struct RegionRecombinationConfig {
+    std::vector<std::string> mechanisms;
+    Real taun, taup;       ///< Seconds
+    Real augerCn, augerCp; ///< Active internal units
+};
+
+using RegionRecombinationMap = std::map<std::string, RegionRecombinationConfig>;
+
 struct RecombinationModelConfig {
     std::vector<std::string> mechanisms = {"srh"};
     Real taun = 1.0e-5; ///< Electron SRH lifetime [s]
@@ -105,6 +114,7 @@ struct RecombinationModelConfig {
     SRHDopingDependenceConfig srhDopingDependence{};
     BandToBandTunnelingConfig bandToBand{};
     std::string volumePolicy = "legacy_node"; ///< SRH/Auger only; independent of charge/avalanche.
+    RegionRecombinationMap regions;
     std::vector<std::string> activeMaterials; ///< Empty: all; otherwise restrict nodal SRH/Auger.
 };
 

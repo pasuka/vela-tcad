@@ -3308,7 +3308,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             continue;
 
         if (recombination_.srhEnabled() || recombination_.augerEnabled()) {
-            if (recombinationVol_[i] != srhVol_[i] || !recombinationNodes_[i] ||
+            if (!regionalSources_.empty() || recombinationVol_[i] != srhVol_[i] || !recombinationNodes_[i] ||
                 (effectiveBandSg_ && !electronQuantumPotentialConfig_.enabled)) {
                 const auto source=nodeRecombinationDifferential(i,x,n(ii),p(ii));
                 const bool activeCarrierRows=hasElectronContribution[static_cast<std::size_t>(ii)] ||

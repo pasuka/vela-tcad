@@ -49,11 +49,12 @@ def model_parameters(physics):
 def bulk_scopes(physics):
     """Interface and insulator charge terms have their own projection."""
     return [s for s in physics.get("scoped", ()) if s["scope"] in ("Material", "Region")
-            and any(m["model"].lower() != "traps" for m in s["models"])]
+            and ((s["scope"] == "Region" and physics.get("region_recombination"))
+                 or any(m["model"].lower() != "traps" for m in s["models"]))]
 
 
 def bind_physics(physics, regions):
-    """Bind a uniform set of bulk models to the silicon transport regions."""
+    """Bind the selected bulk models to the silicon transport regions."""
     scopes = bulk_scopes(physics)
     if not scopes:
         return []

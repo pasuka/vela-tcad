@@ -238,17 +238,7 @@ NewtonResidualEvaluation NewtonSolver::evaluateResidual(const DDSolution& state)
 {
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg_.recombination, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-    recombinationConfig.activeMaterials = cfg_.recombinationMaterials;
-    recombinationConfig.volumePolicy = cfg_.recombinationVolumePolicy;
-    recombinationConfig.augerCn = cfg_.augerCn;
-    recombinationConfig.augerCp = cfg_.augerCp;
-    recombinationConfig.augerDensityDependence = cfg_.augerDensityDependence;
-    recombinationConfig.augerWithGeneration = cfg_.augerWithGeneration;
-    recombinationConfig.augerExcessProduct = cfg_.augerExcessProduct;
-    recombinationConfig.bandToBand = cfg_.bandToBand;
+    RecombinationModelConfig recombinationConfig = cfg_.sourceConfig();
     const DDScalingSpec scaling = buildScalingSpec();
     CoupledDDAssembler assembler(
         mesh_,
@@ -288,17 +278,7 @@ NewtonPoissonTermEvaluation NewtonSolver::evaluatePoissonTerms(
 {
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg_.recombination, cfg_.taun, cfg_.taup,
-            cfg_.srhDopingDependence);
-    recombinationConfig.activeMaterials = cfg_.recombinationMaterials;
-    recombinationConfig.volumePolicy = cfg_.recombinationVolumePolicy;
-    recombinationConfig.augerCn = cfg_.augerCn;
-    recombinationConfig.augerCp = cfg_.augerCp;
-    recombinationConfig.augerDensityDependence = cfg_.augerDensityDependence;
-    recombinationConfig.augerWithGeneration = cfg_.augerWithGeneration;
-    recombinationConfig.bandToBand = cfg_.bandToBand;
+    const auto recombinationConfig = cfg_.sourceConfig();
     CoupledDDAssembler assembler(
         mesh_, matdb_, doping_, Vt, mobilityConfig, recombinationConfig,
         cfg_.bandgapNarrowing, cfg_.impactIonization, fixedCharges_,
@@ -321,16 +301,7 @@ NewtonPoissonTermEvaluation NewtonSolver::evaluatePoissonTerms(
 
 nlohmann::json NewtonSolver::exportPoissonArithmeticModel(const DDSolution& state) const
 {
-    RecombinationModelConfig recombinationConfig=recombinationModelConfig(
-        cfg_.recombination,cfg_.taun,cfg_.taup,cfg_.srhDopingDependence);
-    recombinationConfig.activeMaterials=cfg_.recombinationMaterials;
-    recombinationConfig.volumePolicy=cfg_.recombinationVolumePolicy;
-    recombinationConfig.augerCn=cfg_.augerCn;
-    recombinationConfig.augerCp=cfg_.augerCp;
-    recombinationConfig.augerDensityDependence=cfg_.augerDensityDependence;
-    recombinationConfig.augerWithGeneration=cfg_.augerWithGeneration;
-    recombinationConfig.augerExcessProduct=cfg_.augerExcessProduct;
-    recombinationConfig.bandToBand=cfg_.bandToBand;
+    RecombinationModelConfig recombinationConfig = cfg_.sourceConfig();
     CoupledDDAssembler assembler(mesh_,matdb_,doping_,thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs),
         cfg_.mobility,recombinationConfig,cfg_.bandgapNarrowing,cfg_.impactIonization,
         fixedCharges_,sheetCharges_,buildScalingSpec(),cfg_.carrierDiagonalFloor,
@@ -378,17 +349,7 @@ NewtonLinearSystemEvaluation NewtonSolver::evaluateSourceDiagnosticPair(const DD
     auto elapsed=[&](){return std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();};
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg_.recombination, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-    recombinationConfig.activeMaterials = cfg_.recombinationMaterials;
-    recombinationConfig.volumePolicy = cfg_.recombinationVolumePolicy;
-    recombinationConfig.augerCn = cfg_.augerCn;
-    recombinationConfig.augerCp = cfg_.augerCp;
-    recombinationConfig.augerDensityDependence = cfg_.augerDensityDependence;
-    recombinationConfig.augerWithGeneration = cfg_.augerWithGeneration;
-    recombinationConfig.augerExcessProduct = cfg_.augerExcessProduct;
-    recombinationConfig.bandToBand = cfg_.bandToBand;
+    RecombinationModelConfig recombinationConfig = cfg_.sourceConfig();
     const DDScalingSpec scaling = buildScalingSpec();
     CoupledDDAssembler assembler(
         mesh_,
@@ -491,17 +452,7 @@ NewtonStepEvaluation NewtonSolver::evaluateStep(const DDSolution& state, Real di
         throw std::invalid_argument("directional audit scale must be finite and nonnegative");
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg_.recombination, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-    recombinationConfig.activeMaterials = cfg_.recombinationMaterials;
-    recombinationConfig.volumePolicy = cfg_.recombinationVolumePolicy;
-    recombinationConfig.augerCn = cfg_.augerCn;
-    recombinationConfig.augerCp = cfg_.augerCp;
-    recombinationConfig.augerDensityDependence = cfg_.augerDensityDependence;
-    recombinationConfig.augerWithGeneration = cfg_.augerWithGeneration;
-    recombinationConfig.augerExcessProduct = cfg_.augerExcessProduct;
-    recombinationConfig.bandToBand = cfg_.bandToBand;
+    RecombinationModelConfig recombinationConfig = cfg_.sourceConfig();
     const DDScalingSpec scaling = buildScalingSpec();
     CoupledDDAssembler assembler(
         mesh_,
@@ -621,17 +572,7 @@ NewtonSolver::evaluateFeedbackSubstitutions(
 
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg_.recombination, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-    recombinationConfig.activeMaterials = cfg_.recombinationMaterials;
-    recombinationConfig.volumePolicy = cfg_.recombinationVolumePolicy;
-    recombinationConfig.augerCn = cfg_.augerCn;
-    recombinationConfig.augerCp = cfg_.augerCp;
-    recombinationConfig.augerDensityDependence = cfg_.augerDensityDependence;
-    recombinationConfig.augerWithGeneration = cfg_.augerWithGeneration;
-    recombinationConfig.augerExcessProduct = cfg_.augerExcessProduct;
-    recombinationConfig.bandToBand = cfg_.bandToBand;
+    RecombinationModelConfig recombinationConfig = cfg_.sourceConfig();
     const DDScalingSpec scaling = buildScalingSpec();
     CoupledDDAssembler assembler(
         mesh_,
@@ -800,17 +741,7 @@ NewtonSolver::evaluatePoissonQfpCrossBlockDecomposition(
 
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg_.recombination, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-    recombinationConfig.activeMaterials = cfg_.recombinationMaterials;
-    recombinationConfig.volumePolicy = cfg_.recombinationVolumePolicy;
-    recombinationConfig.augerCn = cfg_.augerCn;
-    recombinationConfig.augerCp = cfg_.augerCp;
-    recombinationConfig.augerDensityDependence = cfg_.augerDensityDependence;
-    recombinationConfig.augerWithGeneration = cfg_.augerWithGeneration;
-    recombinationConfig.augerExcessProduct = cfg_.augerExcessProduct;
-    recombinationConfig.bandToBand = cfg_.bandToBand;
+    RecombinationModelConfig recombinationConfig = cfg_.sourceConfig();
     const DDScalingSpec scaling = buildScalingSpec();
     CoupledDDAssembler assembler(
         mesh_,
@@ -1138,17 +1069,7 @@ NewtonDirectionalDerivativeEvaluation NewtonSolver::evaluateDirectionalDerivativ
 
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg_.recombination, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-    recombinationConfig.activeMaterials = cfg_.recombinationMaterials;
-    recombinationConfig.volumePolicy = cfg_.recombinationVolumePolicy;
-    recombinationConfig.augerCn = cfg_.augerCn;
-    recombinationConfig.augerCp = cfg_.augerCp;
-    recombinationConfig.augerDensityDependence = cfg_.augerDensityDependence;
-    recombinationConfig.augerWithGeneration = cfg_.augerWithGeneration;
-    recombinationConfig.augerExcessProduct = cfg_.augerExcessProduct;
-    recombinationConfig.bandToBand = cfg_.bandToBand;
+    RecombinationModelConfig recombinationConfig = cfg_.sourceConfig();
     const DDScalingSpec scaling = buildScalingSpec();
     CoupledDDAssembler assembler(
         mesh_,
@@ -1253,17 +1174,7 @@ NewtonBlockStepEvaluation NewtonSolver::evaluateBlockStep(
         throw std::invalid_argument("Density diagnostic has its own backtracking");
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg_.recombination, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-    recombinationConfig.activeMaterials = cfg_.recombinationMaterials;
-    recombinationConfig.volumePolicy = cfg_.recombinationVolumePolicy;
-    recombinationConfig.augerCn = cfg_.augerCn;
-    recombinationConfig.augerCp = cfg_.augerCp;
-    recombinationConfig.augerDensityDependence = cfg_.augerDensityDependence;
-    recombinationConfig.augerWithGeneration = cfg_.augerWithGeneration;
-    recombinationConfig.augerExcessProduct = cfg_.augerExcessProduct;
-    recombinationConfig.bandToBand = cfg_.bandToBand;
+    RecombinationModelConfig recombinationConfig = cfg_.sourceConfig();
     const DDScalingSpec scaling = buildScalingSpec();
     CoupledDDAssembler assembler(
         mesh_,
@@ -1461,17 +1372,7 @@ NewtonRegularizedCarrierStepEvaluation NewtonSolver::evaluateRegularizedCarrierS
 
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg_.recombination, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-    recombinationConfig.activeMaterials = cfg_.recombinationMaterials;
-    recombinationConfig.volumePolicy = cfg_.recombinationVolumePolicy;
-    recombinationConfig.augerCn = cfg_.augerCn;
-    recombinationConfig.augerCp = cfg_.augerCp;
-    recombinationConfig.augerDensityDependence = cfg_.augerDensityDependence;
-    recombinationConfig.augerWithGeneration = cfg_.augerWithGeneration;
-    recombinationConfig.augerExcessProduct = cfg_.augerExcessProduct;
-    recombinationConfig.bandToBand = cfg_.bandToBand;
+    RecombinationModelConfig recombinationConfig = cfg_.sourceConfig();
     const DDScalingSpec scaling = buildScalingSpec();
     CoupledDDAssembler assembler(
         mesh_,
@@ -1560,17 +1461,7 @@ NewtonCarrierRowDiagnosticsEvaluation NewtonSolver::evaluateCarrierRowDiagnostic
 {
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg_.recombination, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-    recombinationConfig.activeMaterials = cfg_.recombinationMaterials;
-    recombinationConfig.volumePolicy = cfg_.recombinationVolumePolicy;
-    recombinationConfig.augerCn = cfg_.augerCn;
-    recombinationConfig.augerCp = cfg_.augerCp;
-    recombinationConfig.augerDensityDependence = cfg_.augerDensityDependence;
-    recombinationConfig.augerWithGeneration = cfg_.augerWithGeneration;
-    recombinationConfig.augerExcessProduct = cfg_.augerExcessProduct;
-    recombinationConfig.bandToBand = cfg_.bandToBand;
+    RecombinationModelConfig recombinationConfig = cfg_.sourceConfig();
     const DDScalingSpec scaling = buildScalingSpec();
     CoupledDDAssembler assembler(
         mesh_,
@@ -1732,16 +1623,7 @@ NewtonSolver::evaluatePoissonLinearDiagnostics(
 
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg_.recombination, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-    recombinationConfig.activeMaterials = cfg_.recombinationMaterials;
-    recombinationConfig.volumePolicy = cfg_.recombinationVolumePolicy;
-    recombinationConfig.augerCn = cfg_.augerCn;
-    recombinationConfig.augerCp = cfg_.augerCp;
-    recombinationConfig.augerDensityDependence = cfg_.augerDensityDependence;
-    recombinationConfig.augerWithGeneration = cfg_.augerWithGeneration;
-    recombinationConfig.bandToBand = cfg_.bandToBand;
+    const auto recombinationConfig = cfg_.sourceConfig();
     const DDScalingSpec scaling = buildScalingSpec();
     CoupledDDAssembler assembler(
         mesh_, matdb_, doping_, Vt, mobilityConfig, recombinationConfig,
@@ -1867,26 +1749,11 @@ NewtonSolver::evaluateCarrierBlockDecomposition(const DDSolution& state) const
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
     const DDScalingSpec scaling = buildScalingSpec();
-    const auto makeRecombinationConfig =
-        [&](const std::vector<std::string>& models) {
-            RecombinationModelConfig config =
-                recombinationModelConfig(
-                    models, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-            config.activeMaterials = cfg_.recombinationMaterials;
-            config.volumePolicy = cfg_.recombinationVolumePolicy;
-            config.augerCn = cfg_.augerCn;
-            config.augerCp = cfg_.augerCp;
-            config.augerDensityDependence = cfg_.augerDensityDependence;
-            config.augerWithGeneration = cfg_.augerWithGeneration;
-            config.augerExcessProduct = cfg_.augerExcessProduct;
-            if (models.size() != 1 || models.front() != "none")
-                config.bandToBand = cfg_.bandToBand;
-            return config;
-        };
-    const RecombinationModelConfig noRecombinationConfig =
-        makeRecombinationConfig({"none"});
-    const RecombinationModelConfig recombinationConfig =
-        makeRecombinationConfig(cfg_.recombination);
+    const auto recombinationConfig = cfg_.sourceConfig();
+    auto noRecombinationConfig = recombinationConfig;
+    noRecombinationConfig.mechanisms = {"none"};
+    noRecombinationConfig.regions.clear();
+    noRecombinationConfig.bandToBand = {};
     const ImpactIonizationModelConfig noImpactConfig{};
     const auto makeAssembler =
         [&](const RecombinationModelConfig& recombination,
@@ -2259,17 +2126,7 @@ NewtonGlobalContinuityClosureEvaluation NewtonSolver::evaluateFrozenGlobalContin
 {
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg_.recombination, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-    recombinationConfig.activeMaterials = cfg_.recombinationMaterials;
-    recombinationConfig.volumePolicy = cfg_.recombinationVolumePolicy;
-    recombinationConfig.augerCn = cfg_.augerCn;
-    recombinationConfig.augerCp = cfg_.augerCp;
-    recombinationConfig.augerDensityDependence = cfg_.augerDensityDependence;
-    recombinationConfig.augerWithGeneration = cfg_.augerWithGeneration;
-    recombinationConfig.augerExcessProduct = cfg_.augerExcessProduct;
-    recombinationConfig.bandToBand = cfg_.bandToBand;
+    RecombinationModelConfig recombinationConfig = cfg_.sourceConfig();
     const DDScalingSpec scaling = buildScalingSpec();
     CoupledDDAssembler assembler(
         mesh_,
@@ -2318,17 +2175,7 @@ NewtonCarrierTermDiagnosticsEvaluation NewtonSolver::evaluateCarrierTermDiagnost
 {
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg_.recombination, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-    recombinationConfig.activeMaterials = cfg_.recombinationMaterials;
-    recombinationConfig.volumePolicy = cfg_.recombinationVolumePolicy;
-    recombinationConfig.augerCn = cfg_.augerCn;
-    recombinationConfig.augerCp = cfg_.augerCp;
-    recombinationConfig.augerDensityDependence = cfg_.augerDensityDependence;
-    recombinationConfig.augerWithGeneration = cfg_.augerWithGeneration;
-    recombinationConfig.augerExcessProduct = cfg_.augerExcessProduct;
-    recombinationConfig.bandToBand = cfg_.bandToBand;
+    RecombinationModelConfig recombinationConfig = cfg_.sourceConfig();
     const DDScalingSpec scaling = buildScalingSpec();
     CoupledDDAssembler assembler(
         mesh_,
@@ -2409,26 +2256,11 @@ std::vector<NewtonJacobianBlockAuditRow> NewtonSolver::evaluateJacobianBlockAudi
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
     const DDScalingSpec scaling = buildScalingSpec();
 
-    const auto makeRecombinationConfig =
-        [&](const std::vector<std::string>& models) {
-            RecombinationModelConfig config =
-                recombinationModelConfig(
-                    models, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-            config.activeMaterials = cfg_.recombinationMaterials;
-            config.volumePolicy = cfg_.recombinationVolumePolicy;
-            config.augerCn = cfg_.augerCn;
-            config.augerCp = cfg_.augerCp;
-            config.augerDensityDependence = cfg_.augerDensityDependence;
-            config.augerWithGeneration = cfg_.augerWithGeneration;
-            config.augerExcessProduct = cfg_.augerExcessProduct;
-            if (models.size() != 1 || models.front() != "none")
-                config.bandToBand = cfg_.bandToBand;
-            return config;
-        };
-    const RecombinationModelConfig noRecombinationConfig =
-        makeRecombinationConfig({"none"});
-    const RecombinationModelConfig recombinationConfig =
-        makeRecombinationConfig(cfg_.recombination);
+    const auto recombinationConfig = cfg_.sourceConfig();
+    auto noRecombinationConfig = recombinationConfig;
+    noRecombinationConfig.mechanisms = {"none"};
+    noRecombinationConfig.regions.clear();
+    noRecombinationConfig.bandToBand = {};
     const ImpactIonizationModelConfig noImpactConfig{};
 
     const auto makeAssembler =
@@ -2698,17 +2530,7 @@ std::vector<CoupledDDEdgeFluxDiagnostic> NewtonSolver::evaluateSgEdgeFluxDiagnos
 {
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg_.recombination, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-    recombinationConfig.activeMaterials = cfg_.recombinationMaterials;
-    recombinationConfig.volumePolicy = cfg_.recombinationVolumePolicy;
-    recombinationConfig.augerCn = cfg_.augerCn;
-    recombinationConfig.augerCp = cfg_.augerCp;
-    recombinationConfig.augerDensityDependence = cfg_.augerDensityDependence;
-    recombinationConfig.augerWithGeneration = cfg_.augerWithGeneration;
-    recombinationConfig.augerExcessProduct = cfg_.augerExcessProduct;
-    recombinationConfig.bandToBand = cfg_.bandToBand;
+    RecombinationModelConfig recombinationConfig = cfg_.sourceConfig();
     const DDScalingSpec scaling = buildScalingSpec();
     CoupledDDAssembler assembler(
         mesh_,
@@ -2740,12 +2562,7 @@ NewtonSolver::evaluateElectronTransportFactorDiagnostics(
     const DDSolution& replacementState) const
 {
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg_.recombination, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-    recombinationConfig.augerCn = cfg_.augerCn;
-    recombinationConfig.augerCp = cfg_.augerCp;
-    recombinationConfig.bandToBand = cfg_.bandToBand;
+    const auto recombinationConfig = cfg_.sourceConfig();
     CoupledDDAssembler assembler(
         mesh_, matdb_, doping_, Vt, cfg_.mobility, recombinationConfig,
         cfg_.bandgapNarrowing, cfg_.impactIonization, fixedCharges_,
@@ -2782,12 +2599,7 @@ NewtonSolver::evaluateElectronTransportSecantFactorDiagnostics(
     const DDSolution& replacementState) const
 {
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg_.recombination, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-    recombinationConfig.augerCn = cfg_.augerCn;
-    recombinationConfig.augerCp = cfg_.augerCp;
-    recombinationConfig.bandToBand = cfg_.bandToBand;
+    const auto recombinationConfig = cfg_.sourceConfig();
     CoupledDDAssembler assembler(
         mesh_, matdb_, doping_, Vt, cfg_.mobility, recombinationConfig,
         cfg_.bandgapNarrowing, cfg_.impactIonization, fixedCharges_,
@@ -2822,17 +2634,7 @@ NewtonSolver::evaluateTransportEdgeJacobianDiagnostics(
     Real physicalFiniteDifferenceStep_V) const
 {
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg_.recombination, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-    recombinationConfig.activeMaterials = cfg_.recombinationMaterials;
-    recombinationConfig.volumePolicy = cfg_.recombinationVolumePolicy;
-    recombinationConfig.augerCn = cfg_.augerCn;
-    recombinationConfig.augerCp = cfg_.augerCp;
-    recombinationConfig.augerDensityDependence = cfg_.augerDensityDependence;
-    recombinationConfig.augerWithGeneration = cfg_.augerWithGeneration;
-    recombinationConfig.augerExcessProduct = cfg_.augerExcessProduct;
-    recombinationConfig.bandToBand = cfg_.bandToBand;
+    RecombinationModelConfig recombinationConfig = cfg_.sourceConfig();
     CoupledDDAssembler assembler(
         mesh_, matdb_, doping_, Vt, cfg_.mobility, recombinationConfig,
         cfg_.bandgapNarrowing, cfg_.impactIonization, fixedCharges_,

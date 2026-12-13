@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
+from math import isfinite
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import sentaurus_parameter_ir as pir
@@ -169,25 +170,36 @@ class ParameterLibrary:
         return overrides
 
 
+_REGIONAL_PAIRS = {("ConstantMobility", "mumax"), ("Scharfetter", "taumax"),
+                   ("Auger", "A"), ("Auger", "B"), ("Auger", "C")}
+
+
 def apply_region_overrides(material, regions, overrides, merged, report):
-    """Vela has one entry per material. Check the value inherited by *every* region."""
+    """Keep common inputs on the material and bind varying pairs by mesh name."""
     if not overrides:
         return
     names = [r["name"] for r in regions if r["material"] == material]
     for (section, key), explicit in overrides.items():
         inherited = merged.get(section, {}).get(key)
         first = next(iter(explicit.values()))
-        sources = []
+        resolved = [(name, explicit.get(name, inherited)) for name in names]
         expected = _identity(first)
-        for name in names:
-            param = explicit.get(name, inherited)
-            if param is None or expected != _identity(param):
+        varying = any(p is None or _identity(p) != expected for _, p in resolved)
+        sources = []
+        for name, param in resolved:
+            if varying and (material != "Si" or (section, first.raw_name) not in _REGIONAL_PAIRS
+                            or first.variant or not inherited or not param
+                            or param.value_kind != "carrier_pair" or len(param.values) != 2
+                            or any(not isfinite(v) or (section != "Auger" and v <= 0) for v in param.values)):
                 raise MaterialsError("E404", path=f"{material}.{section}.{first.raw_name}",
                                      model=pmap.SECTION_MODELS.get(section, section),
                                      status=f"nonuniform_region_values: {first.scope_name} vs {name}")
-            sources.append({"region": name, "origin": param.origin, "source": param.source})
-        merged.setdefault(section, {})[key] = first
+            sources.append({"region": name, "origin": param.origin, "source": param.source,
+                            **({"values": param.values} if varying else {})})
+        if not varying:
+            merged.setdefault(section, {})[key] = first
         report.setdefault("region_parameters", []).append({
             "material": material, "section": section, "parameter": first.raw_name,
             "variant": first.variant, "sources": sources,
+            **({"regional": True} if varying else {}),
         })

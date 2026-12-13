@@ -370,6 +370,32 @@ inline std::vector<ElementBoxPhuMobDerivative> elementBoxPhuMobDerivatives(
     return result;
 }
 
+/// Match the constant-mobility SG stencil: one sample per adjoining cell.
+/// Both the Newton cache and independent terminal/diagnostic paths use it.
+inline std::array<Real, 2> regionalMobility(
+    const DeviceMesh& mesh, const Cell& cell, const Material& material,
+    const MobilityModelConfig& config)
+{
+    const auto it = config.regionMobility.find(mesh.getRegion(cell.region_id).name);
+    if (it != config.regionMobility.end()) return it->second;
+    return {material.mun, material.mup};
+}
+
+inline Real meanRegionalMobility(
+    const DeviceMesh& mesh, const std::vector<Index>& cells,
+    const std::vector<Material>& materials, CarrierType carrier,
+    const MobilityModelConfig& config)
+{
+    Real sum = 0;
+    Index count = 0;
+    for (Index c : cells) {
+        const auto pair = regionalMobility(mesh, mesh.getCell(c), materials.at(c), config);
+        const Real value = pair[carrier == CarrierType::Electron ? 0 : 1];
+        if (value > 0) { sum += value; ++count; }
+    }
+    return count ? sum / static_cast<Real>(count) : 0;
+}
+
 inline Real edgeMobility(const std::vector<std::vector<Index>>& edgeCells,
                          const DeviceMesh&                       mesh,
                          const DopingModel&                      doping,
@@ -383,6 +409,8 @@ inline Real edgeMobility(const std::vector<std::vector<Index>>& edgeCells,
                          const EdgeMobilityCarrierState*         carrierState = nullptr,
                          const VectorXd*                         psiLow = nullptr)
 {
+    if (mobilityConfig && !mobilityConfig->regionMobility.empty())
+        return meanRegionalMobility(mesh, edgeCells[edgeId], cellMaterials, carrier, *mobilityConfig);
     if (mobilityConfig && (mobilityConfig->edgeAveraging=="element_box" || mobilityConfig->edgeAveraging=="element_box_phumob"))
         return elementBoxEdgeMobility(edgeCells,mesh,doping,mobility,cellMaterials,edgeId,carrier,*mobilityConfig,carrierState,psi);
     if (mobilityConfig != nullptr && mobilityConfig->model == "ialmob")
@@ -577,6 +605,8 @@ inline Real nodeMobility(const std::vector<std::vector<Index>>& nodeCells,
                          Real holeDensity = 0.0)
 {
     const auto& cells = nodeCells[nodeId];
+    if (mobilityConfig && !mobilityConfig->regionMobility.empty())
+        return meanRegionalMobility(mesh, cells, cellMaterials, carrier, *mobilityConfig);
     if (cells.empty())
         return 0.0;
 

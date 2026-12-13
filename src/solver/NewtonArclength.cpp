@@ -28,17 +28,7 @@ std::shared_ptr<CoupledDDAssembler> NewtonSolver::makeArclengthAssembler(
 {
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg_.recombination, cfg_.taun, cfg_.taup, cfg_.srhDopingDependence);
-    recombinationConfig.activeMaterials = cfg_.recombinationMaterials;
-    recombinationConfig.volumePolicy = cfg_.recombinationVolumePolicy;
-    recombinationConfig.augerCn = cfg_.augerCn;
-    recombinationConfig.augerCp = cfg_.augerCp;
-    recombinationConfig.augerDensityDependence = cfg_.augerDensityDependence;
-    recombinationConfig.augerWithGeneration = cfg_.augerWithGeneration;
-    recombinationConfig.augerExcessProduct = cfg_.augerExcessProduct;
-    recombinationConfig.bandToBand = cfg_.bandToBand;
+    RecombinationModelConfig recombinationConfig = cfg_.sourceConfig();
     const DDScalingSpec scaling = buildScalingSpec();
     auto assembler = std::make_shared<CoupledDDAssembler>(
         mesh_,

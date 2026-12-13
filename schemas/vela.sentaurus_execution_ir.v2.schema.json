@@ -220,6 +220,17 @@
             }
           }
         },
+        "region_recombination": {
+          "type": "array", "minItems": 2,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["name", "mechanisms"],
+            "properties": {
+              "name": {"type": "string", "minLength": 1},
+              "mechanisms": {"type": "array", "uniqueItems": true, "items": {"enum": ["srh", "auger"]}}
+            }
+          }
+        },
         "effective": {
           "type": "array",
           "description": "Canonical effective model set (global union scoped bulk models; section 4.3 rule). Keys are dotted canonical names listed in docs/sentaurus_sdevice_workflow.md section 4.3; aliases such as DopingDep are resolved.",

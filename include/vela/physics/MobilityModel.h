@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vela/physics/GradQfContactField.h"
+#include <map>
 #include <optional>
 
 #include "vela/core/CarrierType.h"
@@ -199,6 +200,7 @@ struct MobilityModelConfig {
     std::string model = "constant";
     // Automatic sampling evaluates nodal Masetti before averaging.
     // Explicit element-box policies also select the cell and edge quadrature.
+    std::map<std::string, std::array<Real, 2>> regionMobility; ///< Constant electron/hole pair in internal units
     std::string edgeAveraging = "auto";
     bool prepareBoxMasettiLombardi = false;
     /// Explicit element-box material override; skip PhuMob, surface and HFS.

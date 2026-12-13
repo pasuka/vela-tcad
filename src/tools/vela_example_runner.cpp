@@ -418,20 +418,7 @@ void writeNewtonSolutionVtk(const std::filesystem::path& path,
                             const vela::DDSolution& solution,
                             bool writeCellFirstSgCurrent)
 {
-    vela::RecombinationModelConfig recombination =
-        vela::recombinationModelConfig(
-            problem.newton.recombination,
-            problem.newton.taun,
-            problem.newton.taup,
-            problem.newton.srhDopingDependence);
-    recombination.activeMaterials = problem.newton.recombinationMaterials;
-    recombination.volumePolicy = problem.newton.recombinationVolumePolicy;
-    recombination.augerCn = problem.newton.augerCn;
-    recombination.augerCp = problem.newton.augerCp;
-    recombination.augerDensityDependence = problem.newton.augerDensityDependence;
-    recombination.augerWithGeneration = problem.newton.augerWithGeneration;
-    recombination.augerExcessProduct = problem.newton.augerExcessProduct;
-    recombination.bandToBand = problem.newton.bandToBand;
+    vela::RecombinationModelConfig recombination = problem.newton.sourceConfig();
     const vela::NewtonSolver diagnosticSolver = makeNewtonSolver(problem);
     const std::vector<vela::CoupledDDEdgeFluxDiagnostic> edgeFluxDiagnostics =
         diagnosticSolver.evaluateSgEdgeFluxDiagnostics(solution);
@@ -1028,6 +1015,8 @@ nlohmann::json runSrhFixedStateProbe(const std::string& configFile,
         vela::detail::buildNodeDensityOfStates(
             problem.mesh, problem.matdb, temperatureK, false);
 
+    if (!problem.newton.regionalRecombination.empty())
+        throw std::invalid_argument("srh_fixed_state_probe requires one global SRH law");
     const vela::RecombinationModel model(vela::recombinationModelConfig(
         {"srh"}, problem.newton.taun, problem.newton.taup,
         problem.newton.srhDopingDependence));

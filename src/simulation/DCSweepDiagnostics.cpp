@@ -9,6 +9,7 @@
 #include "vela/io/CSVWriter.h"
 #include "vela/io/CsvUtils.h"
 #include "vela/physics/CarrierStatistics.h"
+#include "vela/equation/RegionalRecombination.h"
 #include "vela/physics/RecombinationModel.h"
 #include "vela/post/ContactCurrent.h"
 #include "vela/post/ElectricFieldDiagnostics.h"
@@ -406,6 +407,7 @@ SweepRecombinationDiagnostics computeSweepRecombinationDiagnostics(
         return diagnostics;
 
     const RecombinationModel recombination(recombinationCfg);
+    const detail::RegionalRecombination regional(mesh, recombinationCfg);
     const auto sourceMask = detail::recombinationNodeMask(
         mesh, cellMaterials, recombinationCfg.activeMaterials);
     const Real Vt = constants::kb * temperature_K / constants::q;
@@ -430,7 +432,7 @@ SweepRecombinationDiagnostics computeSweepRecombinationDiagnostics(
                 bands.niElectron[i], bands.Nc[i], sol.psi(row), sol.electronQuasiFermiAt(row),
                 Vt, statistics)
             : n;
-        Real rate = recombination.localRate({
+        Real rate = regional.localRate(i, recombination, {
             n, nSrh, p, ni, bands.Nc[i], bands.Nv[i], dPhi, Vt, statistics,
             srhQuantumShiftAt(recombinationCfg.srhDopingDependence, sol, row),
             doping.donors(i), doping.acceptors(i)});
@@ -467,6 +469,7 @@ SrhBalanceIntegral computeMaterialSrhBalanceIntegral(
 {
     SrhBalanceIntegral integral;
     const RecombinationModel recombination(recombinationCfg);
+    const detail::RegionalRecombination regional(mesh, recombinationCfg);
     const auto sourceMask = detail::recombinationNodeMask(
         mesh, cellMaterials, recombinationCfg.activeMaterials);
     if (!recombination.srhEnabled() && !recombination.augerEnabled())
@@ -480,9 +483,9 @@ SrhBalanceIntegral computeMaterialSrhBalanceIntegral(
     const Real sourceIntegralFactor =
         scaling.unitSystem().continuitySourceIntegralFactor();
 
-    auto srhRateAtNode = [&](Index node) {
+    auto srhRateAtNode = [&](Index node, const RecombinationModel& source) {
         if (!sourceMask[node]) return Real{0.0};
-        if (!recombination.srhEnabled())
+        if (!source.srhEnabled())
             return Real{0.0};
         const int row = static_cast<int>(node);
         const Real ni = bands.ni[node];
@@ -501,16 +504,16 @@ SrhBalanceIntegral computeMaterialSrhBalanceIntegral(
         const GeneralizedSrhCarrierState srhState = generalizedSrhCarrierState(
             nSrh, sol.p(row), ni, bands.Nc[node], bands.Nv[node], dPhi, Vt, carrierStatistics,
             srhQuantumShiftAt(recombinationCfg.srhDopingDependence, sol, row));
-        return recombination.srhRateGeneralizedFromExcessProduct(
+        return source.srhRateGeneralizedFromExcessProduct(
             srhState.excessProduct, nSrh, sol.p(row), ni, ni,
             srhState.electronDegeneracy, srhState.holeDegeneracy,
-            recombination.srhDopingConcentration(
+            source.srhDopingConcentration(
                 doping.donors(node), doping.acceptors(node)));
     };
 
-    auto augerRateAtNode = [&](Index node) {
+    auto augerRateAtNode = [&](Index node, const RecombinationModel& source) {
         if (!sourceMask[node]) return Real{0.0};
-        if (!recombination.augerEnabled())
+        if (!source.augerEnabled())
             return Real{0.0};
         const int row = static_cast<int>(node);
         const Real ni = bands.ni[node];
@@ -523,7 +526,7 @@ SrhBalanceIntegral computeMaterialSrhBalanceIntegral(
             generalizedSrhCarrierState(
                 sol.n(row), sol.p(row), ni, bands.Nc[node], bands.Nv[node], dPhi, Vt,
                 carrierStatistics);
-        return recombination.augerRateFromExcessProduct(
+        return source.augerRateFromExcessProduct(
             augerState.excessProduct, sol.n(row), sol.p(row));
     };
 
@@ -549,12 +552,13 @@ SrhBalanceIntegral computeMaterialSrhBalanceIntegral(
         Real augerNetRate = 0.0;
         Real augerGenerationRate = 0.0;
         Real augerRecombinationRate = 0.0;
+        const auto& localSource = regional.empty() ? recombination : regional.model(cell.region_id);
         for (int local = 0; local < 3; ++local) {
-            const Real rate = srhRateAtNode(cell.node_ids[local]);
+            const Real rate = srhRateAtNode(cell.node_ids[local], localSource);
             netRate += rate;
             generationRate += std::max(-rate, Real{0.0});
             recombinationRate += std::max(rate, Real{0.0});
-            const Real augerRate = augerRateAtNode(cell.node_ids[local]);
+            const Real augerRate = augerRateAtNode(cell.node_ids[local], localSource);
             augerNetRate += augerRate;
             augerGenerationRate += std::max(-augerRate, Real{0.0});
             augerRecombinationRate += std::max(augerRate, Real{0.0});
@@ -757,6 +761,7 @@ std::vector<ContinuityBalanceDiagnosticRow> computeContinuityBalanceDiagnostics(
               sol.psi, fieldFactor)
         : std::vector<Real>{};
     const RecombinationModel recombination(recombinationCfg);
+    const detail::RegionalRecombination regional(mesh, recombinationCfg);
     const auto sourceMask = detail::recombinationNodeMask(
         mesh, cellMaterials, recombinationCfg.activeMaterials);
     const Real Vt = constants::kb * temperature_K / constants::q;
@@ -872,7 +877,7 @@ std::vector<ContinuityBalanceDiagnosticRow> computeContinuityBalanceDiagnostics(
                 bands.niElectron[node], bands.Nc[node], sol.psi(row), sol.electronQuasiFermiAt(row),
                 Vt, statistics)
             : sol.n(row);
-        const Real rate = recombination.localRate({
+        const Real rate = regional.localRate(node, recombination, {
             sol.n(row), nSrh, sol.p(row), ni, bands.Nc[node], bands.Nv[node], dPhi, Vt, statistics,
             srhQuantumShiftAt(recombinationCfg.srhDopingDependence, sol, row),
             doping.donors(node), doping.acceptors(node)});

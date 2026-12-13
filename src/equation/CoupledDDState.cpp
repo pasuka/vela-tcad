@@ -458,7 +458,7 @@ Real CoupledDDAssembler::nodeRecombinationRate(
     const GeneralizedSrhCarrierState* augerState) const
 {
     if (!recombinationNodes_[node]) return 0.;
-    return recombination_.localRate({
+    return regionalSources_.localRate(node, recombination_, {
         electronTransportDensity, electronSrhDensity, holeDensity, bands_.ni[node], bands_.Nc[node], bands_.Nv[node],
         quasiFermiSplitting_V, Vt_, carrierStatisticsModel_, srhElectronBandEdgeShiftAt(node),
         doping_.donors(node), doping_.acceptors(node)}, srhState, augerState);

@@ -137,6 +137,26 @@
     "solver": {
       "additionalProperties": true,
       "properties": {
+        "region_physics": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["name"],
+            "properties": {
+              "name": {"type": "string", "minLength": 1},
+              "recombination": {"type": "array", "uniqueItems": true, "items": {"enum": ["srh", "auger"]}},
+              "tau_n_s": {"type": "number", "exclusiveMinimum": 0},
+              "tau_p_s": {"type": "number", "exclusiveMinimum": 0},
+              "mun_cm2_V_s": {"type": "number", "exclusiveMinimum": 0},
+              "mup_cm2_V_s": {"type": "number", "exclusiveMinimum": 0},
+              "auger_cn_cm6_per_s": {"type": "number", "minimum": 0},
+              "auger_cp_cm6_per_s": {"type": "number", "minimum": 0},
+              "mun": {"type": "number", "exclusiveMinimum": 0},
+              "mup": {"type": "number", "exclusiveMinimum": 0},
+              "auger_cn_m6_per_s": {"type": "number", "minimum": 0},
+              "auger_cp_m6_per_s": {"type": "number", "minimum": 0}
+            }
+          }
+        },
         "carrier_statistics": {
           "properties": {
             "sg_formulation": {"enum": ["auto", "generalized_einstein", "effective_potential"]}

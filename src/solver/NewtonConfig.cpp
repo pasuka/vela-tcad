@@ -257,6 +257,70 @@ void validateNumericalPrecisionOptions(const NewtonConfig& cfg)
 }
 } // namespace
 
+RecombinationModelConfig NewtonConfig::sourceConfig() const
+{
+    auto result = recombinationModelConfig(recombination, taun, taup, srhDopingDependence);
+    result.activeMaterials = recombinationMaterials;
+    result.volumePolicy = recombinationVolumePolicy;
+    result.augerCn = augerCn;
+    result.augerCp = augerCp;
+    result.augerDensityDependence = augerDensityDependence;
+    result.augerWithGeneration = augerWithGeneration;
+    result.augerExcessProduct = augerExcessProduct;
+    result.bandToBand = bandToBand;
+    result.regions = regionalRecombination;
+    return result;
+}
+
+static void parseRegionPhysics(const nlohmann::json& rows, NewtonConfig& cfg)
+{
+    if (!rows.is_array() || rows.empty())
+        throw std::invalid_argument("region_physics must be a nonempty array");
+    if (cfg.stateVariables != "potential_quasi_fermi" || cfg.coupledOperator != "legacy" ||
+        cfg.splitDDState || cfg.electronQuantumPotential.enabled || usesFermiDirac(cfg.carrierStatistics) ||
+        cfg.impactIonization.model != "none" || cfg.mobility.model != "constant" ||
+        cfg.mobility.carrierCurrentDiscretization != "scharfetter_gummel_edge" ||
+        cfg.srhDopingDependence.enabled || cfg.temperature_K != 300 ||
+        cfg.carrierDiagonalFloor.enabled || cfg.recombinationVolumePolicy != "legacy_node" ||
+        cfg.mobility.edgeAveraging.starts_with("element_box") ||
+        cfg.bandToBand.model != "none" || !cfg.recombinationMaterials.empty())
+        throw std::invalid_argument("region_physics requires classical 300 K Newton QF with constant SG mobility");
+    for (const auto& row : rows) {
+        if (!row.is_object() || !row.contains("name") || !row.at("name").is_string())
+            throw std::invalid_argument("region_physics requires named region objects");
+        const std::string name = row.at("name").get<std::string>();
+        if (name.empty() || cfg.regionalRecombination.contains(name))
+            throw std::invalid_argument("Empty or duplicate region_physics target: " + name);
+        for (auto it = row.begin(); it != row.end(); ++it) {
+            const auto& key = it.key();
+            if (key != "name" && key != "recombination" && key != "tau_n_s" && key != "tau_p_s" &&
+                key != "auger_cn_m6_per_s" && key != "auger_cp_m6_per_s" && key != "mun" && key != "mup")
+                throw std::invalid_argument("Unknown region_physics parameter: " + key);
+            if (key != "name" && key != "recombination") {
+                const bool auger = key.starts_with("auger_");
+                if (!it->is_number() || !std::isfinite(it->get<Real>()) ||
+                    (auger ? it->get<Real>() < 0 : it->get<Real>() <= 0))
+                    throw std::invalid_argument("Invalid region_physics parameter: " + key);
+            }
+        }
+        if (row.contains("recombination") && !row.at("recombination").is_array())
+            throw std::invalid_argument("Regional recombination must be a list");
+        const auto mechanisms = row.value("recombination", cfg.recombination);
+        for (const auto& model : mechanisms) {
+            if ((model != "srh" && model != "auger") ||
+                std::find(cfg.recombination.begin(), cfg.recombination.end(), model) == cfg.recombination.end())
+                throw std::invalid_argument("Region source outside solver.recombination: " + model);
+        }
+        cfg.regionalRecombination.emplace(name, RegionRecombinationConfig{
+            mechanisms, row.value("tau_n_s", cfg.taun), row.value("tau_p_s", cfg.taup),
+            row.value("auger_cn_m6_per_s", cfg.augerCn), row.value("auger_cp_m6_per_s", cfg.augerCp)});
+        if (row.contains("mun") != row.contains("mup"))
+            throw std::invalid_argument("region_physics requires both carrier mobilities");
+        if (row.contains("mun"))
+            cfg.mobility.regionMobility[name] = {row.at("mun").get<Real>(), row.at("mup").get<Real>()};
+    }
+}
+
 NewtonConfig newtonConfigFromJson(const nlohmann::json& json, UnitScalingConfig scaling)
 {
     NewtonConfig cfg;
@@ -1122,8 +1186,12 @@ NewtonConfig newtonConfigFromJson(const nlohmann::json& json, UnitScalingConfig 
     cfg.contactBoundaryMinorityElectronRelaxationStrength = json.value(
         "contact_boundary_minority_electron_relaxation_strength",
         cfg.contactBoundaryMinorityElectronRelaxationStrength);
-    cfg.taun = json.value("taun", cfg.taun);
-    cfg.taup = json.value("taup", cfg.taup);
+    if (json.contains("taun") && json.contains("tau_n_s"))
+        throw std::invalid_argument("Specify only one of taun and tau_n_s");
+    cfg.taun = json.value("tau_n_s", json.value("taun", cfg.taun));
+    if (json.contains("taup") && json.contains("tau_p_s"))
+        throw std::invalid_argument("Specify only one of taup and tau_p_s");
+    cfg.taup = json.value("tau_p_s", json.value("taup", cfg.taup));
     if (json.contains("srh_doping_dependence")) {
         cfg.srhDopingDependence = srhDopingDependenceConfigFromJson(
             json.at("srh_doping_dependence"), scaling);
@@ -1768,6 +1836,11 @@ NewtonConfig newtonConfigFromJson(const nlohmann::json& json, UnitScalingConfig 
     resolveFermiSgDefault(cfg);
     validatePopulationNumerics(cfg);
     validateNumericalPrecisionOptions(cfg);
+    if (json.contains("region_physics")) {
+        if (json.value("arithmetic_precision", "double") != "double")
+            throw std::invalid_argument("region_physics requires double precision");
+        parseRegionPhysics(json.at("region_physics"), cfg);
+    }
     return cfg;
 }
 

@@ -44,10 +44,27 @@ CoupledDDAssembler::NodeRecombinationDifferential
 CoupledDDAssembler::nodeRecombinationDifferential(Index i,const VectorXd& x,Real nValue,Real pValue,
                                                   bool populationColumns) const
 {
+    if (regionalSources_.empty())
+        return localRecombinationDifferential(recombination_, i, x, nValue, pValue, populationColumns);
+    NodeRecombinationDifferential total;
+    for (const auto& share : regionalSources_.shares(i)) {
+        const auto local = localRecombinationDifferential(
+            regionalSources_.model(share.region), i, x, nValue, pValue, populationColumns);
+        total.rate += share.fraction * local.rate;
+        for (int k = 0; k < 3; ++k) total.derivative[k] += share.fraction * local.derivative[k];
+    }
+    return total;
+}
+
+CoupledDDAssembler::NodeRecombinationDifferential
+CoupledDDAssembler::localRecombinationDifferential(
+    const RecombinationModel& model, Index i, const VectorXd& x, Real nValue,
+    Real pValue, bool populationColumns) const
+{
     NodeRecombinationDifferential result;
     if (!recombinationNodes_[i]) return result;
     const Real ni=bands_.ni[i];
-    if (ni<=0. || (!recombination_.srhEnabled() && !recombination_.augerEnabled())) return result;
+    if (ni<=0. || (!model.srhEnabled() && !model.augerEnabled())) return result;
     const Real potentialScale=scaling_.enabled?scaling_.V0:1.;
     const Real electronReference=electronQuasiFermiReferenceAt(i),holeReference=holeQuasiFermiReferenceAt(i);
     const Real electronIncrement=x(phinOffset()+i)*potentialScale,holeIncrement=x(phipOffset()+i)*potentialScale;
@@ -64,7 +81,7 @@ CoupledDDAssembler::nodeRecombinationDifferential(Index i,const VectorXd& x,Real
     const Real dnSrhDeta = electronSrhDensityDerivativeEtaAt(
         i, psiRelativeN, electronIncrement);
     const Real dopingConcentration =
-        recombination_.srhDopingConcentration(
+        model.srhDopingConcentration(
             doping_.donors(i), doping_.acceptors(i));
 
     const GeneralizedSrhCarrierState srhState =
@@ -122,34 +139,36 @@ CoupledDDAssembler::nodeRecombinationDifferential(Index i,const VectorXd& x,Real
     };
 
     const auto srhDerivatives =
-        recombination_.srhRateGeneralizedDerivativesFromExcessProduct(
+        model.srhRateGeneralizedDerivativesFromExcessProduct(
             srhState.excessProduct, nSrh, pValue, ni, ni,
             srhState.electronDegeneracy,
             srhState.holeDegeneracy,
             dopingConcentration);
     const auto classicalAuger=classicalAugerProduct(nValue,pValue,ni);
     const Real augerExcessProduct =
-        recombination_.usesClassicalAugerExcessProduct()
+        model.usesClassicalAugerExcessProduct()
         ? classicalAuger.value
         : augerState.excessProduct;
     const auto augerDerivatives =
-        recombination_.augerRateDerivativesFromExcessProduct(
+        model.augerRateDerivativesFromExcessProduct(
             augerExcessProduct, nValue, pValue);
-    const Real recombinationRate = nodeRecombinationRate(i,nValue,nSrh,pValue,dPhi,&srhState,&augerState);
+    const Real recombinationRate = model.localRate({
+        nValue, nSrh, pValue, ni, bands_.Nc[i], bands_.Nv[i], dPhi, Vt_, carrierStatisticsModel_,
+        srhElectronBandEdgeShiftAt(i), doping_.donors(i), doping_.acceptors(i)}, &srhState, &augerState);
     if (populationColumns) {
         // Fixed Boltzmann band parameters and no quantum correction:
         // d(np-ni^2)/dn=p and d(np-ni^2)/dp=n.
         const Real srhProductN=pValue*(nSrh/nValue);
-        const Real augerProductN=recombination_.usesClassicalAugerExcessProduct()
+        const Real augerProductN=model.usesClassicalAugerExcessProduct()
             ? classicalAuger.dN : pValue;
-        const Real augerProductP=recombination_.usesClassicalAugerExcessProduct()
+        const Real augerProductP=model.usesClassicalAugerExcessProduct()
             ? classicalAuger.dP : nValue;
-        if (recombination_.srhEnabled()) {
+        if (model.srhEnabled()) {
             result.derivative[1]=srhDerivatives.dRateDn*(nSrh/nValue)+
                 srhDerivatives.dRateDExcess*srhProductN;
             result.derivative[2]=srhDerivatives.dRateDp+srhDerivatives.dRateDExcess*nSrh;
         }
-        if (recombination_.augerEnabled()) {
+        if (model.augerEnabled()) {
             result.derivative[1]+=augerDerivatives.dRateDn+augerDerivatives.dRateDExcess*augerProductN;
             result.derivative[2]+=augerDerivatives.dRateDp+augerDerivatives.dRateDExcess*augerProductP;
         }
@@ -158,7 +177,7 @@ CoupledDDAssembler::nodeRecombinationDifferential(Index i,const VectorXd& x,Real
     }
     for (int k = 0; k < 3; ++k) {
         Real derivative = 0.0;
-        if (recombination_.srhEnabled()) {
+        if (model.srhEnabled()) {
             const Real dExcess = excessDerivative(
                 srhState, dLogGammaNSrh[k], dLogGammaP[k],
                 dNormalizedSplitting[k]);
@@ -169,9 +188,9 @@ CoupledDDAssembler::nodeRecombinationDifferential(Index i,const VectorXd& x,Real
                     dGammaNSrh[k]
                 + srhDerivatives.dRateDHoleDegeneracy * dGammaP[k];
         }
-        if (recombination_.augerEnabled()) {
+        if (model.augerEnabled()) {
             const Real dExcess =
-                recombination_.usesClassicalAugerExcessProduct()
+                model.usesClassicalAugerExcessProduct()
                 ? classicalAuger.dN * dnTransport[k] + classicalAuger.dP * dp[k]
                 : excessDerivative(
                     augerState, dLogGammaNAuger[k], dLogGammaP[k],

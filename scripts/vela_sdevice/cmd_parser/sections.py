@@ -635,17 +635,26 @@ def combine_physics(scopes: List[PhysicsScope], ctx: ParseContext) -> dict:
         merged.update(models)
         effective_sets.append((scope, merged))
     effective = dict(global_scope.effective)
+    regional = []
     if effective_sets:
         first_scope, first = effective_sets[0]
+        effective = dict(first)
+        local_keys = {"Recombination.SRH": "srh", "Recombination.Auger": "auger"}
+        allowed = set(local_keys) if all(s.scope == "Region" for s, _ in effective_sets) else set()
         for scope, other in effective_sets[1:]:
-            if {k: (v["parameters"], v["status"]) for k, v in first.items()} != \
-                    {k: (v["parameters"], v["status"]) for k, v in other.items()}:
-                differing = sorted(set(first) ^ set(other) | {k for k in set(first) & set(other)
-                                                              if first[k]["parameters"] != other[k]["parameters"]})
+            differing = (set(first) ^ set(other)) - allowed
+            for key in effective.keys() & other.keys():
+                if any(effective[key][k] != other[key][k] for k in ("parameters", "status")):
+                    differing.add(key)
+            if differing:
                 ctx.error("E113", scope.line, section, ctx.source.line_text(scope.line),
                           detail=f"{first_scope.scope}={first_scope.target} vs {scope.scope}={scope.target}: "
-                                 + ", ".join(differing))
-        effective = first
+                                 + ", ".join(sorted(differing)))
+            for key in allowed.intersection(other):
+                effective.setdefault(key, other[key])
+        if any(set(models) != set(effective) for _, models in effective_sets):
+            regional = [{"name": scope.target, "mechanisms": [v for k, v in local_keys.items() if k in models]}
+                        for scope, models in effective_sets]
     if "Mobility.PhuMob" in effective and (
             "Mobility.DopingDependence" in effective or "Mobility.ConstantMobility" in effective):
         ctx.error("E113", 0, section, "Mobility",
@@ -665,6 +674,7 @@ def combine_physics(scopes: List[PhysicsScope], ctx: ParseContext) -> dict:
         "scoped": [{"scope": s.scope, "target": s.target, "models": s.models, "line": s.line}
                    for s in scopes if s.scope is not None],
         "effective": [effective[key] for key in sorted(effective)],
+        **({"region_recombination": regional} if regional else {}),
         "fixed_charges": fixed_charges,
     }
 

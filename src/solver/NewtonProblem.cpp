@@ -152,17 +152,7 @@ NewtonCarrierRowRecoveryResult recoverCarrierRowsWithGummelDensity(
 
     const double Vt = thermalVoltageForInputs(cfg.temperature_K, cfg.unitScalingRefs);
     MobilityModelConfig mobilityConfig = cfg.mobility;
-    RecombinationModelConfig recombinationConfig =
-        recombinationModelConfig(
-            cfg.recombination, cfg.taun, cfg.taup, cfg.srhDopingDependence);
-    recombinationConfig.activeMaterials = cfg.recombinationMaterials;
-    recombinationConfig.volumePolicy = cfg.recombinationVolumePolicy;
-    recombinationConfig.augerCn = cfg.augerCn;
-    recombinationConfig.augerCp = cfg.augerCp;
-    recombinationConfig.augerDensityDependence = cfg.augerDensityDependence;
-    recombinationConfig.augerWithGeneration = cfg.augerWithGeneration;
-    recombinationConfig.augerExcessProduct = cfg.augerExcessProduct;
-    recombinationConfig.bandToBand = cfg.bandToBand;
+    RecombinationModelConfig recombinationConfig = cfg.sourceConfig();
     const DDScalingSpec scaling = baseNewtonScaling(mesh, matdb, doping, cfg);
 
     DDAssembler densityAssembler(

@@ -5833,7 +5833,7 @@ Region = "body" {
 }
 ```
 
-- Bulk Physics supports uniform silicon transport. Material names `Si`
+- Bulk Physics targets silicon transport. Material names `Si`
   and `Silicon` select silicon. Region names are case-sensitive. Blocks for
   a target may contribute complementary models. The parser checks the
   combined global, material and regional model sets and rejects conflicting
@@ -5843,9 +5843,9 @@ Region = "body" {
   retain their separate interface and insulator rules.
 - The generic PAR importer resolves each active parameter from Region,
   Material, user globals and the material defaults library in that order.
-  All regions sharing a material must agree on that parameter after
-  inheritance, including its original decimal value. Different values,
-  ambiguous names and unsupported active interface parameters fail with
+  Except for the pairs below, regions sharing one material must agree
+  after inheritance, including the original decimal value. Unsupported
+  differences, ambiguous names and active interface parameters fail with
   E404. An inactive PAR section does not activate a physical model.
   The standalone materials command needs `--mesh-qualification` for active
   regional inputs. The explicitly bound SLOT IALMob path still requires
@@ -5855,3 +5855,64 @@ Region = "body" {
   (`region_parameters`, with explicit and inherited sources). A regional
   source has origin `user_region`. Standalone deck emission checks regional
   sources against the mesh again.
+
+### Independent silicon regions
+
+This example selects SRH on the left and Auger on the right. A global or
+silicon declaration is inherited by both regions. An empty regional block
+adds no local source. Other bulk models and options must agree.
+
+```text
+Physics(Region="left")  { Recombination(SRH) }
+Physics(Region="right") { Recombination(Auger) }
+```
+
+In the PAR file, carrier pairs are ordered electron, hole. These overrides
+leave the other region's corresponding values at their inherited settings.
+
+```text
+Material = "Silicon" {
+  ConstantMobility {
+    mumax = 1000, 400
+  }
+}
+Region = "left" {
+  Scharfetter {
+    taumax = 2e-8, 3e-8
+  }
+}
+Region = "right" {
+  ConstantMobility {
+    mumax = 500, 200
+  }
+  Auger {
+    A = 1e-31, 2e-31
+  }
+}
+```
+
+- The supported path uses a silicon-only Tri3 mesh with barycentric volumes,
+  300 K, double precision, Boltzmann statistics, constant SG mobility and
+  coupled Newton in quasi-Fermi coordinates. Poisson initialization is
+  supported. Doping-dependent SRH, avalanche, tunneling, quantum corrections,
+  population operators, sidecars and special device profiles are excluded.
+  Uniform decks retain the existing strategy selection.
+- Inspect `simulation_stageNN.json` for `solver.region_physics`. Each row
+  names a unique mesh region via `name`. Its optional `recombination` is
+  a subset of the global list (`srh`, `auger`, both or empty). Omitted
+  fields inherit the common settings. In format 2, supply both positive
+  `mun_cm2_V_s` and `mup_cm2_V_s` for a mobility override. Positive
+  `tau_n_s` and `tau_p_s` are in seconds. These names also work at solver
+  level as alternatives to `taun` and `taup`. Do not specify both spellings
+  for one carrier. Nonnegative `auger_cn_cm6_per_s` and `auger_cp_cm6_per_s`
+  include the sum of the inherited or overridden A, B and C at 300 K.
+- Shared nodes retain a single electrical state. Each adjacent cell
+  contributes its rate times one third of its area. On a shared edge the
+  constant SG mobility is the arithmetic mean over adjacent cells, as for
+  the existing cell-based mobility stencil. This is a bulk law with no
+  separate internal interface resistance or interface charge.
+- The [series conductance test](../tests/regression/test_sdevice_orchestrator.py)
+  uses two 1 um sections at 1e15 donors/cm^3. Halving both mobilities in
+  one section gives a small-signal current ratio of 2/3. The
+  [assembly tests](../tests/test_region_physics.cpp) additionally cover
+  unequal cell areas, region selection and Jacobian consistency.

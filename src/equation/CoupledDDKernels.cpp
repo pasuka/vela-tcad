@@ -182,6 +182,8 @@ void CoupledDDAssembler::buildEdgeAssemblyKernels()
             if (!cacheMobility)
                 continue;
             const auto evaluateLowField = [&](Real doping) -> LowFieldMobilities {
+                if (!mobilityConfig_.regionMobility.empty())
+                    return detail::regionalMobility(mesh_, cell, material, mobilityConfig_);
                 auto& previous = regionMobilitySamples[cell.region_id];
                 if (doping != previous.doping || std::signbit(doping) != std::signbit(previous.doping)) {
                     previous.values = {

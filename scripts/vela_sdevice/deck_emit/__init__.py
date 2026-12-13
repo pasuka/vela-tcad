@@ -16,6 +16,7 @@ from .. import schema_validator as sv
 from ..cmd_parser.solve import active_bank_rose_threshold
 from ..cmd_parser.syntax import SourceNumber
 from ..physics_selection import bind_physics
+from .regional import apply_regional_physics
 from ..resources import resource_root
 from .bvmethods import apply_bvmethods_profile
 from .strategies import THERMIONIC, select_voltage_strategies
@@ -284,7 +285,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             sv.validate(sv.load_schema(REPO / "schemas/vela.sdevice_sidecar.v1.schema.json"), sidecar)
         except (sv.SchemaError, sv.ValidationError) as error:
             raise DeckEmitError("E409", file="sidecar", detail=str(error)) from error
-        protected = {"tau_n_s", "tau_p_s", "auger_cn_cm6_per_s", "auger_cp_cm6_per_s",
+        protected = {"region_physics", "tau_n_s", "tau_p_s", "auger_cn_cm6_per_s", "auger_cp_cm6_per_s",
                      "srh_doping_dependence", "hole_quantum_potential", "arithmetic_precision",
                      "grad_qf_contact_field", "require_end_to_end_precision",
                      "auger_density_dependence"}
@@ -373,7 +374,14 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     split_electron_initialization = strategies.split_electron
     igbt_breakdown = strategies.igbt_breakdown
     bvmethods_strategy = strategies.bvmethods
-    population_strategy = strategies.population
+    regional = apply_regional_physics(
+        ir["physics"], mesh, report, solver,
+        special_profile=slot_context or slot_idvd_population or bvmethods_strategy or two_terminal
+        or igbt_breakdown or electron_initialization or sidecar)
+    population_strategy = None if regional else strategies.population
+    if regional:
+        _decision(decisions, "Regional Physics", solver["region_physics"], "solver.region_physics",
+                  solver["region_physics"], "Bind local recombination and mobility to named silicon cells")
     if (electron_initialization is not None and not split_electron_initialization
             and active_bank_rose_threshold(electron_initialization, math_cfg) is not None):
         raise DeckEmitError("E120", detail="The independent Poisson+Electron initialization requires "
@@ -551,7 +559,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         deck = deepcopy(base)
         deck["output_csv"] = entry["csv"]
         deck["contacts"] = [dict(c, bias=start[c["name"]]) for c in contacts]
-        use_newton = slot_context or slot_idvd_population or any(c["type"] == "schottky" for c in contacts)
+        use_newton = regional or slot_context or slot_idvd_population or any(c["type"] == "schottky" for c in contacts)
         method = "newton" if use_newton else "gummel_newton"
         if kind == "load":
             method = "frozen_state"
@@ -809,6 +817,9 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                       "Use Vela Algorithm Global after the effective CMD threshold", stage=index)
         if any(c["type"] == "schottky" for c in contacts) and deck["solver"]["method"] not in ("newton", "frozen_state"):
             raise DeckEmitError("E407", detail="thermionic Schottky contacts require the Newton path")
+        if regional and (solver["method"] not in ("poisson_only", "newton")
+                         or solver.get("state_variables", "potential_quasi_fermi") != "potential_quasi_fermi"):
+            raise DeckEmitError("E407", detail="regional Physics requires Poisson or coupled Newton QF stages")
         geometry = deck["mesh_geometry"]
         qualified_obtuse = (options.pn2d_obtuse_qualification
                             and geometry == AVALANCHE_PROFILES[PN2D_OBTUSE_PROFILE]["mesh_geometry"])
