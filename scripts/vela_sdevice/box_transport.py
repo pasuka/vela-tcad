@@ -1,9 +1,57 @@
 """Resolve the explicit MOS element-box path from the requested equations and contact roles."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+import math
 
-from .transport_controls import coupled_sweeps, transport_contacts
+from .transport_controls import coupled_sweeps, group_stages, transport_contacts
+
+
+@dataclass(frozen=True)
+class DGInterface:
+    half_jump: float
+    silicon_weight: float
+    polysilicon_weight: float
+
+    def __post_init__(self):
+        if not math.isfinite(self.half_jump) or abs(self.half_jump) > 1:
+            raise ValueError("DG insulator half-jump offset must be in [-1, 1]")
+        if not all(math.isfinite(x) and x > 0 for x in (self.silicon_weight, self.polysilicon_weight)):
+            raise ValueError("DG interface reaction weights must be finite and positive")
+
+
+def _dg_branches(ir, names):
+    """Each branch sweeps a silicon contact and then the gate from the same initial state."""
+    stages = ir["stages"]
+    coupled_sweeps([s for s in stages if s["kind"] not in ("save", "load")], quantum=True)
+    if [s["kind"] for s in stages[:2]] != ["initial", "initial"]:
+        raise ValueError("Expected coupled initialization before the DG branches")
+    rest = stages[2:]
+    prefix = None
+    if rest and rest[0]["kind"] == "save":
+        prefix = ir["solve"]["statements"][rest[0]["statement_index"]]["file_prefix"]
+        rest = rest[1:]
+    branches = [[]]
+    for stage in rest:
+        if stage.get("current_mode_contacts"):
+            raise ValueError("Expected voltage-controlled DG branches")
+        if stage["kind"] == "load":
+            if not prefix or ir["solve"]["statements"][stage["statement_index"]]["file_prefix"] != prefix:
+                raise ValueError("Each DG branch must load the saved equilibrium")
+            branches.append([])
+            continue
+        goal = stage.get("goal") or {}
+        if stage["kind"] != "sweep" or "voltage_V" not in goal or goal.get("contact") not in names:
+            raise ValueError("Expected a coupled DG voltage sweep")
+        branches[-1].append(goal["contact"])
+    first = branches[0]
+    if len(first) != 2 or first[0] == first[1] or any(branch != first for branch in branches):
+        raise ValueError("Each DG branch requires the same two distinct voltage goals")
+    # Initialization is grouped. Save reuses its output, Load emits a frozen stage.
+    groups = group_stages(stages, split_electron_initialization=False)
+    emitted = [group[-1]["kind"] for group in groups if group[-1]["kind"] != "save"]
+    active = [i for i, kind in enumerate(emitted) if kind != "load"]
+    return tuple(first), tuple(active)
 
 
 @dataclass(frozen=True)
@@ -12,15 +60,29 @@ class BoxTransport:
     quantum: bool
     ramps: tuple[str, ...]
     compensated: bool
+    interface: DGInterface | None = None
+    active_stages: tuple[int, ...] = ()
 
     @classmethod
-    def from_command(cls, ir, *, compensated=False):
+    def from_command(cls, ir, *, compensated=False, interface=None):
         names = transport_contacts(ir, 4)
         physics = ir["physics"]
         models = {item["key"] for item in physics["effective"]}
         required = {"Fermi", "EffectiveIntrinsicDensity.OldSlotboom", "Mobility.DopingDependence",
                     "Mobility.Enormal", "Mobility.eHighFieldSaturation", "Mobility.hHighFieldSaturation",
                     "Recombination.SRH"}
+        if interface is not None:
+            params = {m["key"]: m["parameters"] for m in physics["effective"]}
+            srh = params.get("Recombination.SRH", {})
+            if (compensated or models != ((required - {"Fermi"}) | {"eQuantumPotential"})
+                    or physics["temperature_K"] != 300 or physics.get("scoped") or physics.get("fixed_charges")
+                    or not srh.get("doping_dependence") or not srh.get("temperature_dependence")
+                    or any(params[k].get("driving_force") != "GradQuasiFermi"
+                           for k in ("Mobility.eHighFieldSaturation", "Mobility.hHighFieldSaturation"))):
+                raise ValueError("DG interface calibration requires uniform 300 K Boltzmann box transport "
+                                 "with electron quantum potential, GradQF and SRH(DopingDep TempDependence)")
+            ramps, active = _dg_branches(ir, names)
+            return cls(names, True, ramps, False, interface, active)
         quantum = "eQuantumPotential" in models
         if (models - {"eQuantumPotential"} != required or physics["temperature_K"] != 300
                 or physics.get("scoped")):
@@ -41,12 +103,16 @@ class BoxTransport:
         return cls(names, quantum, tuple(ramps), compensated)
 
     def provenance(self):
-        return {"transport_discretization": "element_box", "voltage_goals": list(self.ramps),
-                "quantum": self.quantum, "compensated": self.compensated}
+        source = {"transport_discretization": "element_box", "voltage_goals": list(self.ramps),
+                  "quantum": self.quantum, "compensated": self.compensated}
+        if self.interface:
+            source.update(dg_interface=asdict(self.interface), active_stages=list(self.active_stages))
+        return source
 
     def controls(self):
         gate = len(self.ramps) == 2
-        data = transport_dg(gate=gate) if self.quantum else transport_dd(gate=gate, deep_off=self.compensated)
+        data = (transport_dg(gate=gate, interface=self.interface, active_stages=self.active_stages)
+                if self.quantum else transport_dd(gate=gate, deep_off=self.compensated))
         data["sweep"]["diagnostics"]["terminal_balance"]["contacts"] = list(self.contacts)
         return data
 
@@ -84,40 +150,40 @@ def transport_dd(*, gate=False, deep_off=False):
     return _transport_profile(solver, quantum=False)
 
 
-def transport_dg(*, gate=False, single_device=False, workbench=False):
+def transport_dg(*, gate=False, interface=None, active_stages=(), workbench=False):
     solver = {"method": "newton", "warm_start": True, "line_search": True}
     solver.update(state_variables="potential_quasi_fermi",
                   quasi_fermi_reference="contact_basin",
-                  quasi_fermi_update_limit_V=0.1 if single_device else 0.025)
-    _add_box_transport(solver, quantum=True, prepare=single_device and not workbench, single_device=single_device)
+                  quasi_fermi_update_limit_V=0.1 if interface else 0.025)
+    _add_box_transport(solver, quantum=True, prepare=bool(interface) and not workbench, interface=interface)
     solver["abstol"] = 1e-12
     _report_closure(solver)
     dg = {"include_insulators": True, "global_discretization": "sentaurus_box",
           "coefficient_mass_ratio": 1.0906506732296395}
-    if single_device:
-        dg.update(sentaurus_interface_insulator_half_jump_offset=0.0201099255,
-                  sentaurus_interface_insulator_at_silicon_reaction_weight=2.596802987,
-                  sentaurus_interface_insulator_at_polysilicon_reaction_weight=2.596802987)
+    if interface:
+        dg.update(sentaurus_interface_insulator_half_jump_offset=interface.half_jump,
+                  sentaurus_interface_insulator_at_silicon_reaction_weight=interface.silicon_weight,
+                  sentaurus_interface_insulator_at_polysilicon_reaction_weight=interface.polysilicon_weight)
     elif gate:
         dg["damping"] = 1.0
-    dg.update(outer_absolute_tolerance_V=0.001 if single_device else 0.01,
+    dg.update(outer_absolute_tolerance_V=0.001 if interface else 0.01,
               outer_max_iterations=80, max_iterations=60)
     solver.update(electron_quantum_potential=dg, max_iter=80, reltol=1e-07)
 
-    return _transport_profile(solver, quantum=True, single_device=single_device)
+    return _transport_profile(solver, quantum=True, active_stages=active_stages)
 
 
 def _report_closure(solver):
     solver.update(carrier_row_convergence={"mode": "report"}, global_continuity_closure={"mode": "report"})
 
 
-def _add_box_transport(solver, *, quantum, prepare, single_device=False):
+def _add_box_transport(solver, *, quantum, prepare, interface=None):
     mobility = {"jacobian_field_derivatives": False, "edge_averaging": "element_box_masetti"}
     if prepare:
         mobility["prepare_box_masetti_lombardi"] = True
     solver.update(
         continuity_row_scaling={"enabled": False},
-        srh_density_coupling="quantum_band_edge" if single_device else "sentaurus_default",
+        srh_density_coupling="quantum_band_edge" if interface else "sentaurus_default",
         region_resolved_interface_assembly={
             "poisson_charge_node_volume": "signed_transport",
             "transport_edge_geometry": "element_box",
@@ -127,10 +193,10 @@ def _add_box_transport(solver, *, quantum, prepare, single_device=False):
     )
 
 
-def _transport_profile(solver, *, quantum, single_device=False):
+def _transport_profile(solver, *, quantum, active_stages=()):
     profile = {"schema": "vela.sdevice_sidecar.v1"}
-    if single_device:
-        profile["apply_to"] = [0, 1, 2, 4, 5]
+    if active_stages:
+        profile["apply_to"] = list(active_stages)
     profile.update(sentaurus_step_control=True,
                    high_field_gradient_discretization="transport_cell_vector", solver=solver)
     sweep = {} if quantum else {"vtk_fields": ["ElectrostaticPotential"]}

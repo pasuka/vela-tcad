@@ -1,4 +1,18 @@
 """Shared CMD checks for the explicit silicon population and box transport choices."""
+from copy import deepcopy
+
+
+def group_stages(stages, *, split_electron_initialization):
+    """Group consecutive initialization solves without changing the input IR."""
+    sources = deepcopy(stages)
+    groups = []
+    for source in sources:
+        if (source["kind"] == "initial" and groups and groups[-1][-1]["kind"] == "initial"
+                and not (split_electron_initialization and source["index"] in (1, 2))):
+            groups[-1].append(source)
+        else:
+            groups.append([source])
+    return groups
 
 
 def transport_contacts(ir, count):

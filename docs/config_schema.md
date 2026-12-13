@@ -877,7 +877,30 @@ Newton numerical and geometry controls added for explicit validation profiles:
   Physics and all equation sets selects density-gradient transport,
   generalized Einstein SG and the qualified mass ratio 1.0906506732296395.
   `--dg-coupling outer|monolithic_box` then controls coupling separately.
-  This selection does not cover Save/Load interface calibrations.
+  For the calibrated Boltzmann branch use the explicit interface option below.
+- `--mos-box-transport --dg-interface OFFSET SI_WEIGHT POLY_WEIGHT` requests
+  the calibrated electron density-gradient branch. The three dimensionless
+  values set the insulator half-jump offset (finite, absolute value at most
+  one) and insulator reaction weights at silicon and polysilicon (finite
+  and positive). No fitted value is inferred from the file or device name.
+  This branch uses the same mesh, temperature, OldSlotboom, mobility and
+  Math requirements as above, with Boltzmann statistics, no fixed charges
+  and SRH(DopingDep TempDependence). It requires electron quantum potential
+  in Physics and all solved equation sets. After Poisson and coupled
+  initialization, sweep one Si contact and then the polysilicon gate.
+  To repeat the pair with different voltages, Save the equilibrium before
+  the first branch and Load that same prefix before each subsequent pair.
+  The manifest records `dg_interface` and the zero-based `active_stages`.
+  The solver uses quantum-band-edge SRH coupling, prepared box mobility,
+  a 0.1 V quasi-Fermi update limit and 0.001 V outer tolerance.
+  Choose the DG coupling separately. Compensation is incompatible.
+- For bound SLOT runs, `slot_ialmob_binding.json` records the selected
+  `stage_profile` and an `input_groups` table for geometry, material and
+  doping. Each digest covers the compact sorted JSON map from role to
+  file SHA-256, including optional transport couples and polysilicon PAR
+  when supplied. Directories do not participate. The table complements
+  the original file identities, CMD, reference deck and restart checks.
+  It does not authorize substituting a mesh or material file.
 - `sd-sim --coupled-operator tri3_qf` explicitly selects the existing
   `bvmethods_tri3_qf` operator and its qualified geometry. The same
   checks on Physics, Math and boundary control apply as for the archived

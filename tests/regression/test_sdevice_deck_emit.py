@@ -176,8 +176,107 @@ class NumericalStrategyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             numerics_arguments("transportmodels_dg_idvg", deep_off=True)
         self.assertEqual(numerics_arguments("singledevice_idvg_linear"),
-                         ["--numerics-profile", "singledevice-idvg-v1"])
+                         ["--mos-box-transport", "--dg-interface", "0.0201099255", "2.596802987", "2.596802987"])
         self.assertEqual(numerics_arguments("schottky_iv"), [])
+
+    def test_calibrated_box_follows_solve_branches_and_matches_original(self):
+        from vela_sdevice.orchestrator.configuration import select_transport
+        from run_reference_u2022_ci import numerics_arguments
+
+        text = (REPO / "reference_tcad/singledevice_sentaurus2018/ci_u2022_12/singledevice_idvg.cmd").read_text()
+        args = numerics_arguments("singledevice_idvg_linear")
+        options = SimpleNamespace(mos_box_transport=True, dg_interface=list(map(float, args[2:])))
+
+        def select(cmd):
+            return select_transport(options, parse_cmd_text(cmd, path_name="renamed.cmd"))
+
+        box = select(text)
+        self.assertEqual(box.active_stages, (0, 1, 2, 4, 5))
+        for mode in (None, "outer", "monolithic_box"):
+            options.dg_coupling = mode
+            old = SimpleNamespace(numerics_profile="singledevice-idvg-v1", dg_coupling=mode)
+            selected, provenance, _ = resolve_configuration(options, transport=box)
+            legacy, profile, _ = resolve_configuration(old)
+            self.assertEqual(provenance["effective_sha256"], profile["effective_sha256"])
+            self.assertEqual(selected, legacy)
+        renamed = text.replace('"drain"', '"d"').replace('"gate"', '"g"').replace("singledevice_init", "start")
+        self.assertEqual(select(renamed).ramps, ("d", "g"))
+        first, tail = renamed.split('Load(FilePrefix=')
+        self.assertEqual(select(first + "}").active_stages, (0, 1, 2))
+        # Reuse the same equilibrium for a third drain bias.
+        extra = renamed.rsplit("}", 1)[0] + 'Load(FilePrefix=' + tail.replace("Voltage=1.1", "Voltage=1.6")
+        self.assertEqual(select(extra).active_stages, (0, 1, 2, 4, 5, 7, 8))
+        options.dg_interface = [-0.1, 1.5, 2.25]
+        dg = select(text).controls()["solver"]["electron_quantum_potential"]
+        self.assertEqual(dg["sentaurus_interface_insulator_half_jump_offset"], -0.1)
+        self.assertEqual(dg["sentaurus_interface_insulator_at_silicon_reaction_weight"], 1.5)
+        self.assertEqual(dg["sentaurus_interface_insulator_at_polysilicon_reaction_weight"], 2.25)
+
+    def test_calibration_is_explicit_and_rejects_unqualified_branches(self):
+        from vela_sdevice.box_transport import BoxTransport, DGInterface
+        from vela_sdevice.orchestrator.configuration import select_transport
+        for params in [(1.01, 1, 1), (float("nan"), 1, 1), (0, 0, 1), (0, 1, float("inf"))]:
+            with self.assertRaises(ValueError):
+                DGInterface(*params)
+        source = REPO / "reference_tcad/singledevice_sentaurus2018/ci_u2022_12/singledevice_idvg.cmd"
+        text = source.read_text()
+        ir = parse_cmd_text(text, path_name=source.name)
+        interface = DGInterface(0, 1, 1)
+        with self.assertRaisesRegex(ValueError, "--mos-box-transport"):
+            select_transport(SimpleNamespace(dg_interface=(0, 1, 1)), ir)
+        with self.assertRaises(ValueError):
+            BoxTransport.from_command(ir)
+        with self.assertRaises(ValueError):
+            BoxTransport.from_command(ir, interface=interface, compensated=True)
+        for change in (text.replace("Temperature = 300", "Fermi Temperature = 300"),
+                       text.replace("TempDependence", ""), text.replace("GradQuasiFermi", "Eparallel"),
+                       text.replace('Name="drain" Voltage=1.1', 'Name="source" Voltage=1.1'),
+                       text.replace('Load(FilePrefix="singledevice_init")', 'Load(FilePrefix="wrong")')):
+            with self.assertRaises(ValueError):
+                BoxTransport.from_command(parse_cmd_text(change, path_name=source.name), interface=interface)
+
+    def test_slot_policy_preserves_unrelated_command_findings(self):
+        from vela_sdevice.slot_transport import SlotTransport
+        keys = ("Mobility.Enormal", "Mobility.HighFieldSaturation", "Recombination.SRH", "Recombination.Auger")
+        ir = {"physics": {"effective": [{"key": k, "parameters": {"doping_dependence": True}} for k in keys],
+                          "fixed_charges": []}, "electrodes": [{"attributes": {}}],
+              "math": {"arithmetic_precision": "extended80"},
+              "errors": [{"id": "E118", "section": "Math", "text": s}
+                         for s in ("AvalDensGradQF", "ElementVolumeAvalanche", "Other")]}
+        fixed = SlotTransport.from_command(ir)
+        self.assertTrue(fixed.fixed_bias)
+        self.assertEqual(fixed.narrowing, "bennett_wilson")
+        self.assertEqual(fixed.for_binding(ir), ir)
+        models = ir["physics"]["effective"]
+        models.append({"key": "Recombination.Avalanche", "parameters": {"driving_force": "GradQuasiFermi"}})
+        branch = SlotTransport.from_command(ir)
+        self.assertFalse(branch.fixed_bias)
+        self.assertEqual(branch.for_binding(ir)["errors"], ir["errors"][2:])
+        self.assertEqual(len(ir["errors"]), 3)
+        ir["errors"].pop(0)
+        self.assertEqual(SlotTransport.from_command(ir).for_binding(ir), ir)
+        ir["math"]["arithmetic_precision"] = "double"
+        with self.assertRaisesRegex(ValueError, "precision"):
+            SlotTransport.from_command(ir)
+        models.append({"key": "EffectiveIntrinsicDensity.OldSlotboom"})
+        self.assertEqual(SlotTransport.from_command(ir).narrowing, "old_slotboom")
+        models.append({"key": "EffectiveIntrinsicDensity.BennettWilson"})
+        with self.assertRaisesRegex(ValueError, "one bandgap"):
+            SlotTransport.from_command(ir)
+
+    def test_slot_geometry_and_material_identities_are_independent_of_paths(self):
+        from vela_sdevice.orchestrator.slot_ialmob import _input_groups
+        keys = ("mesh", "native_grid", "dfise_grid", "geometry_file", "avalanche_geometry_file",
+                "transport_couples", "par", "poly_material_par", "material", "doping", "dfise_doping")
+        data = {k: {"path": "before/" + k, "sha256": "a" * 64} for k in keys}
+        expected = _input_groups(data)
+        for key in keys:
+            data[key]["path"] = "after/" + key
+        self.assertEqual(_input_groups(data), expected)
+        for key, group in (("transport_couples", "geometry"), ("material", "material"),
+                           ("poly_material_par", "material"), ("dfise_doping", "doping")):
+            changed = _input_groups({**data, key: {"sha256": "b" * 64}})
+            self.assertEqual([k for k in expected if changed[k] != expected[k]], [group])
 
     def test_bipolar_controls_follow_boundary_roles_and_cmd_references(self):
         from vela_sdevice.orchestrator.configuration import select_transport

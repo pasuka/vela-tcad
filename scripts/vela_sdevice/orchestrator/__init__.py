@@ -1,6 +1,5 @@
 """SDevice frontend gates and stage execution (WP5)."""
 from __future__ import annotations
-import csv
 import json
 from decimal import Decimal
 from hashlib import sha256
@@ -32,56 +31,12 @@ from .tdr import _mesh_geometry, write_final_tdr
 from ..output_metadata import vtu_metadata
 from .extended_stage import control_decimal, read_accepted_extended_stage, verify_extended_stage_parent
 from .arithmetic_input import collect_effective_doping, collect_input, collect_slot_input
-from .slot_ialmob import bind_slot_stage_inputs, check_slot_effective_doping, stage_slot_decimal_material
+from ..slot_transport import _apply_slot_idvd_bgn_default, _is_slot_idvd_profile
+from .slot_ialmob import (_slot_idvd_ohmic_polarity, bind_slot_stage_inputs, check_slot_effective_doping,
+                          stage_slot_decimal_material)
 from .pn2d_obtuse import allow_obtuse_reference, classify as classify_pn2d_obtuse
 from .support import RunError, RunLock, write_json
 
-
-def _is_slot_idvd_profile(ir, mesh):
-    keys = {entry["key"] for entry in ir["physics"]["effective"]}
-    goals = [stage["goal"] for stage in ir.get("stages", []) if stage.get("goal")]
-    idsat = ([goal["contact"] for goal in goals] == ["drain", "gate"]
-             and all("voltage_V" in goal for goal in goals))
-    return (("Recombination.Avalanche" in keys or idsat)
-            and {"Fermi", "Mobility.PhuMob", "Mobility.Enormal", "Mobility.HighFieldSaturation",
-                 "Recombination.SRH", "Recombination.Auger"} <= keys
-            and {"Si", "PolySilicon"} <= set(mesh["materials"])
-            and {e["name"] for e in ir["electrodes"]} == {"source", "drain", "gate", "substrate"})
-
-
-def _slot_idvd_ohmic_polarity(work, contacts):
-    ohmic = {contact["name"] for contact in contacts if contact.get("type") == "ohmic"}
-    mesh = json.loads((work / "mesh.json").read_text(encoding="utf-8"))
-    nodes = {contact["name"]: contact["node_ids"] for contact in mesh["contacts"]
-             if contact["name"] in ohmic}
-    with (work / "doping.csv").open(encoding="utf-8", newline="") as source:
-        signs = {}
-        for row in csv.DictReader(source):
-            donors, acceptors = Decimal(row["donors_cm3"]), Decimal(row["acceptors_cm3"])
-            signs[int(row["node_id"])] = int(donors > acceptors) - int(donors < acceptors)
-    result = {}
-    for name, ids in nodes.items():
-        polarity = [signs[node] for node in ids]
-        result[name] = {"positive": polarity.count(1), "negative": polarity.count(-1),
-                        "zero": polarity.count(0)}
-    return result
-
-
-def _apply_slot_idvd_bgn_default(ir):
-    """Resolve the native SLOT IdVd default before PAR projection and deck emission."""
-    effective = ir["physics"]["effective"]
-    selectors = {entry["key"] for entry in effective
-                 if entry["key"].startswith("EffectiveIntrinsicDensity.")}
-    if selectors - {"EffectiveIntrinsicDensity.NoFermi"}:
-        return False
-    effective.append({
-        "key": "EffectiveIntrinsicDensity.BennettWilson",
-        "parameters": {},
-        "status": "supported",
-        "vela": "solver.bandgap_narrowing=bennett_wilson",
-    })
-    effective.sort(key=lambda entry: entry["key"])
-    return True
 
 def executable(name, bin_dir):
     variable = {

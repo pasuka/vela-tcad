@@ -1,24 +1,11 @@
 """Solve-stage grouping, checkpoint interpolation and physical voltage steps."""
 from __future__ import annotations
 
-from copy import deepcopy
 from decimal import Decimal, localcontext
 
 from ..cmd_parser.syntax import SourceNumber
+from ..transport_controls import group_stages
 from .common import DeckEmitError, _decimal, _finite
-
-
-def group_stages(stages, *, split_electron_initialization):
-    """Group consecutive initialization solves without changing the input IR."""
-    sources = deepcopy(stages)
-    groups = []
-    for source in sources:
-        if (source["kind"] == "initial" and groups and groups[-1][-1]["kind"] == "initial"
-                and not (split_electron_initialization and source["index"] in (1, 2))):
-            groups[-1].append(source)
-        else:
-            groups.append([source])
-    return groups
 
 
 def _voltage_steps(v0, v1, controls, intervals, wide):

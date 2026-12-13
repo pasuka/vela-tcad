@@ -125,6 +125,8 @@ def main(argv=None):
                         help="Evaluate the linear defect for legacy Unit population Newton stages")
     device.add_argument("--field-snapshot", metavar="STAGE:VOLTAGES", action="append", default=[],
                         help="Select comma-separated VTU biases for a zero-based stage; STAGE: selects none")
+    device.add_argument("--dg-interface", nargs=3, type=float, metavar=("OFFSET", "SI_WEIGHT", "POLY_WEIGHT"),
+                        help="Insulator half-jump and reaction weights for Boltzmann MOS box DG branches")
     device.add_argument("--dg-coupling", choices=("outer", "monolithic_box"),
                         help="Explicitly select the coupling for a density-gradient numerical profile")
     device.add_argument("--slot-reference-deck", type=Path, metavar="FILE",
@@ -214,7 +216,8 @@ def main(argv=None):
         parser.error("SLOT poly-Si and restart bindings require --slot-reference-deck")
     if options.check_slot_ialmob and options.slot_reference_deck:
         parser.error("--check-slot-ialmob and --slot-reference-deck are mutually exclusive")
-    if options.check_slot_ialmob and (options.initial_only or options.check_arithmetic_input):
+    if options.check_slot_ialmob and (options.initial_only or options.check_arithmetic_input
+                                     or options.dg_interface is not None):
         parser.error("--check-slot-ialmob is an independent input check")
     try:
         cmd = resolve_cmd(options.cmd)

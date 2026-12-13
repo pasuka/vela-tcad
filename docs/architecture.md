@@ -80,6 +80,18 @@ equation sets, voltage goals and compensation request before constructing
 the numerical controls. The imported mesh must confirm three Si terminals
 and one polysilicon gate. The terminal-balance list follows CMD order.
 Archived profiles share the same DD and density-gradient builders.
+For calibrated Boltzmann DG, the explicit interface coefficients come from
+the launch arguments. The [shared grouping rules](../scripts/vela_sdevice/transport_controls.py)
+merge the initial solves. Save attaches to the preceding stage and Load
+occupies a frozen stage excluded from the calibration.
+
+[SLOT model selection](../scripts/vela_sdevice/slot_transport.py) resolves
+the native Fermi/PhuMob path and the explicitly bound Boltzmann IALMob
+path. It checks the avalanche Math pair against the reference operator.
+[File binding](../scripts/vela_sdevice/orchestrator/slot_ialmob.py) verifies
+topology, maps decimal coefficients, binds restart inputs and projects
+materials. The report separates geometry, material and doping file digests.
+Matching geometry alone gives no assurance of matching model parameters.
 
 Explicit controls still matter. [Numerical profiles](../scripts/vela_sdevice/orchestrator/configuration.py)
 can also change material or discretization settings. Bound SLOT IALMob inputs

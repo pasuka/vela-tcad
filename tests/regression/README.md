@@ -466,7 +466,12 @@ request `--bipolar-population`.
 The ABA and voltage-to-current tests request `--coupled-operator tri3_qf`,
 `--basic-state-plot` and `--diagnostic solver-history` explicitly. The four TransportModels sweeps use
 `--mos-box-transport`, with compensation requested explicitly for the
-additional deep-off control. The old profile names still resolve. The comparator treats profile identity as
+additional deep-off control. The SingleDevice regression supplies
+`--mos-box-transport --dg-interface 0.0201099255 2.596802987 2.596802987`.
+These values reproduce that reference only. Verify both gate sweeps and
+the intervening frozen Load. Check the SLOT BVDS and IdVg bindings by
+file role, including their distinct material inputs.
+The old profile names still resolve. The comparator treats profile identity as
 part of the run. Compare deck, curve, field and state data separately
 when qualifying a migration from named to explicit controls.
 

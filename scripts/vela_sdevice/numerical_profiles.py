@@ -3,7 +3,12 @@
 import json
 
 from .bipolar_transport import bipolar_controls
-from .box_transport import transport_dd, transport_dg
+from .box_transport import DGInterface, transport_dd, transport_dg
+
+
+def _legacy_dg(*, workbench=False):
+    return transport_dg(interface=DGInterface(0.0201099255, 2.596802987, 2.596802987),
+                        active_stages=(0, 1, 2, 4, 5), workbench=workbench)
 
 
 def _encode(controls):
@@ -30,7 +35,7 @@ PROFILES = {
                                            math={"digits": 5}, defect="eft")),
     "bjt-current-bc-v1": _encode(bipolar_controls(current=True, contacts=(), math={"digits": 5}, defect="eft")),
     "bvmethods-method-v1": _encode(tri3_qf_controls(basic_state=True, history=True)),
-    "singledevice-idvg-v1": _encode(transport_dg(single_device=True)),
+    "singledevice-idvg-v1": _encode(_legacy_dg()),
     "transport-idvd-v1": _encode(transport_dd()),
     "transport-dg-idvd-v1": _encode(transport_dg()),
     "transport-idvg-v1": _encode(transport_dd(gate=True)),
@@ -42,7 +47,7 @@ PROFILES = {
   "avalanche_current_support_profile": "element_edge_sg_gss_laux",
   "high_field_gradient_discretization": "transport_cell_vector"
 }""",
-    "singledevice-idvg-workbench-v1": _encode(transport_dg(single_device=True, workbench=True)),
+    "singledevice-idvg-workbench-v1": _encode(_legacy_dg(workbench=True)),
 }
 
 # Keep the legacy atomic avalanche bundle intact when enabling compensation.

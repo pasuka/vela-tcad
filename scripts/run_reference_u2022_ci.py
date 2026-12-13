@@ -53,7 +53,7 @@ def numerics_arguments(case, *, deep_off=False):
                 "transportmodels_dg_idvd", "transportmodels_dg_idvg"}:
         return ["--mos-box-transport"] + (["--compensated-population"] if deep_off else [])
     if case == "singledevice_idvg_linear":
-        return ["--numerics-profile", "singledevice-idvg-v1"]
+        return ["--mos-box-transport", "--dg-interface", "0.0201099255", "2.596802987", "2.596802987"]
     return []
 
 

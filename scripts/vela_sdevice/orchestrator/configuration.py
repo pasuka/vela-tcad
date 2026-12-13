@@ -4,7 +4,7 @@ import json
 import math
 
 from ..bipolar_transport import BipolarTransport
-from ..box_transport import BoxTransport
+from ..box_transport import BoxTransport, DGInterface
 from ..cmd_parser.syntax import SourceNumber
 from ..numerical_profiles import PROFILES, tri3_qf_controls
 
@@ -23,8 +23,13 @@ def _fingerprint_value(value):
 
 
 def select_transport(options, ir):
+    calibration = getattr(options, "dg_interface", None)
     if getattr(options, "mos_box_transport", False):
-        return BoxTransport.from_command(ir, compensated=getattr(options, "compensated_population", False))
+        interface = DGInterface(*calibration) if calibration is not None else None
+        return BoxTransport.from_command(ir, compensated=getattr(options, "compensated_population", False),
+                                         interface=interface)
+    if calibration is not None:
+        raise ValueError("--dg-interface requires --mos-box-transport")
     if getattr(options, "bipolar_population", False):
         return BipolarTransport.from_command(ir, defect=getattr(options, "population_linear_defect", None))
     return None
