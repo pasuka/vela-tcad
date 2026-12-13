@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from compare_sdevice_baselines import compare
 from sdevice_baseline import capture, digest
-from compare_sdevice_states import compare as compare_states, snapshot
+from compare_sdevice_states import compare as compare_states, compare_recordings, profile_migrations, snapshot
 
 
 class RecordingTests(unittest.TestCase):
@@ -86,6 +86,75 @@ class RecordingTests(unittest.TestCase):
         self.assertNotIn("unrelated", json.dumps(result))
         mixed = compare(self.left, roots[0], self.inventory)["sample"]
         self.assertEqual(mixed["environment"]["status"], "incomplete")
+
+    def prepare_migration(self):
+        self.request = {"case": "sample", "cmd_sha256": "a" * 64, "profile": "old-v1"}
+        for root in (self.left, self.right):
+            path = next(root.glob("sample/*/baseline.json"))
+            data = json.loads(path.read_text())
+            data["inputs"]["cmd"] = self.request["cmd_sha256"]
+            if root == self.left:
+                data["profile"] = self.request["profile"]
+            path.write_text(json.dumps(data))
+
+    def test_migration_requires_an_exact_one_to_one_match(self):
+        self.prepare_migration()
+        self.assertEqual(compare(self.left, self.right, self.inventory)["sample"]["status"], "changed")
+        mapping = profile_migrations(self.left, self.right, [self.request])
+        self.assertEqual(len(mapping), 1)
+        self.assertNotEqual(next(iter(mapping)), next(iter(mapping.values())))
+        for requests in ([], [self.request, self.request], [dict(self.request, case="other")],
+                         [dict(self.request, cmd_sha256="b" * 64)], [dict(self.request, profile="other")],
+                         [self.request, dict(self.request, case="missing")]):
+            with self.subTest(requests=requests), self.assertRaises(ValueError):
+                profile_migrations(self.left, self.right, requests)
+        self.assertEqual(compare(self.left, self.right, self.inventory)["sample"]["status"], "changed")
+
+    def test_migration_rejects_changed_solver_and_extra_recording(self):
+        self.prepare_migration()
+        path = next(self.right.glob("sample/*/baseline.json"))
+        data = json.loads(path.read_text())
+        data["linear_solver_override"] = "sparselu"
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "differences"):
+            profile_migrations(self.left, self.right, [self.request])
+        data["linear_solver_override"] = "umfpack"
+        data["stages"][0]["accepted_points"] += 1
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "differences"):
+            profile_migrations(self.left, self.right, [self.request])
+        data["stages"][0]["accepted_points"] -= 1
+        path.write_text(json.dumps(data))
+        capture(self.work, self.right / "sample", "umfpack")
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            profile_migrations(self.left, self.right, [self.request])
+
+    @unittest.skipUnless(importlib.util.find_spec("h5py"), "optional state comparison requires h5py")
+    def test_explicit_migration_preserves_state_checks_and_reports_both_ids(self):
+        import h5py
+
+        self.prepare_migration()
+        for root in (self.left, self.right):
+            path = next(root.glob("sample/*/stage_plan.json"))
+            plan = json.loads(path.read_text())
+            plan["stages"][0]["output_state"] = "state.h5"
+            path.write_text(json.dumps(plan))
+            archive = path.with_name("state.h5")
+            with h5py.File(archive, "w") as out:
+                out.create_dataset("psi", data=[0.2, -0.1])
+        output = self.root / "comparison"
+        with self.assertRaisesRegex(ValueError, "mismatched command sets"):
+            compare_recordings(self.left, self.right, output)
+        result = compare_recordings(self.left, self.right, output, migrations=[self.request])
+        self.assertEqual(result["state"], 1)
+        report = json.loads((output / "profile-migrations.json").read_text())
+        self.assertEqual(report["requests"], [self.request])
+        change, = report["matched"]
+        self.assertNotEqual(change["reference_id"], change["candidate_id"])
+        with h5py.File(archive, "r+") as changed:
+            changed["psi"][0] = 0.3
+        with self.assertRaisesRegex(ValueError, "artifacts differ"):
+            compare_recordings(self.left, self.right, self.root / "changed", migrations=[self.request])
 
     def test_rejects_corrupt_output(self):
         next(self.right.glob("*/*/stage00.csv")).write_text("truncated\n")

@@ -65,13 +65,64 @@ def trace_digest(path):
     return counts + (sha("\n".join(messages).encode()),)
 
 
+def command_key(case, data):
+    identity = {k: data[k] for k in ("inputs", "profile", "linear_solver_override")}
+    return case, sha(json.dumps(identity, sort_keys=True).encode())
+
+
+def profile_migrations(reference, candidate, requests):
+    """Validate explicit named-to-unnamed changes before matching any state archives."""
+    from compare_sdevice_baselines import collect, effective
+
+    if not isinstance(requests, list) or not requests:
+        raise ValueError("Expected a nonempty list of profile migrations")
+    pending = set()
+    for row in requests:
+        if (not isinstance(row, dict) or set(row) != {"case", "cmd_sha256", "profile"}
+                or not all(isinstance(v, str) and v for v in row.values())
+                or not re.fullmatch("[0-9a-f]{64}", row["cmd_sha256"])):
+            raise ValueError("Expected case, cmd_sha256 and original profile for each migration")
+        key = row["case"], row["cmd_sha256"], row["profile"]
+        if key in pending:
+            raise ValueError(f"Duplicate migration: {key}")
+        pending.add(key)
+
+    def index(root):
+        result = {}
+        for case, runs in collect(root).items():
+            for run in runs:
+                key = command_key(case, run)
+                if key in result:
+                    raise ValueError(f"Ambiguous command in {case}")
+                result[key] = effective(run)
+        return result
+
+    left, right = index(reference), index(candidate)
+    mapping = {}
+    used = set()
+    for old, run in left.items():
+        case = old[0]
+        selector = case, run["inputs"]["cmd"], run["profile"]
+        if selector in pending:
+            if selector in used:
+                raise ValueError(f"Ambiguous migration in {case}")
+            used.add(selector)
+            run["profile"] = None
+        new = command_key(case, run)
+        if right.pop(new, None) != run:
+            raise ValueError(f"Migration does not explain recorded differences in {case}")
+        mapping[old] = new
+    if pending != used or right:
+        raise ValueError("Unused profile migrations or unexpected candidate recordings")
+    return mapping
+
+
 def snapshot(root, trace_root=None):
     runs, manifests = {}, {}
     for path in sorted(root.glob("*/*/baseline.json")):
         data = read(path)
         folder, case = path.parent, path.parent.parent.name
-        identity = {k: data[k] for k in ("inputs", "profile", "linear_solver_override")}
-        key = (case, sha(json.dumps(identity, sort_keys=True).encode()))
+        key = command_key(case, data)
         if data["exit_code"] or key in runs:
             raise ValueError(f"Failed or ambiguous recording at {folder}")
         runs[key] = {
@@ -134,6 +185,23 @@ def compare(base, candidate, output):
     return totals
 
 
+def compare_recordings(reference, candidate, output, *, trace_roots=(None, None), migrations=None):
+    mapping = None if migrations is None else profile_migrations(reference, candidate, migrations)
+    left = snapshot(reference, trace_roots[0])
+    right = snapshot(candidate, trace_roots[1])
+    if mapping is not None:
+        if mapping.keys() != left.keys() or set(mapping.values()) != right.keys():
+            raise ValueError("Profile migration does not cover the snapshots")
+        right = {old: right[new] for old, new in mapping.items()}
+    results = compare(left, right, output)
+    if mapping is not None:
+        changes = [{"case": old[0], "reference_id": old[1], "candidate_id": new[1]}
+                   for old, new in sorted(mapping.items()) if old != new]
+        report = {"requests": migrations, "matched": changes}
+        (output / "profile-migrations.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
@@ -141,10 +209,17 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--trace-roots", nargs=2, type=Path, default=(None, None),
                         metavar=("REFERENCE_BUILD", "CANDIDATE_BUILD"))
+    parser.add_argument("--profile-migrations", type=Path, metavar="JSON",
+                        help="Verify listed migrations from named profiles to explicit controls")
     args = parser.parse_args()
-    reference = snapshot(args.reference, args.trace_roots[0])
-    candidate = snapshot(args.candidate, args.trace_roots[1])
-    print(json.dumps(compare(reference, candidate, args.output), indent=2))
+    requests = None
+    if args.profile_migrations is not None:
+        requests = read(args.profile_migrations)
+        if not isinstance(requests, list):
+            parser.error("Expected a list of profile migrations")
+    results = compare_recordings(args.reference, args.candidate, args.output,
+                                 trace_roots=args.trace_roots, migrations=requests)
+    print(json.dumps(results, indent=2))
 
 
 if __name__ == "__main__":

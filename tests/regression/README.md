@@ -492,6 +492,31 @@ parts. Container layout and HDF5 attributes are outside this comparison.
 All top-level CSVs are compared byte for byte. Missing states, unmatched
 commands and ambiguous identities fail the check.
 
+When retiring named numerical profiles, first review the strict comparison
+and the recorded command arguments. The strict report continues to mark
+profile changes as `changed`. To verify the corresponding state archives,
+supply a JSON array in `--profile-migrations`. Each entry identifies a single
+reference invocation by CTest name, original CMD digest and profile. For
+example, replace the example digest with the recorded `inputs.cmd` value.
+
+```json
+[{"case": "sample", "cmd_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "profile": "old-v1"}]
+```
+
+```bash
+python scripts/compare_sdevice_states.py "$before" "$after" "$new_report_dir" \
+  --profile-migrations "$reviewed_changes" --trace-roots "$before_build" "$after_build"
+```
+
+This permits only the listed transitions to an unnamed configuration. Each
+entry must be used exactly once. The tool validates the recorded decks, curves
+and final fields, then requires equality of every other effective baseline
+field before comparing states, CSVs and optional traces. The CSVs use the
+reference identities. A successful comparison saves both identities and
+the original request in `profile-migrations.json`. Keep the inventory and
+environment checks from the strict report. The archive check cannot detect
+a CTest missing from both directories or verify CLI arguments by itself.
+
 Omit `--trace-roots` when intermediate runner logs were removed. With this
 option, each retained stage log must match the recorded manifest on its own
 side. The report compares ordered solve, step control, external circuit,
