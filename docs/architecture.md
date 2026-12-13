@@ -68,6 +68,17 @@ for the selection limits. The optional `--population-linear-defect` is
 applied after all stages have selected their operators. It cannot enable a
 different coordinate system or override a conflicting configured method.
 
+[Physics selection](../scripts/vela_sdevice/physics_selection.py) translates
+the canonical CMD models into the active PAR families. It binds bulk
+selectors to the imported silicon regions before a uniform transport
+operator can use them. [PAR resolution](../scripts/vela_sdevice/materials/parameters.py)
+checks the value each region inherits and retains the source of every
+regional override. Material evaluation still owns the temperature laws.
+[Coefficient projection](../scripts/vela_sdevice/deck_emit/coefficients.py)
+converts active inputs to solver units, separately from model activation,
+SLOT population controls and the choice of spatial discretization.
+For a scoped example and limits see the [configuration schema](config_schema.md#bulk-physics-and-regional-par-inputs).
+
 [Transport controls](../scripts/vela_sdevice/transport_controls.py) check
 ideal contacts, initialization and coupled equation sets. The
 [bipolar path](../scripts/vela_sdevice/bipolar_transport.py) distinguishes

@@ -471,6 +471,12 @@ additional deep-off control. The SingleDevice regression supplies
 These values reproduce that reference only. Verify both gate sweeps and
 the intervening frozen Load. Check the SLOT BVDS and IdVg bindings by
 file role, including their distinct material inputs.
+For scoped inputs run `sdevice_cmd_parser`, `sdevice_materials`,
+`sdevice_deck_emit` and `sdevice_orchestrator`. Check the mesh targets
+and per-region parameter sources, including decimal differences below
+binary64 precision. A change of CMD or PAR changes input identity, so
+compare the physical fields, curves and solver states independently of
+the unchanged-input regression.
 The old profile names still resolve. The comparator treats profile identity as
 part of the run. Compare deck, curve, field and state data separately
 when qualifying a migration from named to explicit controls.

@@ -1,78 +1,14 @@
 """Map effective Physics declarations and material parameters to solver models."""
 from __future__ import annotations
 
-from copy import deepcopy
-from decimal import Decimal, localcontext
 import re
 
-from ..cmd_parser.syntax import SourceNumber
-from .common import DeckEmitError, _decimal, _decision, _finite
-
-_SUFFIXES = (
-    ("_m2_V_s", "_cm2_V_s"), ("_m6_per_s", "_cm6_per_s"),
-    ("_m_per_s", "_cm_per_s"), ("_m_per_V", "_cm_per_V"),
-    ("_V_per_m", "_V_per_cm"), ("_m_inv", "_cm_inv"),
-    ("_m_s", "_cm_s"), ("_V_m", "_V_per_cm"), ("_m3", "_cm3"), ("_m2", "_cm2"),
-)
-_OLD_KEYS = {"ni": "ni_cm3", "mun": "mun_cm2_V_s", "mup": "mup_cm2_V_s",
-             "donors": "donors_cm3", "acceptors": "acceptors_cm3",
-             "contact_radius": "contact_radius_um", "depth_m": "depth_um",
-             "surface_recombination_velocity": "surface_recombination_velocity_cm_per_s"}
+from .common import DeckEmitError, _decision
+from .coefficients import _set, apply_parameters
+from .slot import apply_idvd_population
 
 
-def v2_key(path: str) -> str:
-    if path.startswith("solver.band_to_band."):
-        return path
-    parts = path.split(".")
-    key = parts[-1]
-    if key in _OLD_KEYS:
-        key = _OLD_KEYS[key]
-    else:
-        for old, new in _SUFFIXES:
-            if key.endswith(old):
-                key = key[:-len(old)] + new
-                break
-    return ".".join(parts[:-1] + [key])
-
-
-def _set(doc: dict, path: str, value: object) -> None:
-    keys = path.split(".")
-    for key in keys[:-1]:
-        if key in doc and not isinstance(doc[key], dict):
-            raise DeckEmitError("E407", detail=f"conflicting parameter path {path}")
-        doc = doc.setdefault(key, {})
-    doc[keys[-1]] = deepcopy(value)
-
-
-def _slot_idvd_coefficients(report, temperature):
-    """Resolve authoritative PAR operands in the units of the emitted deck."""
-    result, auger = {}, {}
-    for row in report["solver_parameters"]:
-        path = v2_key(row["target"])
-        literal = row.get("decimal_par")
-        if literal is None or not path.startswith((
-                "solver.mobility.", "solver.impact_ionization.", "solver.bandgap_narrowing.",
-                "solver.srh_doping_dependence.", "solver.auger_")):
-            continue
-        value = Decimal(literal)
-        if row["section"] == "PhuMob" and row["parameter"] == "alpha1_g_k":
-            path = path.removesuffix(" = -source")
-            value = -value
-        if row["section"] == "Auger" and row["parameter"] in ("A", "B", "C"):
-            auger.setdefault((row["material"], path), {})[row["parameter"]] = value
-            continue
-        result[path.removeprefix("solver.")] = value
-        if row["section"] == "Scharfetter" and row["parameter"] == "taumax":
-            result["tau_n_s" if row["carrier"] == "electron" else "tau_p_s"] = value
-    with localcontext() as context:
-        context.prec = 50
-        ratio = _decimal(temperature) / Decimal(300)
-        for (_, path), parts in auger.items():
-            result[path.removeprefix("solver.")] = parts["A"] + ratio * (parts["B"] + ratio * parts["C"])
-    return {key: str(value) for key, value in result.items()}
-
-
-def emit_physics(ir: dict, report: dict, decisions: list) -> dict:
+def _model_defaults(physics, decisions):
     deck = {"solver": {"mobility": {"model": "constant", "doping_concentration_basis": "total_impurity"}, "recombination": [],
                        "impact_ionization": {"model": "none"}}}
     solver = deck["solver"]
@@ -80,7 +16,7 @@ def emit_physics(ir: dict, report: dict, decisions: list) -> dict:
     # to the applied voltage, including the minority carrier at high bias.
     solver["contact_boundary_minority_electron_relaxation"] = False
     suffixes = set()
-    for model in ir["physics"]["effective"]:
+    for model in physics["effective"]:
         if model["status"] == "unsupported":
             raise DeckEmitError(model.get("finding_id", "E106"), detail=model["key"])
         mapping = model.get("vela")
@@ -131,60 +67,20 @@ def emit_physics(ir: dict, report: dict, decisions: list) -> dict:
         _decision(decisions, "Avalanche", "SDevice drift-diffusion defaults",
                   "solver.impact_ionization", avalanche,
                   "Current-density source with explicit driving force; generic SG edge support")
-    values = {}
-    for row in report["solver_parameters"]:
-        if row.get("status") == "approximated" and not report.get("allow_lossy"):
-            raise DeckEmitError("E407", detail="lossy materials report is not authorized")
-        path = v2_key(row["target"])
-        value = row["value_si"] if path.startswith("solver.band_to_band.") else row["value_par"]
-        if row["section"] == "PhuMob" and row["parameter"] == "alpha1_g_k":
-            path = path.removesuffix(" = -source")
-            value = -value
-        if row["target"] in ("solver.auger_cn_m6_per_s", "solver.auger_cp_m6_per_s"):
-            # Older reports include the raw A/B/C rows as well as the combined row.
-            if row["parameter"] != "A+B(T/300)+C(T/300)^2":
-                continue
-            value = row["value_si"] * 1e12
-        _finite(value, path)
-        if path in values and values[path] != value:
-            raise DeckEmitError("E407", detail=f"material-dependent {path} cannot use a global solver value")
-        values[path] = value
-        _set(deck, path, value)
-        if row["section"] == "Scharfetter" and row["parameter"] == "taumax":
-            _set(deck, "solver.tau_n_s" if row["carrier"] == "electron" else "solver.tau_p_s", value)
-    # A parameter declaration does not activate a Physics option. The C++
-    # schema otherwise enables doping dependence whenever this object exists.
-    if "srh_doping_dependence" in solver:
-        solver["srh_doping_dependence"].setdefault("enabled", False)
+    return deck
+
+
+def emit_physics(ir: dict, report: dict, decisions: list) -> dict:
+    deck = _model_defaults(ir["physics"], decisions)
+    apply_parameters(deck, report)
     if report.get("slot_idvd_population_coordinates"):
-        solver["state_variables"] = "potential_density"
-        solver["coupled_operator"] = "legacy"
-        solver["primary_variable_coordinates"] = "physical"
-        solver["carrier_statistics"].update(model="fermi_dirac_joyce_dixon", transport="effective_band_sg")
-        solver["normalization"] = {"reference_concentration_cm3": "auto"}
-        solver["auger_excess_product"] = "generalized_fermi"
-        solver["recombination_materials"] = ["Si"]
-        solver["recombination_volume_policy"] = "material_local_box"
-        solver["population_stopping_rule"] = "native_approx"
-        solver["population_update"] = {"protection": "local_nonpositive"}
-        solver["contact_preprojection"] = True
-        solver["contact_boundary_reconstruction"] = "legacy_node_local"
-        _decision(decisions, "SLOT IdVd Ohmic contacts", "local signed doping",
-                  "solver.contact_boundary_reconstruction", "legacy_node_local",
-                  "Preserve the local doping polarity on mixed source/body and gate contacts")
-        for key, literal in _slot_idvd_coefficients(report, ir["physics"]["temperature_K"] or 300).items():
-            _set(deck, "solver." + key, SourceNumber(literal))
-        _decision(decisions, "Fermi", True, "solver.carrier_statistics.model",
-                  "fermi_dirac_joyce_dixon", "Use the verified SLOT Fermi approximation")
-        _decision(decisions, "SLOT IdVd", "ExtendedPrecision with Fermi and PhuMob",
-                  "solver.state_variables", "potential_density",
-                  "Use Unit-scaled populations and effective-band SG")
+        apply_idvd_population(deck, report, ir["physics"]["temperature_K"] or 300, decisions)
+    solver = deck["solver"]
     solver["temperature_K"] = ir["physics"]["temperature_K"] or 300.0
     if report.get("temperature_K") != solver["temperature_K"]:
         raise DeckEmitError("E407", detail="IR and materials temperatures differ")
     # OldSlotboom dEg0 is already in the material ni; retain only the doping law here.
     return solver
-
 
 
 def apply_interface_transport(solver, math_cfg, mesh, decisions):

@@ -19,7 +19,8 @@ import time
 from ..cmd_parser import parse_cmd_file
 from .configuration import resolve_configuration, select_transport
 from ..deck_emit import DeckEmitError, EmitOptions, bind_current_start, emit_stage_plan, rebase_stage, write_stage_plan
-from ..materials import MaterialsError, active_models_from_ir, default_models_par_path, emit_materials, write_materials
+from ..physics_selection import active_models_from_ir, bind_physics
+from ..materials import MaterialsError, default_models_par_path, emit_materials, write_materials
 from ..deck_emit.math_controls import mixed_population_policy
 from ..log_levels import WORKBENCH_COMMAND_ENV, log_enabled
 from ..mesh_import import MeshImportError, import_grid, check_electrodes
@@ -252,11 +253,14 @@ class DeviceRun:
                 raise RunError("E401", "Electrodes have no matching mesh contacts", findings=findings)
             sv.validate(sv.load_schema(resource_root() / "schemas/vela.mesh_qualification.v1.schema.json"), mesh)
             constants_profile = getattr(self.options, "physical_constants_profile", None) or "sentaurus_u2022_12"
-            if transport is not None:
-                try:
+            try:
+                bindings = bind_physics(self.ir["physics"], mesh["regions"])
+                if bindings:
+                    self.manifest["physics_bindings"] = bindings
+                if transport is not None:
                     transport.validate_mesh(mesh)
-                except ValueError as error:
-                    raise RunError("E407", str(error)) from error
+            except ValueError as error:
+                raise RunError("E407", str(error)) from error
             electrode_materials = [e["attributes"]["material"] for e in self.ir["electrodes"] if "material" in e["attributes"]]
             default_par = getattr(self.options, "default_par", None)
             parameter_path = self.cmd.parent / self.ir["files"]["parameter"]["resolved"]
@@ -304,7 +308,8 @@ class DeviceRun:
                     default_par=default_par,
                     constants_profile=constants_profile,
                     active_models=active_models_from_ir(self.ir), temperature_K=self.ir["physics"]["temperature_K"] or 300,
-                    mesh_materials=mesh["materials"], electrode_materials=electrode_materials,
+                    mesh_materials=mesh["materials"], mesh_regions=mesh["regions"],
+                    electrode_materials=electrode_materials,
                     effective_models=self.ir["physics"]["effective"], allow_lossy=self.options.allow_lossy,
                     band_edge_sensitive=bool(schottky),
                     schottky_work_function=precision == "double" and bool(schottky) and all(

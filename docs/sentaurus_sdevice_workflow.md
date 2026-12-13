@@ -209,7 +209,9 @@ C3 的单位由自身 schema 与 `unit_system` 定义；装载到 `format_versio
 - 半导体标量：`Eg(T)` 为 Varshni；`Nc/Nv` 用 Formula 1 质量律与 `2(2π m kB T/h²)^{3/2}`（CODATA 2018，与
   `include/vela/core/PhysicalConstants.h` 一致）；`ni = sqrt(Nc Nv) exp(−(Eg(T)+dEg0)/2kT)`，`dEg0(OldSlotboom)`
   只在 OldSlotboom 激活时折入 `ni`，不进入 `bandgap_eV`；`mun/mup` 取 `ConstantMobility.mumax`。
-- 绝缘体只需 `Epsilon`（可带 `Bandgap`）；`Region=`/`*Interface=` 作用域含激活参数 → E404 `(unsupported_scope)`。
+- 绝缘体只需 `Epsilon`（可带 `Bandgap`）。通用 PAR 导入按区域、材料、用户全局、默认材料库的顺序逐参数查找。
+  `Region=` 的活动参数须能在网格上唯一定位，同一材料的所有区域在继承后须完全一致。区域不明、值不一致或活动接口参数均报 E404。
+  CMD 的区域模型须覆盖全部硅输运区域并产生一致模型集。见[作用域示例和适用范围](config_schema.md#bulk-physics-and-regional-par-inputs)。
 - `approximated` 需 `--allow-lossy`；`unsupported_*`/`unmapped` 致命。发射器对以下矩阵行做有据可查的“无效果”
   降级并写入 `inert[]`：`Bandgap.alpha2=0`、`beta2`（alpha2=0）、`EgMin=0`、`dEgMin`（EgMin=0）、
   `Bgn2Chi`（无带边敏感接触/异质界面时；`--band-edge-sensitive` 保持有损）、`ConstantMobility.mutunnel`

@@ -12,6 +12,7 @@ import json
 import sys
 from pathlib import Path
 
+from vela_sdevice.physics_selection import bind_physics
 from vela_sdevice.materials import (MaterialsError, active_models_from_ir, default_models_par_path,
                                     emit_materials, write_materials)
 
@@ -49,15 +50,24 @@ def main(argv: list[str] | None = None) -> int:
             temperature = float(ir.get("physics", {}).get("temperature_K", 300.0))
     if temperature is None:
         temperature = 300.0
+    regions = []
     materials = list(args.materials)
     if args.mesh_qualification is not None:
         report = json.loads(args.mesh_qualification.read_text(encoding="utf-8"))
         materials.extend(report.get("materials", []))
+        regions = report.get("regions", [])
+        if args.ir is not None:
+            try:
+                bind_physics(ir["physics"], regions)
+            except ValueError as error:
+                print(f"E407: {error}", file=sys.stderr)
+                return 4
     if not materials:
         parser.error("no mesh materials given (--materials or --mesh-qualification)")
 
     try:
         result = emit_materials(args.par, active_models=models, temperature_K=temperature, mesh_materials=materials,
+                                mesh_regions=regions,
                                 electrode_materials=args.electrode_material, allow_lossy=args.allow_lossy,
                                 band_edge_sensitive=args.band_edge_sensitive, default_par=args.default_par,
                                 benchmark=args.benchmark, effective_models=effective, constants_profile=args.physical_constants_profile)

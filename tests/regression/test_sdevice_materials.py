@@ -482,6 +482,69 @@ class FailClosedTest(unittest.TestCase):
             self.assertEqual(["vela_default"], si_report["sections"]["Scharfetter"]["origins"])
             self.assertEqual(["user_material"], si_report["sections"]["Epsilon"]["origins"])
 
+    def test_region_overrides_precede_material_and_keep_carrier_units(self):
+        with _tmpdir() as tmp:
+            par = _write_par(Path(tmp), '''Scharfetter {
+  taumax = 1e-6, 2e-6
+}
+Material = "Silicon" {
+Scharfetter {
+  taumax = 3e-6, 4e-6
+  Nref = 1e16, 2e16
+}
+}
+Region = "Body" {
+Scharfetter {
+  taumax = 5.00000000000000001e-6, 6e-6
+}
+}
+''')
+            result = mat.emit_materials(par, active_models=["SRH"], temperature_K=300, mesh_materials=["Si"],
+                                        mesh_regions=[{"name": "Body", "material": "Si"}])
+            rows = {(p["parameter"], p["carrier"]): p for p in result.report["solver_parameters"]
+                    if p["section"] == "Scharfetter"}
+            self.assertEqual(rows["taumax", "electron"]["decimal_par"], "5.00000000000000001e-6")
+            self.assertEqual(rows["taumax", "hole"]["value_si"], 6e-6)
+            self.assertEqual(rows["taumax", "hole"]["origin"], "user_region")
+            self.assertEqual(rows["Nref", "electron"]["value_si"], 1e22)
+            self.assertEqual(rows["Nref", "hole"]["origin"], "user_material")
+            self.assertEqual(result.report["region_parameters"][0]["sources"][0]["region"], "Body")
+
+    def test_every_region_must_inherit_the_same_exact_parameter(self):
+        regions = [{"name": name, "material": "Si"} for name in ("bulk", "cap")]
+        with _tmpdir() as tmp:
+            def run(name, value, mesh=regions):
+                text = ('Material = "Si" {\nEpsilon {\n epsilon = 11.7\n}\n}\n'
+                        f'Region = "{name}" {{\nEpsilon {{\n epsilon = {value}\n}}\n}}\n')
+                return mat.emit_materials(_write_par(Path(tmp), text), active_models=[], temperature_K=300,
+                                          mesh_materials=["Si"], mesh_regions=mesh,
+                                          extended80_temperature_literal="300")
+            same = run("cap", "11.700")
+            sources = same.report["region_parameters"][0]["sources"]
+            self.assertEqual([s["origin"] for s in sources], ["user_material", "user_region"])
+            self.assertEqual(_material(same, "Si")["decimal_eps_r"], "11.700")
+            for value in ("12.5", "11.70000000000000001"):
+                with self.assertRaisesRegex(mat.MaterialsError, "nonuniform_region_values"):
+                    run("cap", value)
+            for name, mesh in [("Cap", regions), ("cap", regions + regions)]:
+                with self.assertRaisesRegex(mat.MaterialsError, "unknown_or_ambiguous_region"):
+                    run(name, "11.7", mesh)
+
+    def test_active_regional_recombination_cannot_target_an_oxide(self):
+        with _tmpdir() as tmp:
+            par = _write_par(Path(tmp), 'Region = "Ox" {\nScharfetter {\n taumax = 1e-4, 1e-4\n}\n}\n')
+            with self.assertRaisesRegex(mat.MaterialsError, "unsupported_scope"):
+                mat.emit_materials(par, active_models=["SRH"], temperature_K=300, mesh_materials=["SiO2"],
+                                   mesh_regions=[{"name": "Ox", "material": "SiO2"}])
+
+    def test_inactive_regional_recombination_cannot_enable_srh(self):
+        with _tmpdir() as tmp:
+            par = _write_par(Path(tmp), 'Region = "Body" {\nScharfetter {\n taumax = 1e-4, 1e-4\n}\n}\n')
+            result = mat.emit_materials(par, active_models=[], temperature_K=300, mesh_materials=["Si"],
+                                        mesh_regions=[{"name": "Body", "material": "Si"}])
+            self.assertEqual(result.report["ignored_scopes"][0]["section"], "Scharfetter")
+            self.assertFalse(any(p["section"] == "Scharfetter" for p in result.report["solver_parameters"]))
+
     def test_region_scope_with_active_parameters_is_e404(self) -> None:
         text = 'Region = "R.Si" {\nScharfetter\n{\n  taumax = 1e-6 , 1e-6  # [s]\n}\n}\n'
         with _tmpdir() as tmp:

@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 import math
 
+from .physics_selection import model_parameters
 from .transport_controls import coupled_sweeps, group_stages, transport_contacts
 
 
@@ -67,15 +68,15 @@ class BoxTransport:
     def from_command(cls, ir, *, compensated=False, interface=None):
         names = transport_contacts(ir, 4)
         physics = ir["physics"]
-        models = {item["key"] for item in physics["effective"]}
+        params = model_parameters(physics)
+        models = set(params)
         required = {"Fermi", "EffectiveIntrinsicDensity.OldSlotboom", "Mobility.DopingDependence",
                     "Mobility.Enormal", "Mobility.eHighFieldSaturation", "Mobility.hHighFieldSaturation",
                     "Recombination.SRH"}
         if interface is not None:
-            params = {m["key"]: m["parameters"] for m in physics["effective"]}
             srh = params.get("Recombination.SRH", {})
             if (compensated or models != ((required - {"Fermi"}) | {"eQuantumPotential"})
-                    or physics["temperature_K"] != 300 or physics.get("scoped") or physics.get("fixed_charges")
+                    or physics["temperature_K"] != 300 or physics.get("fixed_charges")
                     or not srh.get("doping_dependence") or not srh.get("temperature_dependence")
                     or any(params[k].get("driving_force") != "GradQuasiFermi"
                            for k in ("Mobility.eHighFieldSaturation", "Mobility.hHighFieldSaturation"))):
@@ -85,7 +86,7 @@ class BoxTransport:
             return cls(names, True, ramps, False, interface, active)
         quantum = "eQuantumPotential" in models
         if (models - {"eQuantumPotential"} != required or physics["temperature_K"] != 300
-                or physics.get("scoped")):
+                or physics.get("fixed_charges")):
             raise ValueError("MOS box transport requires uniform 300 K Fermi/OldSlotboom, "
                              "doping-dependent high-field mobility with Enormal, and SRH")
         sweeps = coupled_sweeps(ir["stages"], quantum=quantum)

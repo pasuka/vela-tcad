@@ -5811,3 +5811,47 @@ The standard deck canonicalizer converts the physical `*_cm3` keys above to
 cm^-3 values and its field parser uses the supplied scaling context. Legacy
 SI decks use m^-3 values (1 cm^-3 = 1e6 m^-3). Specifying both spellings for
 the same control is rejected. Internal callback conversion remains separate.
+
+## Bulk Physics and regional PAR inputs
+
+For a mesh with one silicon region named `body`, these CMD blocks can be
+used alongside the usual File, Electrode, Math and Solve blocks.
+
+```text
+Physics { Temperature = 300 }
+Physics(Material="Silicon") { Mobility(DopingDep) }
+Physics(Region="body") { Recombination(SRH) }
+```
+
+The corresponding user PAR can supply both carrier lifetimes in seconds.
+
+```text
+Region = "body" {
+  Scharfetter {
+    taumax = 7e-6, 8e-6
+  }
+}
+```
+
+- Bulk Physics supports uniform silicon transport. Material names `Si`
+  and `Silicon` select silicon. Region names are case-sensitive. Blocks for
+  a target may contribute complementary models. The parser checks the
+  combined global, material and regional model sets and rejects conflicting
+  declarations at one target or different regional temperatures (E113).
+  When regional models are present, all silicon transport regions must
+  be covered. Mesh mismatches fail before solve (E407). Fixed charges
+  retain their separate interface and insulator rules.
+- The generic PAR importer resolves each active parameter from Region,
+  Material, user globals and the material defaults library in that order.
+  All regions sharing a material must agree on that parameter after
+  inheritance, including its original decimal value. Different values,
+  ambiguous names and unsupported active interface parameters fail with
+  E404. An inactive PAR section does not activate a physical model.
+  The standalone materials command needs `--mesh-qualification` for active
+  regional inputs. The explicitly bound SLOT IALMob path still requires
+  its prepared material files and rejects regional PAR overrides.
+- Use `sd-sim --check --keep-intermediate device.cmd` to inspect
+  `run_manifest.json` (`physics_bindings`) and `materials_report.json`
+  (`region_parameters`, with explicit and inherited sources). A regional
+  source has origin `user_region`. Standalone deck emission checks regional
+  sources against the mesh again.

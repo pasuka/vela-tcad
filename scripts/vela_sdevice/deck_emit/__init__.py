@@ -15,13 +15,15 @@ import re
 from .. import schema_validator as sv
 from ..cmd_parser.solve import active_bank_rose_threshold
 from ..cmd_parser.syntax import SourceNumber
+from ..physics_selection import bind_physics
 from ..resources import resource_root
 from .bvmethods import apply_bvmethods_profile
 from .strategies import THERMIONIC, select_voltage_strategies
 from .common import DeckEmitError, StageControls, _decimal, _decision, _finite
 from .math_controls import (apply_population_linear_defect, apply_precision, apply_stage_math,
                             emit_decimal_controls, mixed_population_policy, record_math_decisions)
-from .physics import apply_interface_transport, emit_physics, v2_key
+from .coefficients import v2_key
+from .physics import apply_interface_transport, emit_physics
 from .profiles import (AVALANCHE_PROFILES, PN2D_OBTUSE_PROFILE, apply_two_terminal_population,
                        apply_sidecar, apply_voltage_profile)
 from .slot import apply_extended_update, apply_idvd_controls, bind_load_line
@@ -254,6 +256,19 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         sv.validate(sv.load_schema(REPO / "schemas/vela.mesh_qualification.v1.schema.json"), mesh)
     except (sv.SchemaError, sv.ValidationError) as error:
         raise DeckEmitError("E407", detail=str(error)) from error
+    try:
+        bindings = bind_physics(ir["physics"], mesh["regions"])
+        if bindings and any(m["role"] == "transport_semiconductor" and m["name"] != "Si"
+                            for m in report.get("materials", ())):
+            raise ValueError("Scoped bulk Physics requires silicon-only transport")
+    except ValueError as error:
+        raise DeckEmitError("E407", detail=str(error)) from error
+    if report.get("effective_models") and report["effective_models"] != ir["physics"]["effective"]:
+        raise DeckEmitError("E407", detail="materials report and CMD select different Physics models")
+    for entry in report.get("region_parameters", ()):
+        regions = sorted(r["name"] for r in mesh["regions"] if r["material"] == entry["material"])
+        if not regions or regions != sorted(row["region"] for row in entry["sources"]):
+            raise DeckEmitError("E407", detail="regional PAR inputs differ from the mesh")
     if sha != ir["source"]["sha256"]:
         raise DeckEmitError("E407", detail="cmd SHA256 differs from execution IR")
     if report.get("schema") != "vela.sdevice_materials_report.v1" or report.get("blocking"):

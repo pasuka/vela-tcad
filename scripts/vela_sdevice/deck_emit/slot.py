@@ -5,6 +5,35 @@ from copy import deepcopy
 
 from .common import DeckEmitError, StageControls, _decision
 from ..transport_controls import population_metric
+from ..cmd_parser.syntax import SourceNumber
+from .coefficients import _set, slot_idvd_coefficients
+
+
+def apply_idvd_population(deck, report, temperature, decisions):
+    """Select the qualified SLOT discretization after projecting the physical model."""
+    solver = deck["solver"]
+    solver["state_variables"] = "potential_density"
+    solver["coupled_operator"] = "legacy"
+    solver["primary_variable_coordinates"] = "physical"
+    solver["carrier_statistics"].update(model="fermi_dirac_joyce_dixon", transport="effective_band_sg")
+    solver["normalization"] = {"reference_concentration_cm3": "auto"}
+    solver["auger_excess_product"] = "generalized_fermi"
+    solver["recombination_materials"] = ["Si"]
+    solver["recombination_volume_policy"] = "material_local_box"
+    solver["population_stopping_rule"] = "native_approx"
+    solver["population_update"] = {"protection": "local_nonpositive"}
+    solver["contact_preprojection"] = True
+    solver["contact_boundary_reconstruction"] = "legacy_node_local"
+    _decision(decisions, "SLOT IdVd Ohmic contacts", "local signed doping",
+              "solver.contact_boundary_reconstruction", "legacy_node_local",
+              "Preserve the local doping polarity on mixed source/body and gate contacts")
+    for key, literal in slot_idvd_coefficients(report, temperature).items():
+        _set(deck, "solver." + key, SourceNumber(literal))
+    _decision(decisions, "Fermi", True, "solver.carrier_statistics.model",
+              "fermi_dirac_joyce_dixon", "Use the verified SLOT Fermi approximation")
+    _decision(decisions, "SLOT IdVd", "ExtendedPrecision with Fermi and PhuMob",
+              "solver.state_variables", "potential_density",
+              "Use Unit-scaled populations and effective-band SG")
 
 
 def apply_idvd_controls(stage: StageControls, avalanche_model):

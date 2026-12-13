@@ -2,6 +2,8 @@
 from copy import deepcopy
 from dataclasses import dataclass
 
+from .physics_selection import model_parameters
+
 
 def _require(condition, message):
     if not condition:
@@ -22,7 +24,8 @@ class SlotTransport:
 
     @classmethod
     def from_command(cls, ir):
-        native = {model["key"] for model in ir["physics"]["effective"]}
+        params = model_parameters(ir["physics"])
+        native = set(params)
         common = {"Mobility.Enormal", "Mobility.HighFieldSaturation", "Recombination.SRH", "Recombination.Auger"}
         avalanche_key = "Recombination.Avalanche"
         narrowing_keys = {
@@ -38,8 +41,8 @@ class SlotTransport:
         _require(native - selections - {"EffectiveIntrinsicDensity.NoFermi", avalanche_key} == common
                  and (wide or (not fixed_bias and narrowing == "old_slotboom")),
                  "SLOT stage binding requires a supported Boltzmann physics and precision profile")
-        srh = next(m["parameters"] for m in ir["physics"]["effective"] if m["key"] == "Recombination.SRH")
-        avalanche = next((m["parameters"] for m in ir["physics"]["effective"] if m["key"] == "Recombination.Avalanche"), {})
+        srh = params["Recombination.SRH"]
+        avalanche = params.get(avalanche_key, {})
         _require(srh.get("doping_dependence") and (fixed_bias or
                  (avalanche.get("driving_force") == "GradQuasiFermi" and
                   avalanche.get("model", "VanOverstraeten") == "VanOverstraeten")),

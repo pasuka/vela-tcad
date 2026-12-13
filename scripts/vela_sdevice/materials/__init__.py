@@ -20,7 +20,7 @@ Design
   ``origin = "vela_default"``.  A mesh material that neither file defines is
   fatal (E403) -- Vela cannot substitute Sentaurus' proprietary defaults.
 * Fail closed: ``unsupported_*``/``unmapped`` parameters of an active model,
-  active parameters in region/interface scopes, and missing sections of an
+  unrepresentable region or interface parameters, and missing sections of an
   active model are fatal (E404).  ``approximated`` parameters are fatal unless
   ``allow_lossy`` is set, in which case they are written and listed under
   ``report["lossy"]``.  A small refinement table demotes matrix rows whose
@@ -43,7 +43,7 @@ import math
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 _SCRIPTS = Path(__file__).resolve().parents[2]
 if str(_SCRIPTS) not in sys.path:
@@ -51,7 +51,10 @@ if str(_SCRIPTS) not in sys.path:
 
 import sentaurus_parameter_ir as pir  # noqa: E402
 import sentaurus_parameter_map as pmap  # noqa: E402
-from vela_sdevice.mesh_import import MATERIAL_MAP, map_material  # noqa: E402
+from vela_sdevice.mesh_import import map_material  # noqa: E402
+from ..physics_selection import active_models_from_ir  # noqa: E402
+from .parameters import (MaterialsError, TEMPLATES, ParameterLibrary, _Param, _classify,
+                         _merge_layers, _sentaurus_names, apply_region_overrides)  # noqa: E402
 
 __all__ = [
     "MaterialsError", "EmitResult", "TEMPLATES", "SCHEMA_ID", "REPORT_SCHEMA_ID",
@@ -97,15 +100,6 @@ def physical_constants(profile: str = "sentaurus_u2022_12") -> dict:
     if profile not in CONSTANTS_PROFILES:
         raise ValueError(f"Unknown physical constants profile: {profile}")
     return dict(CONSTANTS_PROFILES[profile])
-
-FATAL = "fatal"
-#: Message templates (contract C8, docs/sentaurus_sdevice_workflow.md section 4).
-TEMPLATES: Dict[str, Tuple[str, str]] = {
-    "E303": (FATAL, "Parameter file '{name}' not found"),
-    "E403": (FATAL, "Material '{name}' is neither built in nor defined in the parameter file"),
-    "E404": (FATAL, "Parameter '{path}' of active model '{model}' cannot be imported ({status})"),
-    "E410": (FATAL, "Parameter file '{name}' cannot be parsed: {detail}"),
-}
 
 ROLE_TRANSPORT = "transport_semiconductor"
 ROLE_DIELECTRIC = "dielectric"
@@ -182,63 +176,13 @@ _SI_FACTORS: Dict[Tuple[str, str], Tuple[str, str, float]] = {
     ("vanOverstraetendeMan", "hbarOmega"): ("eV", "eV", 1.0),
     ("QuantumPotentialParameters", "theta"): ("1", "1", 1.0),
 }
-_AVALANCHE_MODELS = {
-    "vanoverstraeten": "VanOverstraeten", "okuto": "OkutoCrowell", "okutocrowell": "OkutoCrowell",
-    "lackner": "Lackner", "unibo": "UniBo", "unibo2": "UniBo2", "hatakeyama": "Hatakeyama",
-}
 _REFERENCE_T = 300.0
 _T_TOL = 1.0e-9
-
-
-class MaterialsError(Exception):
-    """Fail-closed emitter problem carrying the catalogue message id (E303/E403/E404/E410)."""
-
-    def __init__(self, message_id: str, **fields: object) -> None:
-        severity, template = TEMPLATES[message_id]
-        self.message_id = message_id
-        self.severity = severity
-        self.fields = fields
-        self.message = template.format(**fields)
-        super().__init__(f"{message_id}: {self.message}")
 
 
 def default_models_par_path() -> Path:
     from ..resources import resource_root
     return resource_root() / "share" / "vela" / "materials" / "models.par"
-
-
-# ---------------------------------------------------------------------------
-# Execution IR -> matrix model names
-# ---------------------------------------------------------------------------
-
-def active_models_from_ir(ir: dict) -> List[str]:
-    """Map C1 ``physics.effective[].key`` entries onto mapping-matrix model names."""
-    models: set[str] = set()
-    for item in ir.get("physics", {}).get("effective", []):
-        key = str(item["key"])
-        params = item.get("parameters") or {}
-        head, _, tail = key.partition(".")
-        if head == "Mobility":
-            name = tail
-            if name in ("eHighFieldSaturation", "hHighFieldSaturation"):
-                name = "HighFieldSaturation"
-            models.add(name)
-            if name == "Enormal":
-                models.add("EnormalDependence")
-        elif key == "Recombination.SRH":
-            models.add("SRH")
-            if params.get("temperature_dependence"):
-                models.add("TempDependence")
-        elif key == "Recombination.Avalanche":
-            raw = str(params.get("model", "VanOverstraeten"))
-            models.add(_AVALANCHE_MODELS.get(raw.lower(), raw))
-        elif key == "Recombination.Band2Band":
-            models.add("Band2BandTunneling")
-        elif head in ("Recombination", "EffectiveIntrinsicDensity") and tail:
-            models.add(tail)
-        else:
-            models.add(key)
-    return sorted(models)
 
 
 # ---------------------------------------------------------------------------
@@ -470,25 +414,6 @@ _LOSSY_RULES: Dict[Tuple[str, str], str] = {
 # ---------------------------------------------------------------------------
 
 @dataclass
-class _Param:
-    section: str
-    raw_name: str
-    base_name: str
-    variant: Optional[str]
-    values: List[Any]
-    value_kind: str
-    origin: str  # user_material | user_global | vela_default
-    scope_name: Optional[str]
-    source: Dict[str, Any]
-    formula: Optional[str]
-    raw_lexeme: str
-
-    @property
-    def key(self) -> Tuple[str, Optional[str]]:
-        return (self.base_name, self.variant)
-
-
-@dataclass
 class EmitResult:
     materials: dict
     report: dict
@@ -509,60 +434,6 @@ def _parse(path: Path) -> dict:
         raise MaterialsError("E410", name=path.name, detail=str(problem)) from None
 
 
-def _sentaurus_names(vela_name: str) -> List[str]:
-    names = [k for k, v in MATERIAL_MAP.items() if v == vela_name]
-    proper = {"silicon": "Silicon", "si": "Si", "oxide": "Oxide", "sio2": "SiO2"}
-    out = [proper.get(n, n) for n in names]
-    if vela_name not in out:
-        out.append(vela_name)
-    return out
-
-
-def _params_of(block: dict, origin: str) -> List[_Param]:
-    formula = pmap._formula_of(block)
-    out = []
-    for item in block.get("parameters", []):
-        if item.get("shadowed_by") is not None:
-            continue
-        out.append(_Param(
-            section=block["section"], raw_name=item["raw_name"],
-            base_name=item.get("base_name", item["raw_name"]), variant=item.get("variant"),
-            values=list(item.get("values") or []), value_kind=item.get("value_kind", ""),
-            origin=origin, scope_name=block["scope"].get("name"), source=dict(item.get("source", {})),
-            formula=formula, raw_lexeme=item["raw_lexeme"],
-        ))
-    return out
-
-
-def _collect(ir: dict, kind: str, names: Optional[Iterable[str]], origin: str) -> Dict[str, List[_Param]]:
-    """Merge active blocks of one scope kind into ``section -> params`` (last definition wins)."""
-    wanted = None if names is None else {n.lower() for n in names}
-    merged: Dict[str, Dict[Tuple[str, Optional[str]], _Param]] = {}
-    for block in pir.active_blocks(ir):
-        scope = block["scope"]
-        if scope.get("kind") != kind:
-            continue
-        if wanted is not None and str(scope.get("name", "")).lower() not in wanted:
-            continue
-        if block.get("variant"):
-            continue  # section variants (e.g. `Auger:high`) are not modelled
-        target = merged.setdefault(block["section"], {})
-        for param in _params_of(block, origin):
-            target[param.key] = param
-    return {section: list(params.values()) for section, params in merged.items()}
-
-
-def _merge_layers(layers: Sequence[Dict[str, List[_Param]]]) -> Dict[str, Dict[Tuple[str, Optional[str]], _Param]]:
-    """Per-parameter override: earlier layers win over later ones."""
-    merged: Dict[str, Dict[Tuple[str, Optional[str]], _Param]] = {}
-    for layer in layers:
-        for section, params in layer.items():
-            target = merged.setdefault(section, {})
-            for param in params:
-                target.setdefault(param.key, param)
-    return merged
-
-
 _ARITHMETIC_MATERIAL_SECTIONS = frozenset({"Bandgap", "eDOSMass", "hDOSMass"})
 
 
@@ -576,10 +447,7 @@ def project_material_arithmetic(par_path: Path, material: str, *, fold_old_slotb
     """Read effective band/DOS parameters without interpreting unrelated models."""
     user = pir.parse_parameter_ir(par_path, sections=_ARITHMETIC_MATERIAL_SECTIONS)
     default = pir.parse_parameter_ir(default_models_par_path(), sections=_ARITHMETIC_MATERIAL_SECTIONS)
-    names = _sentaurus_names(material)
-    merged = _merge_layers([_collect(user, "material", names, "user_material"),
-                            _collect(user, "global", None, "user_global"),
-                            _collect(default, "material", names, "vela_default")])
+    merged = ParameterLibrary(user, default).merged(material)
     return {"sections": {name: {p.raw_name: _arithmetic_operand(p) for p in values.values()}
                           for name, values in merged.items()},
             "fold_old_slotboom": fold_old_slotboom,
@@ -588,10 +456,7 @@ def project_material_arithmetic(par_path: Path, material: str, *, fold_old_slotb
 
 def bennett_coefficient_literals(par_path: Path, material: str) -> dict:
     ir = pir.parse_parameter_ir(par_path, sections={"Bennett"})
-    layers = _merge_layers([
-        _collect(ir, "material", _sentaurus_names(material), "user_material"),
-        _collect(ir, "global", None, "user_global"),
-    ])
+    layers = ParameterLibrary(ir).merged(material)
     result = {}
     for param in layers.get("Bennett", {}).values():
         if param.raw_name in ("Ebgn", "Nref"):
@@ -600,10 +465,6 @@ def bennett_coefficient_literals(par_path: Path, material: str) -> dict:
                 raise ValueError(f"{material}.Bennett.{param.raw_name} must be a scalar")
             result[param.raw_name] = literals[0]
     return result
-
-
-def _classify(param: _Param, models: Sequence[str]) -> pmap.Classification:
-    return pmap.classify(param.section, param.base_name, param.variant, param.formula, models, param.values)
 
 
 def _refine(param: _Param, classification: pmap.Classification, section_values: Dict[str, Any],
@@ -673,6 +534,7 @@ def _numbers(values: Sequence[Any]) -> List[float]:
 
 def emit_materials(par_path: Path, *, active_models: Sequence[str], temperature_K: float,
                    mesh_materials: Sequence[str], electrode_materials: Sequence[str] = (),
+                   mesh_regions: Sequence[dict] = (),
                    allow_lossy: bool = False, band_edge_sensitive: bool = False,
                    default_par: Optional[Path] = None, benchmark: Optional[str] = None,
                    effective_models: Optional[Sequence[dict]] = None,
@@ -700,7 +562,7 @@ def emit_materials(par_path: Path, *, active_models: Sequence[str], temperature_
 
     user_ir = _parse(par_path)
     default_ir = _parse(default_par) if default_par.exists() else {"blocks": [], "files": []}
-    user_global = _collect(user_ir, "global", None, "user_global")
+    library = ParameterLibrary(user_ir, default_ir)
 
     report: Dict[str, Any] = {
         "schema": REPORT_SCHEMA_ID,
@@ -728,40 +590,26 @@ def emit_materials(par_path: Path, *, active_models: Sequence[str], temperature_
     def tally(status: str) -> None:
         counts[status] = counts.get(status, 0) + 1
 
-    # Region / interface scopes cannot be represented; active parameters there are fatal.
-    for block in pir.active_blocks(user_ir):
-        kind = block["scope"].get("kind")
-        if kind in ("global", "material"):
-            continue
-        entry = {"kind": kind, "name": block["scope"].get("name"), "section": block["section"],
-                 "line": block.get("source_span", {}).get("line")}
-        for param in _params_of(block, f"user_{kind}"):
-            classification = _classify(param, models)
-            if classification.status != pmap.STATUS_INACTIVE:
-                path = f"{kind}:{param.scope_name}.{param.section}.{param.raw_name}"
-                raise MaterialsError("E404", path=path,
-                                     model=classification.entry.requires_model if classification.entry
-                                     and classification.entry.requires_model else pmap.SECTION_MODELS.get(
-                                         param.section, param.section),
-                                     status="unsupported_scope")
-        report["ignored_scopes"].append(entry)
+    overrides = library.region_overrides(mesh_regions, models, report)
+    if unknown := set(overrides) - set(mesh_materials):
+        raise MaterialsError("E403", name=sorted(unknown)[0])
 
     used_scopes: set = set()
     materials_out: List[dict] = []
     for vela_name in list(dict.fromkeys(mesh_materials)):
         names = _sentaurus_names(vela_name)
-        user_material = _collect(user_ir, "material", names, "user_material")
-        default_material = _collect(default_ir, "material", names, "vela_default")
+        layers = library.layers(vela_name)
         used_scopes.update(n.lower() for n in names)
-        merged = _merge_layers([user_material, user_global, default_material])
-        if not user_material and not default_material:
+        merged = _merge_layers(layers)
+        apply_region_overrides(vela_name, mesh_regions, overrides.get(vela_name), merged, report)
+        if not layers[0] and not layers[2]:
             raise MaterialsError("E403", name=vela_name)
         role = _role_for(vela_name, merged)
         if role is None:
             raise MaterialsError("E403", name=vela_name)
         material_report: Dict[str, Any] = {
             "name": vela_name, "role": role, "sentaurus_scopes": names,
-            "defined_in_parameter_file": bool(user_material),
+            "defined_in_parameter_file": bool(layers[0] or vela_name in overrides),
             "sections": {}, "parameters": [], "derivation": None,
         }
         sections_numeric: Dict[str, Dict[str, Any]] = {}
@@ -776,6 +624,11 @@ def emit_materials(par_path: Path, *, active_models: Sequence[str], temperature_
                     elif role == ROLE_TRANSPORT and model != "BennettWilson":
                         raise MaterialsError("E404", path=f"{vela_name}.{section}", model=model,
                                              status="missing_section")
+        for section, key in overrides.get(vela_name, {}):
+            if section not in relevant_sections or (role == ROLE_DIELECTRIC and section not in ("Epsilon", "Bandgap")):
+                param = merged[section][key]
+                raise MaterialsError("E404", path=f"region:{param.scope_name}.{section}.{param.raw_name}",
+                                     model=pmap.SECTION_MODELS.get(section, section), status="unsupported_scope")
         for section, params in merged.items():
             section_values = {p.raw_name: p.values for p in params.values()}
             numeric: Dict[str, Any] = {}
@@ -854,7 +707,7 @@ def emit_materials(par_path: Path, *, active_models: Sequence[str], temperature_
                                              "line": None, "reason": "not present in the mesh"})
 
     for electrode_material in list(dict.fromkeys(electrode_materials)):
-        report["electrodes"].append(_electrode_entry(electrode_material, user_ir, default_ir, user_global))
+        report["electrodes"].append(_electrode_entry(electrode_material, library))
 
     report["counts"] = dict(sorted(counts.items()))
     materials = {
@@ -984,12 +837,8 @@ def _emit_material_entry(vela_name: str, role: str, sections: Dict[str, Dict[str
     return entry
 
 
-def _electrode_entry(material: str, user_ir: dict, default_ir: dict, user_global: Dict[str, List[_Param]]) -> dict:
-    names = _sentaurus_names(map_material(material))
-    if material not in names:
-        names.append(material)
-    layers = [_collect(user_ir, "material", names, "user_material"), user_global,
-              _collect(default_ir, "material", names, "vela_default")]
+def _electrode_entry(material: str, library: ParameterLibrary) -> dict:
+    layers = library.layers(map_material(material))
     if not layers[0] and not layers[2]:
         raise MaterialsError("E403", name=material)
     merged = _merge_layers(layers)

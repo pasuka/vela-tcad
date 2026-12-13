@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from sentaurus_parameter_ir import active_blocks, parameter_number_lexemes, parse_parameter_ir
 
 from ..mesh_import import _load_dfise, _load_tdr
+from ..physics_selection import bind_physics
 from ..materials import bennett_coefficient_literals, evaluate_semiconductor, project_material_arithmetic
 from ..slot_transport import SlotTransport
 from .support import RunError
@@ -60,6 +61,8 @@ def check_slot_ialmob(ir, cmd, grid, reference, fixed_bias=False):
     _require(physics["temperature_K"] == 300., "SLOT IALMob check requires 300 K")
     par_file = _path(cmd, ir["files"]["parameter"]["resolved"])
     par = parse_parameter_ir(par_file)
+    _require(not any(b["scope"]["kind"] == "region" for b in active_blocks(par)),
+             "SLOT reference coefficients cannot represent Region overrides")
     low = _blocks(par, "IALMob check", "Silicon", "IALMob")
     high = _blocks(par, "IALMob check", "Silicon", "HighFieldDependence")
     _require(low["EnormMinimum"] and [Decimal(x) for x in low["EnormMinimum"]] == [0],
@@ -105,6 +108,10 @@ def check_slot_ialmob(ir, cmd, grid, reference, fixed_bias=False):
 
     mesh_file = _path(reference, deck["mesh_file"])
     mesh = json.loads(mesh_file.read_text(encoding="utf-8"))
+    try:
+        bind_physics(physics, mesh["regions"])
+    except ValueError as error:
+        raise RunError("E407", str(error)) from error
     native = _load_dfise(grid)
     grid_file = _path(cmd, ir["files"]["grid"]["resolved"])
     reference_coords = {node["id"]: (float(node["x"]), float(node["y"])) for node in mesh["nodes"]}

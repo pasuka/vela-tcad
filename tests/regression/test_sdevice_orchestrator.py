@@ -211,6 +211,25 @@ class OrchestratorTests(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in self.count.read_text().splitlines()] if self.count.exists() else []
 
+    def test_region_model_and_par_binding_before_solving(self):
+        original = self.cmd.read_text()
+        self.cmd.write_text('Physics(Region="R.Si") { Recombination(SRH) }\n' + original)
+        (self.root / "models.par").write_text(
+            'Region = "R.Si" {\nScharfetter {\n  taumax = 7e-6, 8e-6\n}\n}\n')
+        self.assert_exit(0, self.call(str(self.cmd), "--check"))
+        manifest = json.loads((self.work / "run_manifest.json").read_text())
+        self.assertEqual(manifest["physics_bindings"][0]["regions"], ["R.Si"])
+        report = json.loads((self.work / "materials_report.json").read_text())
+        self.assertEqual(report["region_parameters"][0]["sources"][0]["origin"], "user_region")
+        solver = json.loads((self.work / "simulation_stage01.json").read_text())["solver"]
+        self.assertIn("srh", solver["recombination"])
+        self.assertEqual((solver["tau_n_s"], solver["tau_p_s"]), (7e-6, 8e-6))
+        self.cmd.write_text('Physics(Region="missing") { Recombination(SRH) }\n' + original)
+        failed = self.call(str(self.cmd), "--check")
+        self.assert_exit(4, failed)
+        self.assertIn("E407", failed.stderr)
+        self.assertFalse(self.calls())
+
     def test_mixed_extended80_needs_compensated_two_terminal_opt_in(self):
         source = self.cmd.read_text()
         flag = "--allow-mixed-extended80"

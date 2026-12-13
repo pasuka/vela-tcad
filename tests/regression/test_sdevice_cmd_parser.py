@@ -239,6 +239,21 @@ class FailClosedTest(unittest.TestCase):
         self.assertEqual([("W107", 5)], [(w["id"], w["line"]) for w in ir["warnings"] if w["id"] == "W107"])
         self.assertEqual([{"keyword": "NewtonPlot", "value": "np", "line": 5, "finding_id": "W107"}], ir["files"]["ignored"])
 
+    def test_complementary_scoped_blocks_and_temperature_guard(self):
+        text = deck(physics="") + ('Physics(Material="Silicon") { Mobility(DopingDep) }\n'
+                                   'Physics(Material="Si") { Recombination(SRH) }\n')
+        ir = parse_cmd_text(text, path_name="split.cmd")
+        self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+        self.assertEqual([m["key"] for m in ir["physics"]["effective"]],
+                         ["Mobility.DopingDependence", "Recombination.SRH"])
+        for block in ('Physics(Region="body") { Temperature=350 }',
+                      'Physics(Material="Si") { Recombination(SRH(DopingDep)) }'):
+            bad = parse_cmd_text(text + block, path_name="conflict.cmd")
+            self.assertIn("E113", bad["verdict"]["fatal_ids"])
+        for selector in ('Material="Si" Region="cap"', 'Region=""'):
+            bad = parse_cmd_text(text + f'Physics({selector}) {{ Mobility(DopingDep) }}', path_name="bad.cmd")
+            self.assertFalse(bad["verdict"]["accepted"])
+
     def test_inconsistent_scoped_physics_E113(self) -> None:
         text = deck() + 'Physics(Material="Silicon") { Mobility(DopingDep) }\nPhysics(Material="Germanium") { Mobility(DopingDep Enormal) }\n'
         ir = self.findings(text)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from typing import Dict, List, Optional, Tuple
 
 from .lexer import Token
@@ -542,6 +543,8 @@ def parse_physics_block(block: Block, ctx: ParseContext) -> PhysicsScope:
             key = stream.next()
             stream.expect_punct("=")
             value = stream.take_value()
+            if not stream.at_end() or not value.value.strip():
+                raise SyntaxIssue("expected a single nonempty Physics selector", key.line, key.value)
             scope_kind = {"material": "Material", "region": "Region", "materialinterface": "MaterialInterface",
                           "regioninterface": "RegionInterface"}.get(key.value.lower())
             if scope_kind is None:
@@ -600,11 +603,36 @@ def combine_physics(scopes: List[PhysicsScope], ctx: ParseContext) -> dict:
                 global_scope.temperature_K = scope.temperature_K
             if scope.area_factor is not None:
                 global_scope.area_factor = scope.area_factor
-    semiconductor_scopes = [s for s in scopes if s.scope is not None and not s.is_interface and not s.is_insulator]
-    effective_sets: List[Tuple[PhysicsScope, Dict[str, dict]]] = []
-    for scope in semiconductor_scopes:
-        merged = dict(global_scope.effective)
-        merged.update(scope.effective)
+    # Several blocks can contribute independent models to a single target.
+    # Material and Region declarations can be combined only on silicon. Mesh
+    # binding later verifies every Region and complete transport coverage.
+    grouped = {}
+    for scope in scopes:
+        if scope.scope is None:
+            continue
+        if (scope.temperature_literal is not None
+                and Decimal(scope.temperature_literal) != Decimal(global_scope.temperature_literal or "300")):
+            ctx.error("E113", scope.line, section, ctx.source.line_text(scope.line),
+                      detail="scoped Temperature differs from the global isothermal value")
+        if scope.is_interface or scope.is_insulator:
+            continue
+        name = scope.target
+        if scope.scope == "Material":
+            name = "si" if name.lower() == "silicon" else name.lower()
+        _, models = grouped.setdefault((scope.scope, name), (scope, {}))
+        for key, model in scope.effective.items():
+            if key in models and models[key] != model:
+                ctx.error("E113", scope.line, section, ctx.source.line_text(scope.line),
+                          detail=f"conflicting {key} declarations for {scope.scope}={scope.target}")
+            models[key] = model
+    effective_sets = []
+    base = dict(global_scope.effective)
+    if ("Material", "si") in grouped and any(kind == "Region" for kind, _ in grouped):
+        _, silicon = grouped.pop(("Material", "si"))
+        base.update(silicon)
+    for (kind, _), (scope, models) in grouped.items():
+        merged = dict(base if kind == "Region" else global_scope.effective)
+        merged.update(models)
         effective_sets.append((scope, merged))
     effective = dict(global_scope.effective)
     if effective_sets:

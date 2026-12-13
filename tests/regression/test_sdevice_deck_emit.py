@@ -82,6 +82,43 @@ def emit(ir: dict, **kwargs):
 
 
 class SectionBoundaryTests(unittest.TestCase):
+    def test_material_and_region_models_use_the_same_si_operator(self):
+        source = (REPO / "reference_tcad/singledevice_sentaurus2018/ci_u2022_12/singledevice_idvg.cmd").read_text()
+        from vela_sdevice.box_transport import BoxTransport, DGInterface
+        from vela_sdevice.physics_selection import bind_physics
+        def parse(text):
+            ir = parse_cmd_text(text, path_name="scopes.cmd")
+            self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+            return ir
+        ref = parse(source)
+        local = parse(source.replace("  Mobility(", '}\nPhysics(Material="Silicon") {\n  Mobility(')
+                      .replace("  Recombination(", '}\nPhysics(Region="body") {\n  Recombination('))
+        self.assertEqual(ref["physics"]["effective"], local["physics"]["effective"])
+        interface = DGInterface(0.01, 1, 2)
+        self.assertEqual(BoxTransport.from_command(local, interface=interface),
+                         BoxTransport.from_command(ref, interface=interface))
+        regions = [{"name": "body", "material": "Si"}, {"name": "gate", "material": "PolySilicon"}]
+        self.assertEqual([s["regions"] for s in bind_physics(local["physics"], regions)], [["body"], ["body"]])
+        with self.assertRaisesRegex(ValueError, "uncovered silicon regions: other"):
+            bind_physics(local["physics"], regions + [{"name": "other", "material": "Si"}])
+        with self.assertRaisesRegex(ValueError, "Region=body"):
+            bind_physics(local["physics"], [{"name": "elsewhere", "material": "Si"}])
+
+    def test_standalone_deck_rejects_scopes_or_parameters_from_another_mesh(self):
+        ir = accepted("pn2d_sentaurus2018/pn2d_bv_sdevice.cmd")
+        report = material_result(ir).report
+        report["region_parameters"] = [{"material": "Si", "sources": [{"region": "other"}]}]
+        with self.assertRaisesRegex(DeckEmitError, "regional PAR inputs"):
+            emit(ir, materials_report=report)
+        del report["region_parameters"]
+        report["effective_models"] = report["effective_models"][:-1]
+        with self.assertRaisesRegex(DeckEmitError, "different Physics"):
+            emit(ir, materials_report=report)
+        ir["physics"]["scoped"] = [{"scope": "Region", "target": "absent", "line": 1,
+                                    "models": ir["physics"]["global"]}]
+        with self.assertRaisesRegex(DeckEmitError, "Region=absent"):
+            emit(ir)
+
     def test_stage_math_does_not_mutate_the_physics_template(self):
         from vela_sdevice.deck_emit.physics import emit_physics
         from vela_sdevice.deck_emit.math_controls import apply_precision, apply_stage_math

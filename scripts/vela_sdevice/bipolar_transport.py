@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .physics_selection import model_parameters
 from .transport_controls import coupled_sweeps, population_metric, transport_contacts
 
 
@@ -77,11 +78,11 @@ class BipolarTransport:
                     or any(s.get("current_mode_contacts") != [held] for s in sweeps[1:])):
                 raise ValueError("The current transition must hold the first swept contact")
         physics = ir["physics"]
-        models = {m["key"]: m["parameters"] for m in physics["effective"]}
+        models = model_parameters(physics)
         required = ({"EffectiveIntrinsicDensity.OldSlotboom", "Mobility.DopingDependence",
                      "Mobility.HighFieldSaturation", "Recombination.SRH", "Recombination.Auger"} if current
                     else {"EffectiveIntrinsicDensity.BennettWilson", "Recombination.SRH"})
-        if (physics["temperature_K"] != 300 or physics.get("scoped") or set(models) != required
+        if (physics["temperature_K"] != 300 or physics.get("fixed_charges") or set(models) != required
                 or bool(models["Recombination.SRH"].get("doping_dependence")) != current
                 or models.get("Recombination.Auger", {}).get("with_generation")):
             raise ValueError("The Boltzmann bipolar model combination does not match the requested boundary control")

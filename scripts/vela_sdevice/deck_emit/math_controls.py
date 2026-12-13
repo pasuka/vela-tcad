@@ -114,7 +114,7 @@ def emit_decimal_controls(stage, command_temperature, *, slot_profile, fixed_slo
     """Preserve decimal source values after all solver and sweep overrides."""
     from ..cmd_parser.syntax import SourceNumber
     from .common import _decimal
-    from .physics import _slot_idvd_coefficients
+    from .coefficients import slot_idvd_coefficients
 
     sweep = stage.deck["sweep"]
     control_keys = ("start", "stop", "step", "initial_step", "min_step", "max_step",
@@ -137,7 +137,7 @@ def emit_decimal_controls(stage, command_temperature, *, slot_profile, fixed_slo
         decimal_solver["slot_source_coefficients"] = slot_context["source_coefficients"]
         stage.deck["solver"]["extended80_stage_profile"] = slot_profile
     if slot_idvd_population:
-        decimal_solver["slot_source_coefficients"] = _slot_idvd_coefficients(report, temperature)
+        decimal_solver["slot_source_coefficients"] = slot_idvd_coefficients(report, temperature)
         stage.deck["solver"]["extended80_stage_profile"] = slot_profile
     stage.deck["decimal_stage_controls"] = {
         "contacts": {item["name"]: str(_decimal(item["bias"])) for item in stage.deck["contacts"]},
