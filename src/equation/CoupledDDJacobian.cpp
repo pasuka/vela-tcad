@@ -1792,13 +1792,17 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
     // existing stencils below.
     const auto qfMobilityFluxDerivative = [&](
         const std::vector<Real>& lowFields,
-        const FieldMobilityParameters& parameters,
+        Index edge, bool electron,
         Real drivingField, Real qfDrop, Real mobility, Real flux) {
         if (!highFieldMobilityEnabled_ || lowFields.empty() ||
             qfDrop == 0.0 || mobility <= 0.0)
             return Real{0.0};
         Real response = 0.0;
-        for (Real lowField : lowFields) {
+        for (std::size_t k = 0; k < lowFields.size(); ++k) {
+            const Real lowField = lowFields[k];
+            const auto* field = sampleField(edge, electron, k);
+            if (!field) continue;
+            const auto& parameters = *field;
             const Real power = std::pow(
                 lowField * drivingField / parameters.saturationVelocity,
                 parameters.beta);
@@ -2137,7 +2141,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 const Real drop = qfMobility ? qfDrop : dpsi;
                 const Real mobilityDerivative = qfMobilityFluxDerivative(
                     electron ? edgeKernel.electronLowFieldMobilities : edgeKernel.holeLowFieldMobilities,
-                    electron ? mobilityConfig_.electronField : mobilityConfig_.holeField,
+                    e, electron,
                     field, field, mu, flux) * std::copysign(fieldFactor / h, drop);
                 scatter(i, -mobilityDerivative);
                 scatter(j, mobilityDerivative);
@@ -2193,7 +2197,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 const Real mobilityFeedback = analyticQfMobilityFeedback
                     ? qfMobilityFluxDerivative(
                         edgeKernel.electronLowFieldMobilities,
-                        mobilityConfig_.electronField, electronMobilityField,
+                        e, true, electronMobilityField,
                         phin_j_from_i - phin_i, mun,
                         edgeElectronTransportFlux(
                             e, i, j, h, psi_i, psi_j, phin_i, phin_j, phip_i, phip_j,
@@ -2383,7 +2387,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 const Real mobilityFeedback = analyticQfMobilityFeedback
                     ? qfMobilityFluxDerivative(
                         edgeKernel.holeLowFieldMobilities,
-                        mobilityConfig_.holeField, holeMobilityField,
+                        e, false, holeMobilityField,
                         phip_j_from_i - phip_i, mup,
                         edgeHoleTransportFlux(
                             e, i, j, h, psi_i, psi_j, phip_i, phip_j, phin_i, phin_j,

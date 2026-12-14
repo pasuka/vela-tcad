@@ -170,8 +170,25 @@ class ParameterLibrary:
         return overrides
 
 
-_REGIONAL_PAIRS = {("ConstantMobility", "mumax"), ("Scharfetter", "taumax"),
-                   ("Auger", "A"), ("Auger", "B"), ("Auger", "C")}
+_REGIONAL_PAIRS = {
+    "ConstantMobility": {"mumax"},
+    "DopingDependence": {"mumin1", "mumin2", "mu1", "Pc", "Cr", "Cs", "alpha", "beta"},
+    "HighFieldDependence": {"vsat0", "beta0"},
+    "Scharfetter": {"taumin", "taumax", "Nref", "gamma"},
+    "Auger": {"A", "B", "C"},
+}
+
+
+def valid_regional_pair(section, parameter, values):
+    if parameter not in _REGIONAL_PAIRS.get(section, ()) or len(values) != 2:
+        return False
+    if not all(isinstance(v, (float, int)) and isfinite(v) for v in values):
+        return False
+    if section == "Auger":
+        return True  # Check the combined polynomial at the device temperature.
+    if parameter in ("taumin", "mumin1", "mumin2", "mu1", "Pc"):
+        return min(values) >= 0
+    return min(values) > 0
 
 
 def apply_region_overrides(material, regions, overrides, merged, report):
@@ -187,10 +204,10 @@ def apply_region_overrides(material, regions, overrides, merged, report):
         varying = any(p is None or _identity(p) != expected for _, p in resolved)
         sources = []
         for name, param in resolved:
-            if varying and (material != "Si" or (section, first.raw_name) not in _REGIONAL_PAIRS
-                            or first.variant or not inherited or not param
-                            or param.value_kind != "carrier_pair" or len(param.values) != 2
-                            or any(not isfinite(v) or (section != "Auger" and v <= 0) for v in param.values)):
+            if varying and (material != "Si" or first.variant or not inherited or not param
+                            or param.value_kind != "carrier_pair"
+                            or (section == "DopingDependence" and param.formula not in (None, "1"))
+                            or not valid_regional_pair(section, first.raw_name, param.values)):
                 raise MaterialsError("E404", path=f"{material}.{section}.{first.raw_name}",
                                      model=pmap.SECTION_MODELS.get(section, section),
                                      status=f"nonuniform_region_values: {first.scope_name} vs {name}")

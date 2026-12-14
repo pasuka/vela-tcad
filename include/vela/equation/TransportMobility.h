@@ -3,6 +3,7 @@
 #include "vela/equation/SurfaceFields.h"
 #include "vela/equation/IalTransport.h"
 #include "vela/physics/DopingModel.h"
+#include "vela/physics/FieldMobility.h"
 #include "vela/physics/ElementLombardi.h"
 #include <optional>
 
@@ -370,30 +371,47 @@ inline std::vector<ElementBoxPhuMobDerivative> elementBoxPhuMobDerivatives(
     return result;
 }
 
-/// Match the constant-mobility SG stencil: one sample per adjoining cell.
-/// Both the Newton cache and independent terminal/diagnostic paths use it.
-inline std::array<Real, 2> regionalMobility(
-    const DeviceMesh& mesh, const Cell& cell, const Material& material,
-    const MobilityModelConfig& config)
+// A region overrides coefficients only. Sampling, edge orientation and
+// driving forces stay identical to the uniform transport discretization.
+inline const RegionMobilityParameters* regionalTransport(
+    const DeviceMesh& mesh, Index region, const MobilityModelConfig& cfg)
 {
-    const auto it = config.regionMobility.find(mesh.getRegion(cell.region_id).name);
-    if (it != config.regionMobility.end()) return it->second;
-    return {material.mun, material.mup};
+    const auto it = cfg.regionTransport.find(mesh.getRegion(region).name);
+    return it == cfg.regionTransport.end() ? nullptr : &it->second;
 }
 
-inline Real meanRegionalMobility(
-    const DeviceMesh& mesh, const std::vector<Index>& cells,
-    const std::vector<Material>& materials, CarrierType carrier,
-    const MobilityModelConfig& config)
+inline std::optional<FieldMobilityParameters> regionalField(
+    const DeviceMesh& mesh, Index region, const MobilityModelConfig& cfg, bool electron)
 {
-    Real sum = 0;
-    Index count = 0;
-    for (Index c : cells) {
-        const auto pair = regionalMobility(mesh, mesh.getCell(c), materials.at(c), config);
-        const Real value = pair[carrier == CarrierType::Electron ? 0 : 1];
-        if (value > 0) { sum += value; ++count; }
+    if (const auto* law = regionalTransport(mesh, region, cfg)) {
+        if (!law->highField) return std::nullopt;
+        return law->field[electron ? 0 : 1];
     }
-    return count ? sum / static_cast<Real>(count) : 0;
+    if (!cfg.model.ends_with("_field")) return std::nullopt;
+    return electron ? cfg.electronField : cfg.holeField;
+}
+
+inline Real regionalLowField(const DeviceMesh& mesh, const Cell& cell, const Material& material,
+                             const MobilityModelConfig& cfg, Real impurity, bool electron)
+{
+    const auto* law = regionalTransport(mesh, cell.region_id, cfg);
+    if (law ? law->dopingDependent : cfg.model.starts_with("masetti")) {
+        const auto& parameters = law ? law->masetti[electron ? 0 : 1]
+            : (electron ? cfg.electronMasetti : cfg.holeMasetti);
+        return DopingDependentMobility::masetti(impurity, parameters);
+    }
+    const auto it = cfg.regionMobility.find(mesh.getRegion(cell.region_id).name);
+    if (it != cfg.regionMobility.end()) return it->second[electron ? 0 : 1];
+    return electron ? material.mun : material.mup;
+}
+
+inline Real regionalMobility(const DeviceMesh& mesh, const Cell& cell, const Material& material,
+                             const MobilityModelConfig& cfg, Real impurity, CarrierType carrier, Real drive)
+{
+    const bool electron = carrier == CarrierType::Electron;
+    const Real low = regionalLowField(mesh, cell, material, cfg, impurity, electron);
+    const auto field = regionalField(mesh, cell.region_id, cfg, electron);
+    return field ? applyFieldMobilityLimit(low, drive, *field) : low;
 }
 
 inline Real edgeMobility(const std::vector<std::vector<Index>>& edgeCells,
@@ -409,8 +427,6 @@ inline Real edgeMobility(const std::vector<std::vector<Index>>& edgeCells,
                          const EdgeMobilityCarrierState*         carrierState = nullptr,
                          const VectorXd*                         psiLow = nullptr)
 {
-    if (mobilityConfig && !mobilityConfig->regionMobility.empty())
-        return meanRegionalMobility(mesh, edgeCells[edgeId], cellMaterials, carrier, *mobilityConfig);
     if (mobilityConfig && (mobilityConfig->edgeAveraging=="element_box" || mobilityConfig->edgeAveraging=="element_box_phumob"))
         return elementBoxEdgeMobility(edgeCells,mesh,doping,mobility,cellMaterials,edgeId,carrier,*mobilityConfig,carrierState,psi);
     if (mobilityConfig != nullptr && mobilityConfig->model == "ialmob")
@@ -493,6 +509,8 @@ inline Real edgeMobility(const std::vector<std::vector<Index>>& edgeCells,
                 throw std::invalid_argument("Vertex Masetti requires a Tri3 cell with three vertices.");
             const auto evaluateVertex = [&](std::size_t k) {
                 const Real impurity = nodeMobilityDopingConcentration(mesh, doping, cell.node_ids[k], c, mobilityConfig);
+                if (mobilityConfig->hasRegionalMobility())
+                    return regionalMobility(mesh, cell, material, *mobilityConfig, impurity, carrier, cellDrive);
                 return carrier == CarrierType::Electron
                     ? mobility.electronMobility(material, impurity, 0.0, 0.0,
                         cellDrive, surfaceNormalField, surfaceDistance)
@@ -528,7 +546,9 @@ inline Real edgeMobility(const std::vector<std::vector<Index>>& edgeCells,
             : 0.0;
         const bool phuMob = mobilityConfig != nullptr &&
             isPhuMobModel(*mobilityConfig);
-        const Real modelMobility = densityDependent ? 0.0 : (carrier == CarrierType::Electron)
+        const Real modelMobility = mobilityConfig && mobilityConfig->hasRegionalMobility()
+            ? regionalMobility(mesh, cell, material, *mobilityConfig, mobilityDoping, carrier, cellDrive)
+            : densityDependent ? 0.0 : (carrier == CarrierType::Electron)
             ? (phuMob
                 ? mobility.electronMobilityWithIonizedImpurities(
                     material, donors, acceptors, electronDensity, holeDensity,
@@ -605,8 +625,6 @@ inline Real nodeMobility(const std::vector<std::vector<Index>>& nodeCells,
                          Real holeDensity = 0.0)
 {
     const auto& cells = nodeCells[nodeId];
-    if (mobilityConfig && !mobilityConfig->regionMobility.empty())
-        return meanRegionalMobility(mesh, cells, cellMaterials, carrier, *mobilityConfig);
     if (cells.empty())
         return 0.0;
 
@@ -632,7 +650,9 @@ inline Real nodeMobility(const std::vector<std::vector<Index>>& nodeCells,
         const Real mobilityDoping = nodeMobilityDopingConcentration(
             mesh, doping, nodeId, c, mobilityConfig);
         const MobilityDopants dopants{doping.donors(nodeId), doping.acceptors(nodeId)};
-        const Real modelMobility = (carrier == CarrierType::Electron)
+        const Real modelMobility = mobilityConfig && mobilityConfig->hasRegionalMobility()
+            ? regionalMobility(mesh, mesh.getCell(c), material, *mobilityConfig, mobilityDoping, carrier, drivingField)
+            : (carrier == CarrierType::Electron)
             ? mobility.electronMobility(
                 material, mobilityDoping, electronDensity, holeDensity, drivingField,
                 surfaceNormalField, surfaceDistance, dopants)

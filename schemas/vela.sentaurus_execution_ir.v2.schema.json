@@ -227,6 +227,8 @@
             "required": ["name", "mechanisms"],
             "properties": {
               "name": {"type": "string", "minLength": 1},
+              "mobility_model": {"enum": ["constant", "constant_field", "masetti", "masetti_field"]},
+              "srh_doping": {"type": "boolean"},
               "mechanisms": {"type": "array", "uniqueItems": true, "items": {"enum": ["srh", "auger"]}}
             }
           }

@@ -883,6 +883,15 @@ private:
     std::vector<std::vector<Index>> nodeEdges_;
     std::vector<bool> contactNodes_;
     std::vector<EdgeAssemblyKernel> edgeAssemblyKernels_;
+    // Only allocated for heterogeneous saturation. Each list follows its
+    // carrier's positive low-field samples, including every Masetti vertex.
+    std::vector<std::array<std::vector<std::optional<FieldMobilityParameters>>, 2>> regionalEdgeFields_;
+    const FieldMobilityParameters* sampleField(Index edge, bool electron, std::size_t k) const
+    {
+        if (regionalEdgeFields_.empty()) return electron ? &mobilityConfig_.electronField : &mobilityConfig_.holeField;
+        const auto& field = regionalEdgeFields_[edge][electron ? 0 : 1][k];
+        return field ? &*field : nullptr;
+    }
     std::vector<NodalCurrentReconstructionKernel>
         nodalCurrentReconstructionKernels_;
     std::vector<Real> vol_;

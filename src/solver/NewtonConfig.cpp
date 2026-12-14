@@ -272,19 +272,94 @@ RecombinationModelConfig NewtonConfig::sourceConfig() const
     return result;
 }
 
-static void parseRegionPhysics(const nlohmann::json& rows, NewtonConfig& cfg)
+// Use the same unit conversions and validation as the parent solver. Local
+// blocks can replace coefficients, never change the global discretization.
+static void requireRegionNumber(const nlohmann::json& value, const std::string& key, bool zero)
 {
+    if (!value.is_number() || !std::isfinite(value.get<Real>()) ||
+        (zero ? value.get<Real>() < 0 : value.get<Real>() <= 0))
+        throw std::invalid_argument("Invalid regional coefficient: " + key);
+}
+
+static void parseRegionalTransport(const nlohmann::json& parent, const nlohmann::json& local,
+                                   const std::string& name, NewtonConfig& cfg, UnitScalingConfig scaling)
+{
+    if (!local.is_object() || local.empty())
+        throw std::invalid_argument("Regional mobility requires coefficients");
+    const auto& global = cfg.mobility.model;
+    const auto model = local.value("model", global);
+    if ((model != "constant" && model != "constant_field" && model != "masetti" && model != "masetti_field") ||
+        (model.starts_with("masetti") && !global.starts_with("masetti")) ||
+        (model.ends_with("_field") && !global.ends_with("_field")))
+        throw std::invalid_argument("Regional mobility model outside solver selection: " + model);
+    auto merged = parent.value("mobility", nlohmann::json::object());
+    if (merged.is_string()) merged = nlohmann::json{{"model", model}};
+    for (const auto& [key, value] : local.items()) {
+        if (key == "model") continue;
+        if (!key.starts_with("electron_") && !key.starts_with("hole_"))
+            throw std::invalid_argument("Missing mobility carrier: " + key);
+        const auto field = key.substr(key.find('_') + 1);
+        const bool zero = field == "mumin1_m2_V_s" || field == "mumin2_m2_V_s" ||
+                          field == "mu1_m2_V_s" || field == "pc_m3";
+        const bool masetti = zero || field == "mu_const_m2_V_s" || field == "cr_m3" ||
+                             field == "cs_m3" || field == "masetti_alpha" || field == "masetti_beta";
+        const bool saturation = field == "saturation_velocity_m_s" || field == "field_beta";
+        if (!(masetti && model.starts_with("masetti")) && !(saturation && model.ends_with("_field")))
+            throw std::invalid_argument("Unknown or inactive regional mobility parameter: " + key);
+        requireRegionNumber(value, key, zero);
+        merged[key] = value;
+    }
+    const auto law = mobilityModelConfigFromJson(merged, scaling);
+    cfg.mobility.regionTransport.emplace(name, RegionMobilityParameters{
+        model.starts_with("masetti"), model.ends_with("_field"),
+        {law.electronMasetti, law.holeMasetti}, {law.electronField, law.holeField}});
+}
+
+static SRHDopingDependenceConfig regionalLifetime(const nlohmann::json& row,
+                                                  const NewtonConfig& cfg)
+{
+    auto result = cfg.srhDopingDependence;
+    if (!row.contains("srh_doping_dependence")) return result;
+    const auto& local = row.at("srh_doping_dependence");
+    if (!result.enabled || !local.is_object() || local.empty())
+        throw std::invalid_argument("Regional SRH coefficients require SRH(DopingDep)");
+    if (!local.value("enabled", true)) {
+        if (local.size() != 1)
+            throw std::invalid_argument("Disabled regional SRH doping law cannot have coefficients");
+        result.enabled = false;
+        return result;
+    }
+    for (const auto& [carrier, coefficients] : local.items()) {
+        if (carrier == "enabled") continue;
+        if ((carrier != "electron" && carrier != "hole") || !coefficients.is_object() || coefficients.empty())
+            throw std::invalid_argument("Expected regional electron or hole lifetime parameters");
+        auto& law = carrier == "electron" ? result.electron : result.hole;
+        for (const auto& [key, v] : coefficients.items()) {
+            requireRegionNumber(v, key, key == "tau_min_s");
+            if (key == "tau_min_s") law.tauMin = v.get<Real>();
+            else if (key == "tau_max_s") law.tauMax = v.get<Real>();
+            else if (key == "reference_doping_m3") law.referenceDoping = v.get<Real>();
+            else if (key == "gamma") law.gamma = v.get<Real>();
+            else throw std::invalid_argument("Unknown regional SRH coefficient: " + key);
+        }
+        if (law.tauMin > law.tauMax)
+            throw std::invalid_argument("Regional SRH tau_min_s exceeds tau_max_s");
+    }
+    return result;
+}
+
+static void parseRegionPhysics(const nlohmann::json& parent, NewtonConfig& cfg, UnitScalingConfig scaling)
+{
+    const auto& rows = parent.at("region_physics");
     if (!rows.is_array() || rows.empty())
         throw std::invalid_argument("region_physics must be a nonempty array");
     if (cfg.stateVariables != "potential_quasi_fermi" || cfg.coupledOperator != "legacy" ||
         cfg.splitDDState || cfg.electronQuantumPotential.enabled || usesFermiDirac(cfg.carrierStatistics) ||
-        cfg.impactIonization.model != "none" || cfg.mobility.model != "constant" ||
-        cfg.mobility.carrierCurrentDiscretization != "scharfetter_gummel_edge" ||
-        cfg.srhDopingDependence.enabled || cfg.temperature_K != 300 ||
-        cfg.carrierDiagonalFloor.enabled || cfg.recombinationVolumePolicy != "legacy_node" ||
-        cfg.mobility.edgeAveraging.starts_with("element_box") ||
+        cfg.impactIonization.model != "none" || !cfg.mobility.supportsRegionalMobility() ||
+        cfg.temperature_K != 300 || cfg.carrierDiagonalFloor.enabled ||
+        cfg.recombinationVolumePolicy != "legacy_node" ||
         cfg.bandToBand.model != "none" || !cfg.recombinationMaterials.empty())
-        throw std::invalid_argument("region_physics requires classical 300 K Newton QF with constant SG mobility");
+        throw std::invalid_argument("region_physics requires classical 300 K Newton QF with constant or Masetti SG mobility");
     for (const auto& row : rows) {
         if (!row.is_object() || !row.contains("name") || !row.at("name").is_string())
             throw std::invalid_argument("region_physics requires named region objects");
@@ -293,6 +368,11 @@ static void parseRegionPhysics(const nlohmann::json& rows, NewtonConfig& cfg)
             throw std::invalid_argument("Empty or duplicate region_physics target: " + name);
         for (auto it = row.begin(); it != row.end(); ++it) {
             const auto& key = it.key();
+            if (key == "mobility") {
+                parseRegionalTransport(parent, it.value(), name, cfg, scaling);
+                continue;
+            }
+            if (key == "srh_doping_dependence") continue;
             if (key != "name" && key != "recombination" && key != "tau_n_s" && key != "tau_p_s" &&
                 key != "auger_cn_m6_per_s" && key != "auger_cp_m6_per_s" && key != "mun" && key != "mup")
                 throw std::invalid_argument("Unknown region_physics parameter: " + key);
@@ -311,9 +391,18 @@ static void parseRegionPhysics(const nlohmann::json& rows, NewtonConfig& cfg)
                 std::find(cfg.recombination.begin(), cfg.recombination.end(), model) == cfg.recombination.end())
                 throw std::invalid_argument("Region source outside solver.recombination: " + model);
         }
+        const auto lifetime = regionalLifetime(row, cfg);
+        if (lifetime.enabled && (row.contains("tau_n_s") || row.contains("tau_p_s")))
+            throw std::invalid_argument("Use regional SRH tau_max_s for doping-dependent lifetimes");
+        const auto local = cfg.mobility.regionTransport.find(name);
+        const bool masetti = local == cfg.mobility.regionTransport.end()
+            ? cfg.mobility.model.starts_with("masetti") : local->second.dopingDependent;
+        if (masetti && row.contains("mun"))
+            throw std::invalid_argument("Use regional Masetti mu_const for lattice mobility");
         cfg.regionalRecombination.emplace(name, RegionRecombinationConfig{
             mechanisms, row.value("tau_n_s", cfg.taun), row.value("tau_p_s", cfg.taup),
-            row.value("auger_cn_m6_per_s", cfg.augerCn), row.value("auger_cp_m6_per_s", cfg.augerCp)});
+            row.value("auger_cn_m6_per_s", cfg.augerCn), row.value("auger_cp_m6_per_s", cfg.augerCp),
+            lifetime});
         if (row.contains("mun") != row.contains("mup"))
             throw std::invalid_argument("region_physics requires both carrier mobilities");
         if (row.contains("mun"))
@@ -1839,7 +1928,7 @@ NewtonConfig newtonConfigFromJson(const nlohmann::json& json, UnitScalingConfig 
     if (json.contains("region_physics")) {
         if (json.value("arithmetic_precision", "double") != "double")
             throw std::invalid_argument("region_physics requires double precision");
-        parseRegionPhysics(json.at("region_physics"), cfg);
+        parseRegionPhysics(json, cfg, scaling);
     }
     return cfg;
 }

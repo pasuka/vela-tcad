@@ -85,7 +85,11 @@ a named table only when the supported silicon inputs differ. Newton's
 groups incident cell areas by region at each node. The residual and its
 Jacobian combine rates and derivatives with identical fractions. The
 [SG mobility helpers](../include/vela/equation/TransportMobility.h) select
-the cell's constant pair for both the assembly cache and terminal currents.
+the cell's constant or Masetti law for both the assembly cache and terminal
+currents. For regional high-field transport the cache pairs each carrier's
+low-field samples with their Canali parameters or an explicit inactive
+entry. The flux and its quasi-Fermi derivative use the same ordering.
+Regional lifetime parameters are resolved before node evaluation.
 For a scoped example and limits see the [configuration schema](config_schema.md#bulk-physics-and-regional-par-inputs).
 
 [Transport controls](../scripts/vela_sdevice/transport_controls.py) check

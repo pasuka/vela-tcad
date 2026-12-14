@@ -144,6 +144,17 @@
             "properties": {
               "name": {"type": "string", "minLength": 1},
               "recombination": {"type": "array", "uniqueItems": true, "items": {"enum": ["srh", "auger"]}},
+              "mobility": {"type": "object", "minProperties": 1,
+                "properties": {"model": {"enum": ["constant", "constant_field", "masetti", "masetti_field"]}},
+                "additionalProperties": {"type": "number", "minimum": 0}},
+              "srh_doping_dependence": {
+                "type": "object", "minProperties": 1, "additionalProperties": false,
+                "properties": {
+                  "enabled": {"type": "boolean"},
+                  "electron": {"$ref": "#/$defs/srhLifetime"},
+                  "hole": {"$ref": "#/$defs/srhLifetime"}
+                }
+              },
               "tau_n_s": {"type": "number", "exclusiveMinimum": 0},
               "tau_p_s": {"type": "number", "exclusiveMinimum": 0},
               "mun_cm2_V_s": {"type": "number", "exclusiveMinimum": 0},

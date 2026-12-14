@@ -29,6 +29,7 @@ RegionalRecombination::RegionalRecombination(
             local.mechanisms = law.mechanisms;
             local.taun = law.taun;
             local.taup = law.taup;
+            local.srhDopingDependence = law.srhDopingDependence;
             local.augerCn = law.augerCn;
             local.augerCp = law.augerCp;
         }
