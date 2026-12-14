@@ -805,7 +805,12 @@ class DeviceRun:
         # Unicode Windows paths; Python publishes the user's log and filenames.
         runner_log = self.work / f"stage{index:02d}_runner.log"
         runner_log.unlink(missing_ok=True)
-        args = runner + ["--config", stage["deck"], "--log", runner_log.name, "--log-profile", profile]
+        # Keep a relative parent for MSYS2 runners. Expanding an empty
+        # parent to the Windows cwd can corrupt non-ASCII paths in narrow I/O.
+        deck_path = stage["deck"]
+        if os.name == "nt" and not str(self.work).isascii():
+            deck_path = "./" + deck_path
+        args = runner + ["--config", deck_path, "--log", runner_log.name, "--log-profile", profile]
         try:
             self.proc = subprocess.Popen(args, cwd=self.work, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0)
