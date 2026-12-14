@@ -896,9 +896,9 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
                 const auto area = ialFields.mobilityArea[i];
                 return area > 0.L ? 1e4L * ialFields.mobilityIntegral[carrier][i] / area : 0.L;
             };
-            add("eAvalancheGeneration", "cm^-3 s^-1", [&](Index i) { return generation(0, i); });
-            add("hAvalancheGeneration", "cm^-3 s^-1", [&](Index i) { return generation(1, i); });
-            add("AvalancheGeneration", "cm^-3 s^-1", [&](Index i) { return generation(0, i) + generation(1, i); });
+            add("eAvalancheGeneration", "cm^-3*s^-1", [&](Index i) { return generation(0, i); });
+            add("hAvalancheGeneration", "cm^-3*s^-1", [&](Index i) { return generation(1, i); });
+            add("AvalancheGeneration", "cm^-3*s^-1", [&](Index i) { return generation(0, i) + generation(1, i); });
             add("eMobility", "cm^2/(V*s)", [&](Index i) { return mobility(0, i); });
             add("hMobility", "cm^2/(V*s)", [&](Index i) { return mobility(1, i); });
         }

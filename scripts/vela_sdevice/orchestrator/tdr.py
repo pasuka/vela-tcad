@@ -13,10 +13,12 @@ from ..vtu import read_numeric_array
 from .support import RunError
 
 
-def _mesh_geometry(work, qualification):
+def _mesh_geometry(work, qualification, *, device_partition=False):
     mesh = json.loads((work / "mesh.json").read_text(encoding="utf-8"))
     source = qualification["source"]["format"]
-    if source != "dfise":
+    # With metal reduction the VTU describes only the device partition.
+    # Build it from its own ordered mesh and retain all snapshot consistency checks.
+    if source != "dfise" and not device_partition:
         inventory_path = work / "tdr_export" / "plot_inventory.json"
         geometry = json.loads(inventory_path.read_text(encoding="utf-8"))["geometry"]
         scale = qualification["coordinate_unit"]["applied_scale_to_um"]
@@ -106,9 +108,11 @@ def _snapshot(path, work, qualification, *, imported_geometry=None):
         if (len(values) != len(vertices) * components or components not in (1, 2, 3)
                 or (components == 3 and any(values[2::3]))):
             raise ValueError(f"invalid 2-D nodal field {name!r}")
+        # Accept generation snapshots from the original extended80 writer.
+        unit = "cm^-3*s^-1" if units[name] == "cm^-3 s^-1" else units[name]
         dimension = min(2, components)
         for region, nodes in region_nodes.items():
-            fields.append({"name": name, "unit": units[name], "region": region,
+            fields.append({"name": name, "unit": unit, "region": region,
                            "count": len(nodes), "components": dimension,
                            "values": [values[i * components + j] for i in nodes for j in range(dimension)]})
     return {**geometry, "fields": fields}

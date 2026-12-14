@@ -672,6 +672,11 @@ ctest --test-dir build-release -R "^sti_ldmos_bv_" --output-on-failure
 The [runner](sti_ldmos_bv.py) uses the built `sd-sim` launcher in a new
 subdirectory of `build-release/sti_ldmos_bv` for each test. It records hashes
 in `inputs.json`, logs in `sd-sim.log`, and sweep statistics in `summary.json`.
+The final HDF5 TDR contains fields on the semiconductor/dielectric
+partition. Its ordered vertices and regional triangles are checked against the
+accepted VTU. Finite metal drops and branch current diagnostics remain in
+`stage01.csv.metal.jsonl` and the restart retains the metal state.
+
 The primary tests require the following files together.
 
 - Original `pp2574_des.cmd` and `pp2574_des.par`, plus the HDF5 grid

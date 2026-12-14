@@ -65,6 +65,12 @@ def check_input(work, case):
 
 
 def check_curve(work, case):
+    manifest = read_json(work / "run_manifest.json")
+    tdr = manifest["tdr_output"]
+    require(tdr["geometry_scope"] == "device_partition" and
+            hashlib.sha256((work.parent / "n2574_des.tdr").read_bytes()).hexdigest() == tdr["sha256"],
+            "missing or stale final device TDR")
+    require((work / "stage01.csv.metal.jsonl").stat().st_size > 0, "missing metal reactions")
     with (work / "stage01.csv").open(newline="") as stream:
         rows = list(csv.DictReader(stream))
     with (work / "stage01.csv.attempts.csv").open(newline="") as stream:

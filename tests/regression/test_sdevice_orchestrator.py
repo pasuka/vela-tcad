@@ -1053,6 +1053,40 @@ raise SystemExit(code)
         self.assert_exit(0, done)
         self.assertTrue((self.root / "final_des.vtu").is_file())
 
+    def test_device_partition_tdr_uses_solver_vertices_and_preserves_region_checks(self):
+        from vela_sdevice.orchestrator.tdr import _mesh_geometry, _snapshot
+
+        self.work.mkdir()
+        mesh = {"nodes": [{"x": 0, "y": 0}, {"x": 1, "y": 0}, {"x": 0, "y": 1}],
+                "triangles": [{"node_ids": [0, 1, 2]}],
+                "regions": [{"id": 0, "name": "body", "cell_ids": [0]}],
+                "contacts": [{"name": "drain", "node_ids": [0, 1],
+                              "edge_node_ids": [[0, 1]], "region_id": 0}]}
+        (self.work / "mesh.json").write_text(json.dumps(mesh))
+        qualification = {"source": {"format": "tdr"},
+                         "regions": [{"name": "body", "material": "Si"}]}
+        _, geometry = _mesh_geometry(self.work, qualification, device_partition=True)
+        self.assertEqual(geometry["regions"][1]["adjacent_regions"], [0])
+        units = " ".join(map(str, b"cm^-3 s^-1"))
+        vtu = self.work / "final.vtu"
+        vtu.write_text(f"""<VTKFile><UnstructuredGrid>
+            <FieldData><DataArray type="String" Name="Unit:eAvalancheGeneration">{units}</DataArray></FieldData>
+            <Piece><Points><DataArray>0 0 0 1 0 0 0 1 0</DataArray></Points>
+            <Cells><DataArray Name="connectivity">0 1 2</DataArray>
+            <DataArray Name="types">5</DataArray><DataArray Name="offsets">3</DataArray></Cells>
+            <CellData><DataArray Name="region_id">0</DataArray></CellData>
+            <PointData><DataArray Name="eAvalancheGeneration">2 3 4</DataArray></PointData>
+            </Piece></UnstructuredGrid></VTKFile>""")
+        snapshot = _snapshot(vtu, self.work, qualification, imported_geometry=geometry)
+        self.assertEqual(snapshot["fields"][0]["unit"], "cm^-3*s^-1")
+        self.assertEqual(snapshot["fields"][0]["values"], [2, 3, 4])
+        geometry["regions"][0]["triangles"][0] = [0, 0, 1]
+        with self.assertRaisesRegex(ValueError, "triangle connectivity"):
+            _snapshot(vtu, self.work, qualification, imported_geometry=geometry)
+        geometry["vertices"].append([3, 4])
+        with self.assertRaisesRegex(ValueError, "ordered vertices"):
+            _snapshot(vtu, self.work, qualification, imported_geometry=geometry)
+
     def test_real_launcher_exports_only_the_final_accepted_tdr(self):
         runner = os.environ.get("VELA_EXAMPLE_RUNNER")
         launcher = os.environ.get("VELA_LAUNCHER")

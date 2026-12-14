@@ -557,6 +557,8 @@ class DeviceRun:
                     if metadata.get("PointIndex") != len(records) - 1:
                         raise RunError("E602", "Cannot export TDR: field snapshot is older than the final accepted point")
                     format_name = self.options.tdr_format
+                    if reduction is not None:
+                        _, imported_geometry = _mesh_geometry(self.work, mesh, device_partition=True)
                     digest = write_final_tdr(snapshot, self.work, mesh, importer, target,
                                              lambda: self.interrupted, format_name,
                                              imported_geometry=imported_geometry)
@@ -565,6 +567,8 @@ class DeviceRun:
                                                    "path": str(target), "sha256": digest,
                                                    "stage": index, "accepted_point_index": len(records) - 1,
                                                    "electrode_voltages_V": voltages}
+                    if reduction is not None:
+                        self.manifest["tdr_output"]["geometry_scope"] = "device_partition"
                     self.log("INFO", f"Final {format_name.upper()} TDR: {target}")
                 if self.finite_metal_layout and all(
                         stage["runner_exit_code"] == 0 and (stage["goal_reached"] or stage.get("stop_criterion_reached"))
