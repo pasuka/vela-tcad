@@ -22,6 +22,7 @@ from build_vela_sdevice_pyz import build_archive
 from vela_sdevice.log_levels import WORKBENCH_COMMAND_ENV
 from vela_sdevice.materials import default_models_par_path
 from vela_sdevice.plt import read_plt_document
+from vela_sdevice.vtu import read_numeric_array
 from vela_sdevice.orchestrator.outputs import vtu_metadata
 import run_pn2d_same_mesh_sdevice_vector_export as dfise_writers
 
@@ -390,6 +391,90 @@ class OrchestratorTests(unittest.TestCase):
             self.assertEqual(right["tau_n_s"], 1e-5)
             configs.append(solver)
         self.assertEqual(*configs)
+
+    def test_regional_avalanche_projection_and_rejections(self):
+        cmd = nonlinear_junction(self.root)
+        rest = cmd.read_text().split("\n", 1)[1]
+        blocks = ['Physics(Region="left") { Recombination(Avalanche(GradQuasiFermi) SRH) }',
+                  'Physics(Region="right") { Recombination(SRH) }']
+        par = self.root / "models.par"
+        params = ('Region = "left" {\nvanOverstraetendeMan {\n'
+                  " a(low) = 0, 8e5\n a(high) = 6e5, 7e5\n b(low) = 1e6, 2e6\n"
+                  " b(high) = 1.1e6, 1.2e6\n E0 = 3e5, 3e5\n}\n}\n")
+        par.write_text(params)
+        configs = []
+        for order in (blocks, blocks[::-1]):
+            cmd.write_text("\n".join(order + [rest]))
+            self.assert_exit(0, self.call(str(cmd), "--check"))
+            solver = json.loads((self.work / "simulation_stage01.json").read_text())["solver"]
+            self.assertEqual(solver["impact_ionization"]["driving_force"], "quasi_fermi_gradient")
+            left, right = (r["impact_ionization"] for r in solver["region_physics"])
+            self.assertEqual(left["electron_a_low_cm_inv"], 0)
+            self.assertEqual(left["hole_a_high_cm_inv"], 7e5)
+            self.assertEqual(left["electron_b_low_V_per_cm"], 1e6)
+            self.assertEqual(left["hole_b_high_V_per_cm"], 1.2e6)
+            self.assertEqual(left["switch_field_V_per_cm"], 3e5)
+            self.assertEqual(right, {"model": "none"})
+            configs.append(solver)
+        self.assertEqual(*configs)
+        # Global selection with regional coefficients must retain the law
+        # across every parameter, including both branches of the same key.
+        cmd.write_text("Physics { Recombination(Avalanche(ElectricField)) }\n" + rest)
+        self.assert_exit(0, self.call(str(cmd), "--check"))
+        solver = json.loads((self.work / "simulation_stage01.json").read_text())["solver"]
+        left, right = (r["impact_ionization"] for r in solver["region_physics"])
+        self.assertEqual(left["hole_a_low_cm_inv"], 8e5)
+        self.assertEqual(left["hole_a_high_cm_inv"], 7e5)
+        self.assertEqual(right["electron_a_high_cm_inv"], 7.03e5)
+        self.assertEqual(right["switch_field_V_per_cm"], 4e5)
+        for original, bad in [("3e5, 3e5", "3e5, 2e5"), ("1e6, 2e6", "0, 2e6"), ("0, 8e5", "-1, 8e5")]:
+            par.write_text(params.replace(original, bad))
+            result = self.call(str(cmd), "--check")
+            self.assert_exit(4, result)
+            self.assertIn("E404", result.stderr)
+        par.write_text(params)
+        cmd.write_text("\n".join(blocks + [rest]).replace("GradQuasiFermi", "Eparallel"))
+        self.assert_exit(4, self.call(str(cmd), "--check"))
+
+    def test_regional_avalanche_pn_generation_and_carrier_balance(self):
+        runner = os.environ.get("VELA_EXAMPLE_RUNNER")
+        if not runner or not Path(runner).is_file():
+            self.skipTest("VELA_EXAMPLE_RUNNER unavailable")
+        generation = {}
+        for case in ("left", "both", "half"):
+            cmd = nonlinear_junction(self.root)
+            rest = cmd.read_text().split("\n", 1)[1].replace("Voltage=0.2", "Voltage=-3")
+            blocks = []
+            for region in ("left", "right"):
+                activation = " Avalanche(ElectricField)" if case != "left" or region == "left" else ""
+                blocks.append(f'Physics(Region="{region}") {{ Mobility(DopingDep HighFieldSaturation(GradQuasiFermi)) '
+                              f'Recombination(SRH(DopingDep){activation}) }}')
+            if case == "half":
+                with (self.root / "models.par").open("a") as par:
+                    par.write('Region = "left" {\nvanOverstraetendeMan {\n'
+                              ' a(low) = 3.515e5, 7.91e5\n a(high) = 3.515e5, 3.355e5\n}\n}\n')
+            cmd.write_text("\n".join(blocks + ["Plot { AvalancheGeneration eAlphaAvalanche hAlphaAvalanche }", rest]))
+            self.assert_exit(0, self.call(str(cmd), env={"VELA_EXAMPLE_RUNNER": runner}))
+            _, rows = read_plt_document((self.root / "current_des.plt").read_text())
+            self.assertEqual(rows[-1]["anode"]["outer_voltage_V"], -3)
+            a, b = (rows[-1][name]["total_current_A_per_um"] for name in ("anode", "cathode"))
+            self.assertLess(a, 0)
+            self.assertAlmostEqual(b / a, -1., delta=1.e-4)
+            vtk = ET.parse(self.root / "final_des.vtu").getroot()
+            for field in ("AvalancheGeneration", "eAlphaAvalanche", "hAlphaAvalanche"):
+                values = read_numeric_array(vtk.find(f'.//PointData/DataArray[@Name="{field}"]'), vtk)
+                self.assertEqual(len(values), 82)
+                # The two shared nodes (40, 41) may receive contributions from either region.
+                self.assertGreater(max(values[:40]), 0)
+                if case == "left":
+                    self.assertTrue(all(v == 0 for v in values[42:]))
+                else:
+                    self.assertGreater(max(values[42:]), 0)
+                if field == "AvalancheGeneration":
+                    generation[case] = max(values[:40]), max(values[42:])
+        # At this weak multiplication bias the field feedback is small.
+        self.assertAlmostEqual(generation["half"][0] / generation["both"][0], 0.5, delta=1.e-4)
+        self.assertAlmostEqual(generation["half"][1] / generation["both"][1], 1., delta=1.e-4)
 
     def test_regional_pn_forward_recombination(self):
         runner = os.environ.get("VELA_EXAMPLE_RUNNER")

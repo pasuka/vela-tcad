@@ -171,6 +171,7 @@ class ParameterLibrary:
 
 
 _REGIONAL_PAIRS = {
+    "vanOverstraetendeMan": {"a(low)", "a(high)", "b(low)", "b(high)", "E0"},
     "ConstantMobility": {"mumax"},
     "DopingDependence": {"mumin1", "mumin2", "mu1", "Pc", "Cr", "Cs", "alpha", "beta"},
     "HighFieldDependence": {"vsat0", "beta0"},
@@ -184,6 +185,10 @@ def valid_regional_pair(section, parameter, values):
         return False
     if not all(isinstance(v, (float, int)) and isfinite(v) for v in values):
         return False
+    if section == "vanOverstraetendeMan":
+        if parameter == "E0":
+            return values[0] == values[1] and values[0] > 0
+        return min(values) >= 0 if parameter.startswith("a(") else min(values) > 0
     if section == "Auger":
         return True  # Check the combined polynomial at the device temperature.
     if parameter in ("taumin", "mumin1", "mumin2", "mu1", "Pc"):
@@ -204,7 +209,8 @@ def apply_region_overrides(material, regions, overrides, merged, report):
         varying = any(p is None or _identity(p) != expected for _, p in resolved)
         sources = []
         for name, param in resolved:
-            if varying and (material != "Si" or first.variant or not inherited or not param
+            if varying and (material != "Si" or not inherited or not param
+                            or (first.variant and section != "vanOverstraetendeMan")
                             or param.value_kind != "carrier_pair"
                             or (section == "DopingDependence" and param.formula not in (None, "1"))
                             or not valid_regional_pair(section, first.raw_name, param.values)):

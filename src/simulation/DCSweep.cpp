@@ -543,6 +543,11 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             "'cell_vector_current_reconstructed', or 'conserved_total_current'.");
     }
     if (sweep.diagnostics.pathIonizationIntegrals.enabled &&
+        !sweepImpactIonizationConfig.regionalModels.empty()) {
+        throw std::invalid_argument(
+            "DCSweep: path_ionization_integrals cannot trace regional impact ionization");
+    }
+    if (sweep.diagnostics.pathIonizationIntegrals.enabled &&
         !detail::usesEdgeCurrentAvalancheSource(sweepImpactIonizationConfig)) {
         throw std::invalid_argument(
             "DCSweep: sweep.diagnostics.path_ionization_integrals requires "

@@ -590,7 +590,8 @@ inline std::vector<SgEdgeCurrentAvalancheSourceRecord> sgEdgeCurrentAvalancheSou
             record.electronFinalOverRawFluxProxy = record.electronRawFluxProxy > 0.0
                 ? record.electronFluxProxy / record.electronRawFluxProxy
                 : 0.0;
-            record.electronAlpha = impact.electronCoefficient(record.electronImpactField);
+            record.electronAlpha = edgeIonizationCoefficient(
+                config, impact, edgeCells, mesh, e, record.electronImpactField, true);
             record.electronSourceIntegral =
                 record.electronAlpha * record.electronFluxProxy * edgeArea;
             record.edgeSourceIntegral += record.electronSourceIntegral;
@@ -622,7 +623,8 @@ inline std::vector<SgEdgeCurrentAvalancheSourceRecord> sgEdgeCurrentAvalancheSou
             record.holeFinalOverRawFluxProxy = record.holeRawFluxProxy > 0.0
                 ? record.holeFluxProxy / record.holeRawFluxProxy
                 : 0.0;
-            record.holeAlpha = impact.holeCoefficient(record.holeImpactField);
+            record.holeAlpha = edgeIonizationCoefficient(
+                config, impact, edgeCells, mesh, e, record.holeImpactField, false);
             record.holeSourceIntegral =
                 record.holeAlpha * record.holeFluxProxy * edgeArea;
             record.edgeSourceIntegral += record.holeSourceIntegral;

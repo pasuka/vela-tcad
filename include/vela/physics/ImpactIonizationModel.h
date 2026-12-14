@@ -7,10 +7,13 @@
 #include "vela/discretization/SgFluxArithmetic.h"
 #include <vector>
 #include "vela/core/UnitScaling.h"
+#include <map>
 #include <memory>
 #include <string>
 
 namespace vela {
+
+class ImpactIonizationModel;
 
 struct ImpactIonizationModelConfig {
     PhysicalUnitSystem unitSystem = PhysicalUnitSystem::legacySI();
@@ -70,6 +73,8 @@ struct ImpactIonizationModelConfig {
     Real switchField = 4.0e7; ///< Van Overstraeten low/high switch field [V/m]
     Real phononEnergy = 0.063; ///< Optical phonon energy for temperature factor [eV]
     Real referenceTemperature_K = 300.0; ///< Reference temperature for gamma factor [K]
+    // Immutable law overrides. Missing regions inherit the parent law.
+    std::map<std::string, std::shared_ptr<const ImpactIonizationModel>> regionalModels;
     Real temperature_K = 300.0; ///< Lattice temperature for gamma factor [K]
 };
 

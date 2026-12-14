@@ -13,6 +13,12 @@ def apply_regional_physics(physics, mesh, report, solver, *, special_profile):
     inputs = [entry for entry in report.get("region_parameters", ()) if entry.get("regional")]
     if not selections and not inputs:
         return False
+    impact = solver["impact_ionization"]
+    if impact["model"] != "none" and (
+            impact["model"] != "van_overstraeten" or impact.get("generation") != "current_density"
+            or impact.get("current_approximation") != "density_gradient"
+            or impact.get("driving_force") not in ("electric_field", "quasi_fermi_gradient")):
+        raise DeckEmitError("E407", detail="regional avalanche requires Van Overstraeten with edge SG currents")
     mechanisms = solver.get("recombination", [])
     mobility = solver["mobility"]["model"]
     doping_srh = solver.get("srh_doping_dependence", {}).get("enabled", False)
@@ -21,7 +27,6 @@ def apply_regional_physics(physics, mesh, report, solver, *, special_profile):
             or solver.get("carrier_statistics", {}).get("model", "boltzmann") != "boltzmann"
             or solver.get("electron_quantum_potential", {}).get("enabled")
             or mobility not in ("constant", "constant_field", "masetti", "masetti_field")
-            or solver["impact_ionization"]["model"] != "none"
             or set(mechanisms) - {"srh", "auger"}):
         raise DeckEmitError("E407", detail="regional Physics requires classical 300 K silicon, constant or Masetti "
                             "mobility and double-precision Newton without special profiles")
@@ -35,6 +40,10 @@ def apply_regional_physics(physics, mesh, report, solver, *, special_profile):
         for selection in selections:
             row = rows[selection["name"]]
             row["recombination"] = selection["mechanisms"]
+            if "avalanche" in selection:
+                if impact["model"] == "none":
+                    raise DeckEmitError("E407", detail="regional avalanche requires effective Avalanche")
+                row["impact_ionization"] = {"model": impact["model"] if selection["avalanche"] else "none"}
             if "mobility_model" in selection:
                 row["mobility"] = {"model": selection["mobility_model"]}
             if doping_srh and not selection.get("srh_doping", True):
@@ -63,6 +72,18 @@ def apply_regional_physics(physics, mesh, report, solver, *, special_profile):
             if not valid_regional_pair(*key, values):
                 raise DeckEmitError("E407", detail=f"invalid regional carrier pair in {name}")
             row = rows[name]
+            if key[0] == "vanOverstraetendeMan":
+                if row.get("impact_ionization", {}).get("model", impact["model"]) == "none":
+                    continue
+                if key[1] == "E0":
+                    row.setdefault("impact_ionization", {})["switch_field_V_per_cm"] = values[0]
+                else:
+                    for carrier, value in zip(("electron", "hole"), values):
+                        path = targets.get((*key, carrier), "")
+                        if not path.startswith("impact_ionization."):
+                            raise DeckEmitError("E407", detail=f"missing regional mapping for {key} in {name}")
+                        _set(row, path, value)
+                continue
             model = row.get("mobility", {}).get("model", mobility)
             local_srh = row.get("srh_doping_dependence", {}).get("enabled", doping_srh)
             if ((key[0] == "DopingDependence" and not model.startswith("masetti"))

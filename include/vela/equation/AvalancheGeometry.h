@@ -244,6 +244,57 @@ inline Point2 gssLauxTri3CurrentVector(
         mesh, cell, signedEdgeCurrent, tri3ElementEdgeBoxPartialVolumes(mesh, cell));
 }
 
+// A shared Sgit -c core.fsmonitor=false -c core.safecrlf=false --no-pager flux has a single driving field for each carrier. Integrate
+// alpha(F) on each side of the edge, using the same support as the source.
+// For nodal Plot data the support is the barycentric node control volume.
+template<class Measure>
+inline Real regionalIonizationCoefficient(
+    const ImpactIonizationModelConfig& config, const ImpactIonizationModel& parent,
+    const DeviceMesh& mesh, const std::vector<Index>& cells,
+    Real field, bool electron, Measure measure)
+{
+    const auto evaluate = [&](const ImpactIonizationModel& law) {
+        return electron ? law.electronCoefficient(field) : law.holeCoefficient(field);
+    };
+    Real weighted = 0, total = 0;
+    for (Index id : cells) {
+        const auto& cell = mesh.getCell(id);
+        const auto it = config.regionalModels.find(mesh.getRegion(cell.region_id).name);
+        const Real weight = measure(cell);
+        weighted += weight * evaluate(it == config.regionalModels.end() ? parent : *it->second);
+        total += weight;
+    }
+    return total > 0 ? weighted / total : 0;
+}
+
+inline Real edgeIonizationCoefficient(
+    const ImpactIonizationModelConfig& config, const ImpactIonizationModel& parent,
+    const std::vector<std::vector<Index>>& edgeCells, const DeviceMesh& mesh,
+    Index edgeId, Real field, bool electron)
+{
+    if (config.regionalModels.empty())
+        return electron ? parent.electronCoefficient(field) : parent.holeCoefficient(field);
+    const auto& edge = mesh.getEdge(edgeId);
+    return regionalIonizationCoefficient(config, parent, mesh, edgeCells.at(edgeId), field, electron,
+        [&](const Cell& cell) {
+            return geniusTri3TruncatedPartialVolumeWithEdge(mesh, cell, edge.n0, edge.n1);
+        });
+}
+
+inline Real nodeIonizationCoefficient(
+    const ImpactIonizationModelConfig& config, const ImpactIonizationModel& parent,
+    const std::vector<std::vector<Index>>& nodeCells, const DeviceMesh& mesh,
+    Index nodeId, Real field, bool electron)
+{
+    if (config.regionalModels.empty())
+        return electron ? parent.electronCoefficient(field) : parent.holeCoefficient(field);
+    return regionalIonizationCoefficient(config, parent, mesh, nodeCells.at(nodeId), field, electron,
+        [&](const Cell& cell) {
+            return std::abs(triangleSignedDoubleArea(meshPoint(mesh, cell.node_ids[0]),
+                meshPoint(mesh, cell.node_ids[1]), meshPoint(mesh, cell.node_ids[2]))) / 6;
+        });
+}
+
 inline Real geniusTruncatedEdgeSourceVolume(
     const std::vector<std::vector<Index>>& edgeCells,
     const DeviceMesh&                      mesh,
