@@ -92,6 +92,15 @@ def read_accepted_extended_stage(work, stage, summary, records, sweep_contact, r
                    "device_voltage_V": voltages[sweep_contact].literal,
                    "supply_voltage_V": outer.literal,
                    "current_A_per_um": currents[sweep_contact].literal}
+        if "metal_node_count" in record:
+            metal_nodes = record["metal_node_count"]
+            if type(metal_nodes) is not int or metal_nodes <= 0:
+                raise ValueError("invalid archive metal mesh size")
+            request["metal_node_count"] = metal_nodes
+        if "quantum_fields" in record:
+            if record["quantum_fields"] is not True:
+                raise ValueError("invalid dual quantum archive flag")
+            request["quantum_fields"] = True
         result = subprocess.run(runner + ["--verify-extended80-stage-state"],
                                 cwd=work, input=json.dumps(request), capture_output=True,
                                 encoding="utf-8", timeout=45)

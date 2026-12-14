@@ -8,6 +8,7 @@
 #include <Eigen/SparseLU>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 #include "vela/equation/IalTransport.h"
 #include "vela/equation/BVProcessProbe.h"
 #include "vela/equation/CoupledDDAssembler.h"
@@ -1340,6 +1341,20 @@ TEST_CASE("Observed avalanche geometry rejects mismatched or nonphysical evidenc
     };
     const auto original=prepare(valid);
     auto impact=impactIonizationModelConfig("van_overstraeten");
+    auto clipped=valid;
+    clipped["source_volume_policy"]="clipped_element_voronoi";
+    const auto bound=prepare(clipped);
+    REQUIRE(bound.ialmobGeometry->clippedAvalancheMeasures);
+    CHECK_FALSE(original.ialmobGeometry->clippedAvalancheMeasures);
+    std::array<IalElementVertexState,3> state{};
+    IalElementAvalancheOptions volume;
+    volume.clippedSourceMeasures=true;
+    CHECK_THROWS_WITH(evaluateIalTransportAvalancheCell(original,0,state,volume),
+        "ElementVolumeAvalanche requires explicit clipped IALMob source geometry");
+    auto incomplete=clipped;
+    incomplete["cells"][0]["source_measure_m2"]={1e-15,1e-15,1e-15};
+    CHECK_THROWS_WITH(prepare(incomplete),
+        "Clipped IALMob avalanche source shares must close to the triangle area");
     const auto fingerprint=bvProcessConfigurationFingerprint(original,impact);
     auto changed=valid;changed["cells"][0]["mobility_vertex"]=2;
     CHECK(bvProcessConfigurationFingerprint(prepare(changed),impact)!=fingerprint);
@@ -1397,7 +1412,7 @@ TEST_CASE("Observed IALMob avalanche assembles every live potential column in bo
                 {"mobility_vertex",id},{"source_measure_m2",{1.1e-15,1.4e-15,2.5e-15}}});
         }
         std::ofstream(sourcePath)<<nlohmann::json({{"schema","vela.ialmob.observed_avalanche_geometry.v1"},
-            {"node_count",6},{"cell_count",4},{"cells",cells}});
+            {"source_volume_policy","clipped_element_voronoi"},{"node_count",6},{"cell_count",4},{"cells",cells}});
         options->avalancheGeometryFile=sourcePath.string();f.mobility.ialmob=options;
         DDScalingSpec scaling;
         if (tcad) {
@@ -1415,6 +1430,7 @@ TEST_CASE("Observed IALMob avalanche assembles every live potential column in bo
         impact.currentApproximation="ialmob_element_density_grad_qf";
         impact.contactElectricFieldFallback=true;
         impact.sourceMappingMode="element_vertex_box_measure";
+        impact.sourceVolumePolicy="clipped_element_voronoi";
         impact.quasiFermiGradientDiscretization="cell_gradient";impact.sourceJacobianMode="local_ad";
         // Manufactured field scale makes avalanche resolvable on the small
         // fixture. This changes no production coefficient or acceptance gate.

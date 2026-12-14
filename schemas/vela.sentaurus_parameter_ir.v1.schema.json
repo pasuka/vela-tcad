@@ -87,7 +87,8 @@
             "material",
             "region",
             "material_interface",
-            "region_interface"
+            "region_interface",
+            "electrode"
           ]
         },
         "name": {

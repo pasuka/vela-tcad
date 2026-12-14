@@ -83,7 +83,10 @@ std::vector<Result> buildInterface(
             const Scalar d=std::hypot(p[0]-q[0],p[1]-q[1]);
             if (d<nearest) {nearest=d;selected=candidate;}
         }
-        result.push_back({distance,family.at(selected),selected,family.count(node)!=0});
+        const bool onInterface = family.contains(node);
+        // Reconstructing the endpoint of a slanted segment can introduce a
+        // roundoff distance. Topological endpoints lie exactly on the interface.
+        result.push_back({onInterface ? Scalar{0} : distance, family.at(selected), selected, onInterface});
     }
     return result;
 }

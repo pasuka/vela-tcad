@@ -17,6 +17,7 @@
 #include "vela/core/ArithmeticPrecision.h"
 #include "vela/core/ArithmeticDecimal.h"
 #include "vela/material/SemiconductorArithmetic.h"
+#include "vela/solver/ContinuityClosureMetric.h"
 #include "vela/material/MaterialDatabase.h"
 #include "vela/core/PhysicalConstants.h"
 #include "vela/core/PerformanceProfiler.h"
@@ -34,10 +35,12 @@
 #include "vela/solver/LinearSolver.h"
 #ifdef VELA_ARITHMETIC_EXTENDED80
 #include "vela/solver/ExtendedFixedBiasNewton.h"
+#include "vela/equation/ExtendedMetalDevice.h"
 #include "vela/solver/PopulationState.h"
 #include "vela/equation/ExtendedAveragePoissonGeometry.h"
 #include "vela/equation/detail/AssemblyThreadBudget.h"
 #include "vela/equation/ExtendedPhuMobPopulation.h"
+#include "vela/post/ElectricFieldDiagnostics.h"
 #include "vela/simulation/DCSweepStepControl.h"
 #include "vela/io/VtuWriter.h"
 #include "vela/simulation/CoupledLoadLine.h"
@@ -90,6 +93,7 @@ void usage(const char* argv0)
 constexpr std::string_view extendedSlotStageProfile = "slot_population_bvds_v1";
 constexpr std::string_view extendedSlotFixedBiasProfile = "slot_population_fixed_bias_v1";
 constexpr std::string_view extendedSlotPhuMobProfile = "slot_population_phumob_fixed_bias_v1";
+constexpr std::string_view extendedStiBvProfile = "sti_population_bv_v1";
 
 nlohmann::json arithmeticCapabilities()
 {
@@ -109,6 +113,11 @@ nlohmann::json arithmeticCapabilities()
         {"linear_backends", {"sparse_lu"}},
         {"input_consumers", {"mesh", "doping", "materials", "temperature", "contacts", "sweep",
                              "phumob", "state_archive"}}};
+    result["scoped_extended80_profiles"][extendedStiBvProfile] = {
+        {"linear_backends", {"sparse_lu"}},
+        {"input_consumers", {"mesh", "doping", "materials", "temperature", "contacts", "sweep",
+                             "phumob", "ialmob", "interface_hfs", "clipped_avalanche_volumes",
+                             "linked_metal_contacts", "finite_metal_layout", "state_archive"}}};
 #endif
     return result;
 }
@@ -511,6 +520,7 @@ NewtonProblem loadNewtonProblem(const std::string& configFile, const nlohmann::j
 }
 
 #ifdef VELA_ARITHMETIC_EXTENDED80
+#include "ExtendedFiniteMetalStage.inl"
 #include "ExtendedInitialStage.inl"
 #endif
 
@@ -3366,7 +3376,7 @@ nlohmann::json runPhuMobSourceProbe(const std::string& configFile, const nlohman
     if (!out) throw std::runtime_error("Cannot open PhuMob source probe output.");
     out << std::setprecision(17)
         << "cell_id,node_id,carrier,contact_adjacent,electric_x,electric_y,qf_gradient_x,qf_gradient_y,"
-        << "impact_field,alpha,low_field_mobility,final_mobility,density,source_measure,generation_rate,source_integral,current_x,current_y,current_provenance,branch_details\n";
+        << "impact_field,alpha,low_field_mobility,final_mobility,density,source_measure,generation_rate,source_integral,current_x,current_y,current_provenance,branch_details,high_field_drive\n";
     for (const auto& r : result.records)
         out << r.cellId << ',' << r.node0 << ',' << r.carrier << ',' << r.contactAdjacent << ','
             << r.electricFieldVector[0] << ',' << r.electricFieldVector[1] << ','
@@ -3374,7 +3384,7 @@ nlohmann::json runPhuMobSourceProbe(const std::string& configFile, const nlohman
             << r.impactField << ',' << r.alpha << ',' << r.lowFieldMobility << ','
             << r.finalMobility << ',' << r.midpointDensity << ',' << r.sourceMeasure << ','
             << r.generationRate << ',' << r.sourceIntegral << ',' << r.currentVector[0] << ',' << r.currentVector[1]
-            << ',' << r.currentVectorProvenance << ',' << r.productionBranchDetails << '\n';
+            << ',' << r.currentVectorProvenance << ',' << r.productionBranchDetails << ',' << r.highFieldDrive << '\n';
     out.flush();
     if (!out) throw std::runtime_error("Failed writing PhuMob source probe output.");
     return {{"records", result.records.size()}, {"source_integral", result.totalSourceIntegral},
@@ -4842,7 +4852,8 @@ int main(int argc, char** argv)
             solver->value("require_end_to_end_precision", false) &&
             (solver->value("extended80_stage_profile", "") == extendedSlotStageProfile ||
              solver->value("extended80_stage_profile", "") == extendedSlotFixedBiasProfile ||
-             solver->value("extended80_stage_profile", "") == extendedSlotPhuMobProfile)) {
+             solver->value("extended80_stage_profile", "") == extendedSlotPhuMobProfile ||
+             solver->value("extended80_stage_profile", "") == extendedStiBvProfile)) {
             auto runtime = vela::RuntimeLogSession::fromConfig(cfg, configFile, "dc_sweep");
             const char* profileFlag = std::getenv("VELA_PROFILE_EXTENDED_SLOT");
             const bool profileSlot = profileFlag && std::string_view(profileFlag) == "1";

@@ -746,6 +746,8 @@ if(VELA_HAS_EXTENDED80)
     target_sources(vela_core_extended80 PRIVATE
         src/solver/ExtendedBoltzmannColdStart.cpp
         src/solver/ExtendedFixedBiasNewton.cpp
+        src/equation/ExtendedMetalConductivity.cpp
+        src/equation/ExtendedMetalDevice.cpp
         src/equation/ExtendedAveragePoissonGeometry.cpp
         src/equation/ExtendedPopulationDevice.cpp
     src/equation/ExtendedPhuMobPopulation.cpp)
@@ -2448,6 +2450,31 @@ if(_reference_u2022_cases)
             set_property(TEST reference_u2022_${_case} PROPERTY COST ${_estimated_seconds})
         endif()
     endforeach()
+endif()
+
+option(VELA_ENABLE_STI_LDMOS_BV_CI "Register external STI LDMOS off-state sd-sim regressions" OFF)
+set(VELA_STI_LDMOS_BV_INPUT_DIR "" CACHE PATH "Private pp2574 BV fixture directory")
+if(VELA_ENABLE_STI_LDMOS_BV_CI)
+    if(NOT TARGET vela_example_runner_extended80 OR NOT TARGET sentaurus_import OR NOT VELA_HDF5_TARGET)
+        message(FATAL_ERROR "STI BV requires extended80 and HDF5 TDR import")
+    endif()
+    if(NOT EXISTS "${VELA_STI_LDMOS_BV_INPUT_DIR}/pp2574_des.cmd")
+        message(FATAL_ERROR "Set VELA_STI_LDMOS_BV_INPUT_DIR to the pp2574 fixture directory")
+    endif()
+    add_dependencies(sd-sim vela_example_runner_extended80 sentaurus_import)
+    foreach(_case IN ITEMS input short full reference)
+        add_test(NAME sti_ldmos_bv_${_case}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/regression/sti_ldmos_bv.py"
+                --sd-sim "$<TARGET_FILE:sd-sim>" --case ${_case}
+                --inputs "${VELA_STI_LDMOS_BV_INPUT_DIR}"
+                --out "${CMAKE_CURRENT_BINARY_DIR}/sti_ldmos_bv")
+        vela_set_windows_msys2_test_path(sti_ldmos_bv_${_case})
+        set_tests_properties(sti_ldmos_bv_${_case} PROPERTIES
+            LABELS "sti_ldmos_bv;external" TIMEOUT 86400 RUN_SERIAL TRUE)
+    endforeach()
+    set_tests_properties(sti_ldmos_bv_input PROPERTIES FIXTURES_SETUP sti_bv_input)
+    set_tests_properties(sti_ldmos_bv_short PROPERTIES FIXTURES_REQUIRED sti_bv_input FIXTURES_SETUP sti_bv_short)
+    set_tests_properties(sti_ldmos_bv_full PROPERTIES FIXTURES_REQUIRED sti_bv_short)
 endif()
 
 option(VELA_ENABLE_SLOT_LDMOS_CI "Register the SLOT LDMOS BVDS, IdVg and IdVd sd-sim regressions" OFF)

@@ -377,7 +377,7 @@ def _doping_from_datasets(datasets: dict, node_ids: Sequence[int], zero: float |
 # --- TDR path ------------------------------------------------------------------------------
 
 def _load_tdr(tdr_path: Path, importer: Optional[str], work_dir: Path,
-              *, doping_policy=None, decimal_doping=False, capture_geometry=False) -> dict:
+              *, doping_policy=None, decimal_doping=False, decimal_coordinates=False, capture_geometry=False) -> dict:
     command = find_importer(importer)
     if command is None:
         raise MeshImportError("E402", "no sentaurus_import executable available for .tdr grids "
@@ -392,10 +392,21 @@ def _load_tdr(tdr_path: Path, importer: Optional[str], work_dir: Path,
     if proc.returncode != 0:
         raise MeshImportError("E402", f"sentaurus_import failed ({proc.returncode}): {proc.stderr.strip()[:400]}")
     model = _load_export_dir(export_dir)
+    if decimal_coordinates:
+        model["coordinate_literals"] = {node: [str(Decimal.from_float(value)) for value in xy]
+                                        for node, xy in model["coords"].items()}
     if doping_policy is not None and doping_policy.mode != "reported":
         records = _tdr_doping_records(export_dir, model, doping_policy, decimal_doping)
         _resolve_doping(model, records, doping_policy, Decimal(0) if decimal_doping else 0.0)
         model["decimal_doping"] = decimal_doping
+    elif decimal_doping:
+        # HDF5 geometry and aggregate exporter columns contain binary64
+        # source operands. Widen their exact stored values without redoing
+        # any arithmetic on the operands in binary64.
+        for row in model["doping"]:
+            for key in DOPING_COLUMNS[1:]:
+                row[key] = Decimal.from_float(row[key])
+        model["decimal_doping"] = True
     return model
 
 
@@ -630,7 +641,8 @@ def _write_outputs(model: dict, grid_path: Path, out_dir: Path) -> dict:
 
 def import_grid(grid_path: os.PathLike, out_dir: os.PathLike, *, importer: Optional[str] = None,
                 decimal_doping: bool = False, decimal_coordinates: bool = False,
-                doping_policy: Optional[DopingPolicy] = None, capture_geometry: bool = False) -> dict:
+                doping_policy: Optional[DopingPolicy] = None, ideal_metal: Optional[dict] = None,
+                finite_metal: Optional[dict] = None, capture_geometry: bool = False) -> dict:
     """Convert a Sentaurus grid into mesh.json / doping.csv / mesh_qualification.json in ``out_dir``."""
     grid_path = Path(grid_path)
     out_dir = Path(out_dir)
@@ -642,14 +654,37 @@ def import_grid(grid_path: os.PathLike, out_dir: os.PathLike, *, importer: Optio
                             decimal_coordinates=decimal_coordinates, doping_policy=doping_policy)
     elif suffix == ".tdr":
         model = _load_tdr(grid_path, importer, out_dir, doping_policy=doping_policy,
-                          decimal_doping=decimal_doping, capture_geometry=capture_geometry)
+                          decimal_doping=decimal_doping, decimal_coordinates=decimal_coordinates,
+                          capture_geometry=capture_geometry)
     else:
         raise MeshImportError("E114", f"Grid file '{grid_path.name}' has an unsupported extension (expected .tdr or .grd)")
     if not model["triangles"]:
         raise MeshImportError("E402", "grid contains no triangles")
     if doping_policy is not None and doping_policy.mode == "reported":
         model["doping_resolution"] = {"mode": "reported", "compute_net": False, "registry": [], "regions": {}}
-    return _write_outputs(model, grid_path, out_dir)
+    if ideal_metal is not None and finite_metal is not None:
+        raise MeshImportError("E402", "select one metal model")
+    reduction = None
+    if ideal_metal is not None:
+        from .ideal_metal import project
+        try:
+            model, reduction = project(model, ideal_metal, SEMICONDUCTOR_MATERIALS)
+        except (KeyError, TypeError, ValueError) as error:
+            raise MeshImportError("E402", f"invalid equipotential metal reduction: {error}") from error
+    native = None
+    if finite_metal is not None:
+        from .finite_metal import qualify
+        try:
+            native = qualify(model, finite_metal, SEMICONDUCTOR_MATERIALS)
+        except (ValueError, KeyError, TypeError, ArithmeticError) as error:
+            raise MeshImportError("E402", f"invalid finite metal inputs: {error}") from error
+    report = _write_outputs(model, grid_path, out_dir)
+    if reduction is not None:
+        (out_dir / "ideal_metal.json").write_text(json.dumps(reduction, indent=2) + "\n", encoding="utf-8")
+    if native is not None:
+        native["grid_sha256"] = report["source"]["sha256"]
+        (out_dir / "finite_metal.json").write_text(json.dumps(native, indent=2) + "\n", encoding="utf-8")
+    return report
 
 
 def check_electrodes(report: dict, electrode_names: Sequence[str]) -> List[dict]:

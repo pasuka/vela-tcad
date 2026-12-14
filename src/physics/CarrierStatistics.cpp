@@ -367,7 +367,7 @@ long double extendedInverseFermiDiracHalf(long double value)
 
 ExtendedFermiDegeneracy extendedFermiDegeneracy(long double densityOverDOS, CarrierStatisticsModel model)
 {
-    if (densityOverDOS == 0) return {};
+    if (model == CarrierStatisticsModel::Boltzmann || densityOverDOS == 0) return {};
     if (model == CarrierStatisticsModel::FermiDiracJoyceDixon) {
         return {-ExtendedJoyceDixon::primitiveLogGamma(densityOverDOS),
                 -densityOverDOS * ExtendedJoyceDixon::primitiveLogGammaSlope(densityOverDOS)};

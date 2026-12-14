@@ -8,6 +8,7 @@ inline IalElementAvalancheOptions ialElementAvalancheOptionsFromConfig(
     const auto b=[&](Real v){return units.internalElectricFieldToVPerM(v);};
     IalElementAvalancheOptions options;
     options.contactField=impact.gradQfContactField.value_or(GradQfContactField::ElectricField);
+    options.clippedSourceMeasures=impact.sourceVolumePolicy=="clipped_element_voronoi";
     options.electron={a(impact.electronALow),b(impact.electronBLow),a(impact.electronAHigh),b(impact.electronBHigh),b(impact.switchField)};
     options.hole={a(impact.holeALow),b(impact.holeBLow),a(impact.holeAHigh),b(impact.holeBHigh),b(impact.switchField)};
     options.minimumField_V_per_m=b(impact.minimumField);

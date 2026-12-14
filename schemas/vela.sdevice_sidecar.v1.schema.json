@@ -35,6 +35,22 @@
       "description": "Use Newton-work-based voltage step growth and retain the proposed step after landing on an output point. Voltage targets and step bounds come from the CMD."
     },
     "description": {"type": "string"},
+    "sti_ialmob": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["grid_sha256", "parameter_sha256", "geometry", "avalanche", "couples",
+                   "couple_count", "crystal_x", "crystal_y"],
+      "properties": {
+        "grid_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "parameter_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "geometry": {"type": "string", "minLength": 1},
+        "avalanche": {"type": "string", "minLength": 1},
+        "couples": {"type": "string", "minLength": 1},
+        "couple_count": {"type": "integer", "minimum": 1},
+        "crystal_x": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}},
+        "crystal_y": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}}
+      }
+    },
     "slot_ialmob": {
       "type": "object",
       "additionalProperties": false,
@@ -137,12 +153,30 @@
       "type": "object",
       "description": "Numerical diagnostics, explicit basic-state output selection and external-circuit solver controls only; physical resistance, electrodes, goals, step schedule and output names remain owned by cmd.",
       "anyOf": [{"required": ["diagnostics"]}, {"required": ["external_circuit"]},
-                {"required": ["voltage_to_current"]}, {"required": ["vtk_fields"]}],
+                {"required": ["voltage_to_current"]}, {"required": ["vtk_fields"]},
+                {"required": ["continuation"]}],
       "additionalProperties": false,
       "properties": {
         "vtk_fields": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["ElectrostaticPotential", "eDensity", "hDensity", "SpaceCharge", "DopingConcentration"]}, "description": "Explicit basic-state Plot projection, logged with W207. Does not change the CMD, physics, stop rules or output names; omitted fields are not qualified as exported."},
         "doping_well_current": {"type": "boolean"},
         "diagnostics": {"type": "object", "additionalProperties": true},
+        "continuation": {
+          "type": "object",
+          "required": ["predictor"],
+          "additionalProperties": false,
+          "properties": {
+            "predictor": {
+              "type": "object",
+              "required": ["mode"],
+              "additionalProperties": false,
+              "properties": {
+                "mode": {"const": "boltzmann_log_secant"},
+                "max_extrapolation_ratio": {"type": "number", "minimum": 1},
+                "retry_from_accepted_on_failure": {"type": "boolean"}
+              }
+            }
+          }
+        },
         "voltage_to_current": {
           "type": "object",
           "additionalProperties": false,

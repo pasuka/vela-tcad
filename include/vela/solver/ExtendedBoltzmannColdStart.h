@@ -5,6 +5,9 @@
 #include "vela/equation/PoissonAssembler.h"
 #include "vela/solver/ExtendedPopulationState.h"
 #include <optional>
+#include <span>
+#include <string>
+#include <unordered_map>
 
 namespace vela {
 
@@ -21,6 +24,21 @@ ExtendedOhmicTargets buildExtendedZeroBiasOhmicTargets(
     const ExtendedEquilibriumMaterials& materials,
     const std::vector<ContactBoundarySpec>& contacts,
     long double thermalVoltage_V, bool dominantSignedContactMean);
+
+struct ExtendedMetalBoundary {
+    std::string contact;
+    std::string voltageSource;
+    long double workFunctionOffset_V;
+};
+
+/// Apply oxide-side equipotential boundaries using the current terminal voltages.
+/// The offsets are relative to the deck's electrostatic reference.
+void applyExtendedMetalBoundaries(
+    ExtendedOhmicTargets& targets, const DeviceMesh& mesh,
+    const ExtendedEquilibriumMaterials& materials,
+    std::span<const ExtendedMetalBoundary> boundaries,
+    const std::unordered_map<std::string, long double>& voltages_V,
+    long double thermalVoltage_V);
 
 struct ExtendedEquilibriumColdStartResult {
     // Populations are recovered from the final Poisson linearization, in the

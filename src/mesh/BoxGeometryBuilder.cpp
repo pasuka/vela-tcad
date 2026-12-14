@@ -1,4 +1,5 @@
 #include "vela/mesh/BoxGeometryBuilder.h"
+#include "vela/mesh/ClippedVoronoi.h"
 #include "vela/mesh/DeviceMesh.h"
 #include "vela/mesh/DelaunayBox.h"
 #include "vela/mesh/AverageBox.h"
@@ -171,6 +172,19 @@ std::array<Real,3> BoxGeometryBuilder::circumcentricVertexVolumes(
                           distanceSquared(p,q)*cotangentAtOppositeVertex(p,q,r));
     }
     return shares;
+}
+
+std::array<Real, 3> BoxGeometryBuilder::clippedVoronoiVertexVolumes(
+    const DeviceMesh& mesh, const Cell& cell)
+{
+    if (cell.type != CellType::Tri3 || cell.node_ids.size() != 3)
+        throw std::invalid_argument("Clipped Voronoi volumes require Tri3 cells");
+    std::array<Point2, 3> corners;
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        const auto& node = mesh.getNode(cell.node_ids[i]);
+        corners[i] = {node.x, node.y};
+    }
+    return detail::clippedVoronoiTriangleAreas(corners);
 }
 
 void BoxGeometryBuilder::build(DeviceMesh& mesh)

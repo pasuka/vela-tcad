@@ -81,6 +81,7 @@ public:
     static Real triangleArea(const Node& a, const Node& b, const Node& c);
     /// Exactly the local mixed-Voronoi shares used by buildWithReport.
     static std::array<Real,3> mixedVoronoiVertexVolumes(const DeviceMesh& mesh,const Cell& cell);
+    static std::array<Real,3> clippedVoronoiVertexVolumes(const DeviceMesh& mesh, const Cell& cell);
     /// Signed circumcentric shares; callers must qualify assembled nodal measures.
     static std::array<Real,3> circumcentricVertexVolumes(const DeviceMesh& mesh,const Cell& cell);
     static void build(DeviceMesh& mesh);

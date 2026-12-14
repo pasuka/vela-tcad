@@ -17,6 +17,7 @@ import threading
 import time
 
 from ..cmd_parser import parse_cmd_file
+from ..cmd_parser.syntax import SourceNumber
 from .configuration import resolve_configuration, select_transport
 from ..deck_emit import DeckEmitError, EmitOptions, bind_current_start, emit_stage_plan, rebase_stage, write_stage_plan
 from ..physics_selection import active_models_from_ir, bind_physics
@@ -25,6 +26,7 @@ from ..deck_emit.math_controls import mixed_population_policy
 from ..log_levels import WORKBENCH_COMMAND_ENV, log_enabled
 from ..mesh_import import MeshImportError, import_grid, check_electrodes
 from ..mesh_import.doping import DopingPolicy
+from ..mesh_import.finite_metal import solver_layout
 from ..resources import resource_root
 from .. import schema_validator as sv
 from .outputs import OutputPublisher, accepted_records
@@ -32,6 +34,7 @@ from .tdr import _mesh_geometry, write_final_tdr
 from ..output_metadata import vtu_metadata
 from .extended_stage import control_decimal, read_accepted_extended_stage, verify_extended_stage_parent
 from .arithmetic_input import collect_effective_doping, collect_input, collect_slot_input
+from .sti_ialmob import bind_sti_ialmob
 from ..slot_transport import _apply_slot_idvd_bgn_default, _is_slot_idvd_profile
 from .slot_ialmob import (_slot_idvd_ohmic_polarity, bind_slot_stage_inputs, check_slot_effective_doping,
                           stage_slot_decimal_material)
@@ -99,7 +102,9 @@ class DeviceRun:
     def __init__(self, cmd, options):
         self.cmd, self.options = Path(cmd).resolve(), options
         source_arithmetic = {}
-        self.ir = parse_cmd_file(self.cmd, arithmetic_input=source_arithmetic)
+        self.ir = parse_cmd_file(self.cmd, arithmetic_input=source_arithmetic,
+            native_sti_avalanche=bool(getattr(options, "ideal_metal", None)
+                                      or getattr(options, "finite_metal", None)))
         self.source_temperature = source_arithmetic.get("temperature_K")
         self.arithmetic_input = source_arithmetic if getattr(options, "check_arithmetic_input", False) else None
         stem = self.cmd.stem
@@ -118,6 +123,7 @@ class DeviceRun:
         self.result = None
         self.publisher = None
         self.extended_states = {}
+        self.finite_metal_layout = None
         self.manifest = {"schema": "vela.sdevice_run_manifest.v1", "cmd": str(self.cmd),
             "sha256": self.ir["source"]["sha256"], "version": version_info(), "check_only": options.check,
             "arguments": list(getattr(options, "invocation_arguments", ())),
@@ -173,7 +179,8 @@ class DeviceRun:
                 self.log("WARNING", f"W701: Stale lock from PID {owner['pid']} on {owner['host']} replaced")
             for warning in self.ir["warnings"]:
                 self.log("WARNING", json.dumps(warning))
-            slot_context = slot_report = None
+            slot_context = slot_report = sti_binding = None
+            finite_metal_path = getattr(self.options, "finite_metal", None)
             try:
                 transport = select_transport(self.options, self.ir)
                 sidecar, configuration, sidecar_path = resolve_configuration(self.options, transport=transport)
@@ -186,6 +193,15 @@ class DeviceRun:
                     self.ir, slot_report, slot_context = bind_slot_stage_inputs(self.ir, self.cmd, sidecar["slot_ialmob"])
                     write_json(self.work / "slot_ialmob_binding.json", slot_report)
                     self.manifest["slot_ialmob_binding"] = "slot_ialmob_binding.json"
+                if isinstance(sidecar, dict) and "sti_ialmob" in sidecar:
+                    sv.validate(sv.load_schema(resource_root() / "schemas/vela.sdevice_sidecar.v1.schema.json"), sidecar)
+                    if (set(sidecar) - {"schema", "description", "sti_ialmob"}
+                            or getattr(self.options, "pn2d_population", False)
+                            or (getattr(self.options, "ideal_metal", None) is None and finite_metal_path is None)):
+                        raise ValueError("STI IALMob requires a metal model and its dedicated sidecar")
+                    self.ir, sti_binding = bind_sti_ialmob(self.ir, self.cmd, sidecar["sti_ialmob"])
+                    write_json(self.work / "sti_ialmob_binding.json", sti_binding)
+                    self.manifest["sti_ialmob_binding"] = "sti_ialmob_binding.json"
             except (OSError, ValueError, KeyError, TypeError, sv.SchemaError, sv.ValidationError) as error:
                 raise RunError("E409", f"Invalid explicit Vela configuration: {error}") from error
             if not self.ir["verdict"]["accepted"]:
@@ -238,20 +254,92 @@ class DeviceRun:
             except (OSError, ValueError) as error:
                 raise RunError("E402", f"Cannot load datexcodes: {error}") from error
             decimal_mesh = strict_extended80 and slot_context is None
+            ideal_metal_path = getattr(self.options, "ideal_metal", None)
+            ideal_metal = None
+            finite_metal = None
+            if finite_metal_path is not None:
+                if slot_context or transport is not None or self.arithmetic_input is not None:
+                    raise RunError("E407", "finite metal is incompatible with reference bindings or arithmetic audits")
+                if not self.options.check and not strict_extended80:
+                    raise RunError("E407", "finite metal solving requires a supported ExtendedPrecision STI profile")
+                try:
+                    metal_bytes = finite_metal_path.read_bytes()
+                    finite_metal = json.loads(metal_bytes.decode("utf-8-sig"), parse_float=SourceNumber)
+                    if not isinstance(finite_metal, dict):
+                        raise ValueError("expected a JSON object")
+                except (OSError, ValueError) as error:
+                    raise RunError("E402", f"Cannot load finite metal settings: {error}") from error
+            if ideal_metal_path is not None:
+                if slot_context or transport is not None or self.arithmetic_input is not None:
+                    raise RunError("E407", "equipotential metal is incompatible with reference bindings or arithmetic audits")
+                try:
+                    ideal_metal = json.loads(ideal_metal_path.read_text(encoding="utf-8"), parse_float=SourceNumber)
+                    if not isinstance(ideal_metal, dict):
+                        raise ValueError("expected a JSON object")
+                except (OSError, ValueError) as error:
+                    raise RunError("E402", f"Cannot load equipotential metal settings: {error}") from error
             mesh = import_grid(grid_path, self.work,
                                importer=importer[0] if importer else None,
                                decimal_doping=decimal_mesh, decimal_coordinates=decimal_mesh,
-                               doping_policy=policy, capture_geometry=export_tdr)
+                               doping_policy=policy, capture_geometry=export_tdr,
+                               ideal_metal=ideal_metal, finite_metal=finite_metal)
             inputs = self.manifest["input_files"]
             source = mesh["source"]
             imported_geometry = None
             inputs["grid"] = {"path": source["grid_file"], "sha256": source["sha256"]}
             if "companion_file" in source:
                 inputs["grid_data"] = {"path": source["companion_file"], "sha256": source["companion_sha256"]}
+            reduction = None
+            if ideal_metal is not None:
+                reduction = json.loads((self.work / "ideal_metal.json").read_text(encoding="utf-8"))
+                self.manifest["ideal_metal"] = reduction
+            if sti_binding and finite_metal is None and [mesh["nodes"]["count"], mesh["elements"]["count"]] != sti_binding["counts"]:
+                raise RunError("E407", "STI projected mesh counts differ from the bound IALMob geometry")
             findings = [f for f in check_electrodes(mesh, [e["name"] for e in self.ir["electrodes"]]) if not f["matched"]]
             if findings:
                 raise RunError("E401", "Electrodes have no matching mesh contacts", findings=findings)
             sv.validate(sv.load_schema(resource_root() / "schemas/vela.mesh_qualification.v1.schema.json"), mesh)
+            if finite_metal is not None:
+                native = json.loads((self.work / "finite_metal.json").read_bytes())
+                pads = {face["terminal"]: face for face in native["faces"] if face["kind"] == "pad"}
+                electrodes = {electrode["name"]: electrode for electrode in self.ir["electrodes"]}
+                for name, face in pads.items():
+                    electrode = electrodes.get(name)
+                    if electrode is None or set(electrode["attributes"]) - {"resist_ohm_um"}:
+                        raise RunError("E407", f"Unsupported conductor pad {name} at edge {face['nodes']}, region {face['region']}")
+                self.manifest["doping"] = mesh["doping"]["resolution"]
+                self.manifest["finite_metal"] = {
+                    "status": "topology_qualified", "solver_qualified": False,
+                    "report": "finite_metal.json", "counts": native["counts"],
+                    "parameter_spec_sha256": sha256(metal_bytes).hexdigest(),
+                    "cmd_parameter_sha256":
+                        sha256((self.cmd.parent / self.ir["files"]["parameter"]["resolved"]).read_bytes()).hexdigest(),
+                    "components": [{"id": item["id"], "terminal": item["terminal"],
+                                    "region_ids": item["region_ids"]} for item in native["components"]],
+                }
+                self.log("INFO", f"Finite metal input gates passed: {json.dumps(self.manifest['finite_metal'])}")
+                if self.options.check and not sti_binding:
+                    return exit_code
+                original_mesh = self.work / "native_mesh.json"
+                (self.work / "mesh.json").replace(original_mesh)
+                (self.work / "mesh_qualification.json").replace(self.work / "native_mesh_qualification.json")
+                projection = {"work_functions_eV": {
+                    r["material"]: SourceNumber(r["parameters"]["work_function_eV"]) for r in native["regions"]},
+                    "corner_priority": finite_metal.get("corner_priority", [])}
+                mesh = import_grid(grid_path, self.work, importer=importer[0] if importer else None,
+                                   decimal_doping=decimal_mesh, decimal_coordinates=decimal_mesh,
+                                   doping_policy=policy, ideal_metal=projection)
+                if mesh["source"]["sha256"] != native["grid_sha256"]:
+                    raise RunError("E402", "Grid changed while assembling the native metal and device partitions")
+                if sti_binding and [mesh["nodes"]["count"], mesh["elements"]["count"]] != sti_binding["counts"]:
+                    raise RunError("E407", "STI device partition differs from the bound IALMob geometry")
+                reduction = json.loads((self.work / "ideal_metal.json").read_bytes())
+                self.finite_metal_layout = "finite_metal_layout.json"
+                layout = solver_layout(native, json.loads(original_mesh.read_bytes()),
+                                       json.loads((self.work / "mesh.json").read_bytes()),
+                                       self.source_temperature or self.ir["physics"]["temperature_K"] or 300)
+                write_json(self.work / self.finite_metal_layout, layout)
+                self.manifest["finite_metal"]["layout"] = self.finite_metal_layout
             constants_profile = getattr(self.options, "physical_constants_profile", None) or "sentaurus_u2022_12"
             try:
                 bindings = bind_physics(self.ir["physics"], mesh["regions"])
@@ -320,11 +408,31 @@ class DeviceRun:
                     materials.report["slot_idvd_population_coordinates"] = True
                 write_materials(self.work, materials)
                 material_report = materials.report
+                if sti_binding:
+                    definitions = json.loads((self.work / "materials.json").read_bytes())["materials"]
+                    poly = next((entry for entry in definitions if entry["name"] == "PolySilicon"), None)
+                    if poly is not None:
+                        sti_binding["mobility"]["ialmob"]["constant_material_mobility_cm2_per_Vs"] = {
+                            "PolySilicon": {"electron": poly["electron_mobility_cm2_per_V_s"], "hole": poly["hole_mobility_cm2_per_V_s"]}}
+                    material_report["sti_ialmob"] = sti_binding
                 inputs["parameter"] = material_report["parameter_file"]
                 inputs["default_parameters"] = material_report["default_library"]
             self.manifest["physical_constants_profile"] = constants_profile
             self.manifest["doping"] = mesh["doping"]["resolution"]
             write_json(self.work / "mesh_qualification.json", mesh)
+            seed_path = getattr(self.options, "equilibrium_seed", None)
+            equilibrium_seed = None
+            if seed_path is not None:
+                if precision != "double" or slot_context or transport is not None:
+                    raise RunError("E407", "equilibrium seeds require the generic binary64 path")
+                if seed_path.suffix.lower() != ".h5" or not seed_path.is_file():
+                    raise RunError("E407", "equilibrium seed must be an existing Vela HDF5 state")
+                equilibrium_seed = "equilibrium_seed.h5"
+                target = self.work / equilibrium_seed
+                if seed_path.resolve() != target.resolve():
+                    shutil.copyfile(seed_path, target)
+                self.manifest["equilibrium_seed"] = {"file": equilibrium_seed,
+                                                     "sha256": sha256(target.read_bytes()).hexdigest()}
             for kind in ("lossy", "inert"):
                 for parameter in material_report[kind]:
                     self.log("MATERIAL", json.dumps({"status": kind, **parameter}))
@@ -340,8 +448,8 @@ class DeviceRun:
                     two_terminal_population=getattr(self.options, "two_terminal_population", False),
                     allow_mixed_extended80=getattr(self.options, "allow_mixed_extended80", False),
                     population_linear_defect=getattr(self.options, "population_linear_defect", None),
-                    diagnostics=tuple(getattr(self.options, "diagnostic", ()))),
-                sidecar=sidecar, slot_context=slot_context)
+                    diagnostics=tuple(getattr(self.options, "diagnostic", ())), equilibrium_seed=equilibrium_seed),
+                sidecar=sidecar, slot_context=slot_context, metal_reduction=reduction)
             if material_report.get("slot_idvd_population_coordinates"):
                 contacts = self.result.decks[0]["contacts"]
                 audit = _slot_idvd_ohmic_polarity(self.work, contacts)
@@ -353,6 +461,13 @@ class DeviceRun:
                 raise RunError("E801", f"Interrupted by signal {self.signal_number} during input gates")
             if self.options.check:
                 if self.arithmetic_input is None:
+                    if strict_extended80 and reduction is not None and any(
+                            deck["solver"].get("extended80_stage_profile") in ("sti_population_bv_v1",)
+                            for deck in self.result.decks):
+                        runner = executable(runner_name, location)
+                        if runner is None:
+                            raise RunError("E202", f"Runner '{runner_name}' for extended80 arithmetic cannot be resolved")
+                        self._require_extended80(runner)
                     self.log("INFO", "Check-only gates passed; runner not invoked")
                 else:
                     self._check_arithmetic_input(runner, sidecar_path, constants_profile, material_report,
@@ -451,6 +566,10 @@ class DeviceRun:
                                                    "stage": index, "accepted_point_index": len(records) - 1,
                                                    "electrode_voltages_V": voltages}
                     self.log("INFO", f"Final {format_name.upper()} TDR: {target}")
+                if self.finite_metal_layout and all(
+                        stage["runner_exit_code"] == 0 and (stage["goal_reached"] or stage.get("stop_criterion_reached"))
+                        for stage in self.manifest["stages"]):
+                    self.manifest["finite_metal"]["status"] = "requested_stages_completed"
         except (DeckEmitError, MaterialsError, MeshImportError) as error:
             exit_code = self._failure(RunError(error.message_id, getattr(error, "message", str(error))))
         except RunError as error:
@@ -593,6 +712,11 @@ class DeviceRun:
         self.log("INFO", f"Extended80 input check completed for {summary}")
 
     def _write_plan(self):
+        if self.finite_metal_layout:
+            for deck in self.result.decks:
+                if deck["solver"].get("extended80_stage_profile") not in ("sti_population_bv_v1",):
+                    raise RunError("E407", "Finite metal requires the ExtendedPrecision STI population stage profile")
+                deck["finite_metal_layout_file"] = self.finite_metal_layout
         self.manifest["arithmetic"]["planned_stages"] = [
             {"index": index, "requested": deck["solver"].get("arithmetic_precision", "double"),
              "require_end_to_end": deck["solver"].get("require_end_to_end_precision", False)}
@@ -603,20 +727,34 @@ class DeviceRun:
             selected_decks = self.result.decks[:1] if self.options.initial_only else self.result.decks
             for index, deck in enumerate(selected_decks):
                 solver = deck["solver"]
+                mobility = solver.get("mobility", {})
+                profile = solver.get("extended80_stage_profile")
                 required = ["mesh", "doping", "materials", "temperature", "contacts", "sweep"]
-                if solver.get("mobility", {}).get("model") == "ialmob":
+                if mobility.get("model") == "ialmob":
                     required.append("ialmob")
-                elif solver.get("extended80_stage_profile") == "slot_population_phumob_fixed_bias_v1":
+                elif mobility.get("model") == "phumob_field_lombardi":
                     required.append("phumob")
+                if any(mobility.get(f"{carrier}_interface_hfs_ref_density_cm3", 0) > 0
+                       for carrier in ("electron", "hole")):
+                    required.append("interface_hfs")
+                if solver.get("impact_ionization", {}).get("source_volume_policy") == "clipped_element_voronoi":
+                    required.append("clipped_avalanche_volumes")
+                if any("bias_from" in contact for contact in deck.get("contacts", [])):
+                    required.append("linked_metal_contacts")
+                if self.finite_metal_layout:
+                    required.append("finite_metal_layout")
                 if deck["sweep"].get("initial_state_file") or deck["sweep"].get("write_state_file"):
                     required.append("state_archive")
                 missing = []
                 control = deck.get("decimal_stage_controls")
                 if not control or not all(key in control for key in ("contacts", "sweep", "solver")):
                     missing.append("decimal_stage_controls")
-                elif "phumob" in required and not control["solver"].get("slot_source_coefficients"):
+                elif (profile in ("slot_population_phumob_fixed_bias_v1", "sti_population_bv_v1" )
+                      and not control["solver"].get("slot_source_coefficients")):
                     missing.append("slot_source_coefficients")
-                stages.append({"index": index, "profile": solver.get("extended80_stage_profile"), "required_consumers": required,
+                if profile in ("sti_population_bv_v1",) and not (control or {}).get("metal_work_functions_eV"):
+                    missing.append("metal_work_functions_eV")
+                stages.append({"index": index, "profile": profile, "required_consumers": required,
                                "binary64_consumers": list(required), "missing_inputs": missing})
             self.manifest["arithmetic"]["frontend_input_check"] = {"status": "blocked", "stages": stages}
         for index, deck in enumerate(self.result.decks):

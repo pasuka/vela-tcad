@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <stdexcept>
+#include <tuple>
 
 namespace vela {
 namespace {
@@ -26,7 +27,7 @@ Dual dot(const std::array<Dual,2>& v, const std::array<Scalar,2>& g) {
     return v[0]*Dual(g[0])+v[1]*Dual(g[1]);
 }
 template<class Scalar, class Dual>
-std::array<Dual,4> drives(const BasicIalElementGeometry<Scalar>& geometry,
+std::tuple<std::array<Dual,3>,Dual,Dual,Dual> drives(const BasicIalElementGeometry<Scalar>& geometry,
     const std::array<Dual,3>& psi, const std::array<Dual,3>& fn,
     const std::array<Dual,3>& fp, GradQfContactField contactField) {
     const detail::IalTri3Gradient gradient(geometry.coordinates_m);
@@ -37,12 +38,26 @@ std::array<Dual,4> drives(const BasicIalElementGeometry<Scalar>& geometry,
     const auto normalComponent=dot(e,normal);
     const auto parallel=norm(std::array{e[0]-normalComponent*Dual(normal[0]),
                                        e[1]-normalComponent*Dual(normal[1])});
-    const bool tangential=geometry.partialBoundaryLayer && !geometry.touchesEffectiveElectrode;
+    const bool contact = geometry.touchesEffectiveElectrode && !geometry.interfaceTakesPrecedence;
+    const bool tangential = geometry.partialBoundaryLayer && !contact;
     auto driveN=tangential?detail::dualAbs(dot(gn,geometry.boundaryTangent)):norm(gn);
     auto driveP=tangential?detail::dualAbs(dot(gp,geometry.boundaryTangent)):norm(gp);
-    if (geometry.touchesEffectiveElectrode && contactField==GradQfContactField::ElectricField)
+    if (contact && contactField==GradQfContactField::ElectricField)
         driveN=driveP=norm(e);
-    return {detail::dualAbs(normalComponent),parallel,driveN,driveP};
+    const auto commonNormal = detail::dualAbs(normalComponent);
+    std::array<Dual,3> normals{commonNormal, commonNormal, commonNormal};
+    if (geometry.useVertexOppositeEdgeNormals) {
+        for (std::size_t i = 0; i < normals.size(); ++i) {
+            std::array<Scalar,3> shape{};
+            shape[i] = 1;
+            auto normal = gradient(shape);
+            const auto length = std::hypot(normal[0], normal[1]);
+            for (auto& component : normal)
+                component /= length;
+            normals[i] = detail::dualAbs(dot(e, normal));
+        }
+    }
+    return {normals,parallel,driveN,driveP};
 }
 template<class Scalar> void nonnegative(Scalar v) {
     if (!std::isfinite(v) || v<0.) throw std::invalid_argument("IALMob element expects finite nonnegative SI inputs");
@@ -148,9 +163,10 @@ static IalElementMobilityResult evaluateImpl(
             temperature[i].derivative[i]=1.;
         }
     }
-    const auto [en,parallel,driveN,driveP] = drives(geometry,psi,qfn,qfp,options.contactField);
+    const auto [normals,parallel,driveN,driveP] = drives(geometry,psi,qfn,qfp,options.contactField);
     IalElementMobilityResult result;
     for (int i=0;i<3;++i) {
+        const auto& en = normals[i];
         const IalMobilityState local{state[i].donors_m3,state[i].acceptors_m3,n[i].value,p[i].value,
             en.value,geometry.interfaceDistance_m[i],state[i].temperature_K};
         const auto low=[&](const IalMobility& model,int carrier) {
@@ -292,7 +308,7 @@ IalPopulationMobility evaluateIalPopulationMobility(
             if (!std::isfinite(value.velocity_m_s) || value.velocity_m_s <= 0 ||
                 !std::isfinite(value.beta) || value.beta <= 0)
                 throw std::invalid_argument("SLOT population HFS requires positive velocity and beta");
-    const auto [normal, parallel, driveN, driveP] = drives(
+    const auto [normals, parallel, driveN, driveP] = drives(
         geometry, fields.psi, fields.electronQf, fields.holeQf, contactField);
     IalPopulationMobility result;
     for (std::size_t i = 0; i < doping_m3.size(); ++i) {
@@ -300,6 +316,7 @@ IalPopulationMobility evaluateIalPopulationMobility(
             throw std::invalid_argument("SLOT population mobility lacks a bound orientation model");
         const auto& n = fields.electrons[i];
         const auto& p = fields.holes[i];
+        const auto& normal = normals[i];
         const BasicIalMobilityState<long double> local{
             doping_m3[i][0], doping_m3[i][1], n.value, p.value,
             normal.value, geometry.interfaceDistance_m[i], temperature_K};

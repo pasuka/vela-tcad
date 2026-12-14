@@ -74,7 +74,7 @@ void BasicPoissonAssembler<Scalar>::assemble(const ExtendedAveragePoissonGeometr
     const auto& edgeCells = detail::buildEdgeCellMap(mesh_);
     if (geometry) {
         if (std::is_same_v<Scalar, Real> ||
-            scaling_.poissonChargeVolumePolicy != PoissonChargeVolumePolicy::MaterialLocalBox ||
+            scaling_.poissonChargeVolumePolicy != geometry->chargePolicy ||
             geometry->chargeVolumes.size() != N || geometry->edgeStiffness.size() != mesh_.numEdges() ||
             !(geometry->permittivityReference_F_per_m > 0) ||
             !std::isfinite(geometry->permittivityReference_F_per_m) ||

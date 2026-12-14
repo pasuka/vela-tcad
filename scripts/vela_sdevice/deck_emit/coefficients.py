@@ -81,7 +81,8 @@ def apply_parameters(deck, report):
     for row in report["solver_parameters"]:
         if row.get("status") == "approximated" and not report.get("allow_lossy"):
             raise DeckEmitError("E407", detail="lossy materials report is not authorized")
-        field = "value_si" if row["target"].startswith("solver.band_to_band.") else "value_par"
+        use_si = row["section"] == "EnormalDependence" or row["target"].startswith("solver.band_to_band.")
+        field = "value_si" if use_si else "value_par"
         path, value = _target_value(row, row[field])
         if row["target"] in ("solver.auger_cn_m6_per_s", "solver.auger_cp_m6_per_s"):
             # Older reports include the raw A/B/C rows as well as the combined row.

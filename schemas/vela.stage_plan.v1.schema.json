@@ -195,6 +195,20 @@
                 }
               }
             },
+            "voltage_events": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["contact", "voltage_V", "ascending", "file"],
+                "additionalProperties": false,
+                "properties": {
+                  "contact": {"type": "string", "minLength": 1},
+                  "voltage_V": {"type": "number"},
+                  "ascending": {"type": "boolean"},
+                  "file": {"type": "string", "minLength": 1}
+                }
+              }
+            },
             "after_stage": {
               "type": "array",
               "items": {"type": "string"},

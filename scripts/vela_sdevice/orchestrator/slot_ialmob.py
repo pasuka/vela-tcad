@@ -22,12 +22,33 @@ def _require(condition, message):
         raise RunError("E407", message)
 
 
-def _blocks(par, name, material, section):
+def _blocks(par, name, material, section, variant=None):
     entries = [block for block in active_blocks(par) if block["section"] == section
                and block["scope"] == {"kind": "material", "name": material}
-               and "variant" not in block]
-    _require(len(entries) == 1, f"{name} requires one base {material}.{section} block")
+               and block.get("variant") == variant]
+    label = f'{section} "{variant}"' if variant is not None else f"base {section}"
+    _require(len(entries) == 1, f"{name} requires one {material}.{label} block")
     return {entry["raw_name"]: parameter_number_lexemes(entry) for entry in entries[0]["parameters"]}
+
+
+def ialmob_family_coefficients(par, auto_orientation):
+    """Read exact Si IALMob literals for the orientation selected by the deck."""
+    families = ("100", "110", "111")
+    result = {"electron": {}, "hole": {}}
+    for family in families:
+        low = _blocks(par, "IALMob check", "Silicon", "IALMob", family if auto_orientation else None)
+        _require([Decimal(x) for x in low.get("EnormMinimum", [])] == [0],
+                 "IALMob requires zero EnormMinimum")
+        masses = [low.get(key, []) for key in ("me_over_m0", "mh_over_m0")]
+        _require(all(len(mass) == 1 for mass in masses), "IALMob requires both scalar carrier masses")
+        fields = sorted(set(low) - {"me_over_m0", "mh_over_m0", "EnormMinimum"})
+        _require(all(len(low[key]) == 2 for key in fields), "IALMob requires electron/hole parameter pairs")
+        for index, carrier in enumerate(result):
+            result[carrier][family] = {
+                **{key: low[key][index] for key in fields},
+                "mass": masses[index][0], "other_mass": masses[1 - index][0],
+            }
+    return result
 
 
 def _path(reference, value):
@@ -56,23 +77,22 @@ def check_slot_ialmob(ir, cmd, grid, reference, fixed_bias=False):
     args = {row["name"].lower(): row.get("args", []) for row in mobility[0]["args"]}
     _require(set(args) == {"enormal", "highfieldsaturation"} and len(mobility[0]["args"]) == 2 and
              len(args["enormal"]) == 1 and args["enormal"][0]["name"].lower() == "ialmob" and
-             not args["enormal"][0].get("args") and not args["highfieldsaturation"],
-             "SLOT IALMob check requires unoriented IALMob and default high-field drive")
+             not args["highfieldsaturation"],
+             "SLOT IALMob check requires IALMob and default high-field drive")
+    orientation = args["enormal"][0].get("args", [])
+    _require(not orientation or (len(orientation) == 1 and
+             orientation[0]["name"].lower() == "autoorientation" and not orientation[0].get("args")),
+             "IALMob requires bare AutoOrientation or no orientation option")
     _require(physics["temperature_K"] == 300., "SLOT IALMob check requires 300 K")
     par_file = _path(cmd, ir["files"]["parameter"]["resolved"])
     par = parse_parameter_ir(par_file)
+    family_coefficients = ialmob_family_coefficients(par, bool(orientation))
     _require(not any(b["scope"]["kind"] == "region" for b in active_blocks(par)),
              "SLOT reference coefficients cannot represent Region overrides")
-    low = _blocks(par, "IALMob check", "Silicon", "IALMob")
     high = _blocks(par, "IALMob check", "Silicon", "HighFieldDependence")
-    _require(low["EnormMinimum"] and [Decimal(x) for x in low["EnormMinimum"]] == [0],
-             "SLOT requires the supported zero EnormMinimum")
     _require([Decimal(x) for x in high["alpha"]] == [0, 0] and
              [Decimal(x) for x in high["Vsat_Formula"]] == [1, 1],
              "SLOT IALMob check requires high-field alpha=0 and velocity formula 1")
-    masses = [low["me_over_m0"][0], low["mh_over_m0"][0]]
-    low_fields = set(low) - {"me_over_m0", "mh_over_m0", "EnormMinimum"}
-    _require(all(len(low[key]) == 2 for key in low_fields), "IALMob requires electron/hole parameter pairs")
 
     deck = json.loads(reference.read_text(encoding="utf-8"), parse_float=Decimal)
     _require(deck.get("format_version") == 2 or deck.get("scaling", {}).get("mode") == "unit_scaling",
@@ -88,16 +108,17 @@ def check_slot_ialmob(ir, cmd, grid, reference, fixed_bias=False):
     coefficients = {}
     mapped = {"ialmob": {}}
     for index, carrier in enumerate(("electron", "hole")):
-        expected = {key: low[key][index] for key in sorted(low_fields)}
-        expected.update(mass=masses[index], other_mass=masses[1 - index])
         families = ial[f"{carrier}_parameters_cm"]
-        _require(set(families) == {"100", "110", "111"}, f"Invalid {carrier} orientation families")
+        expected_families = family_coefficients[carrier]
+        _require(families.keys() == expected_families.keys(), f"Invalid {carrier} orientation families")
         for family, payload in families.items():
-            _require(payload == {key: Decimal(val) for key, val in expected.items()},
-                     f"{carrier} IALMob coefficients for family {family} differ from the base PAR block")
+            _require(payload == {key: Decimal(val) for key, val in expected_families[family].items()},
+                     f"{carrier} IALMob coefficients for family {family} differ from the active PAR block")
         mapped["ialmob"][f"{carrier}_parameters_cm"] = {
-            family: {key: float(literal) for key, literal in expected.items()} for family in families
+            family: {key: float(literal) for key, literal in expected.items()}
+            for family, expected in expected_families.items()
         }
+        expected = {} if orientation else dict(expected_families["100"])
         for target, source in (("field_beta", "beta0"), ("saturation_velocity_m_s", "vsat0")):
             literal = high[source][index]
             key = f"{carrier}_{target}"
@@ -142,6 +163,7 @@ def check_slot_ialmob(ir, cmd, grid, reference, fixed_bias=False):
              "dfise_doping": native["companion"],
              "deck": reference, "mesh": mesh_file, "doping": _path(reference, deck["node_doping_file"]),
              "material": _path(reference, deck["materials_file"])}
+    avalanche_volume_policy = None
     for kind, schema in (("geometry_file", "vela.ialmob.transport_geometry.v1"),
                          ("avalanche_geometry_file", "vela.ialmob.observed_avalanche_geometry.v1")):
         path = _path(reference, ial[kind])
@@ -151,9 +173,15 @@ def check_slot_ialmob(ir, cmd, grid, reference, fixed_bias=False):
                  geometry["cell_count"] == len(mesh["triangles"]) and
                  {row["cell_id"]: row["node_ids"] for row in geometry["cells"]} == silicon_cells and
                  len(geometry["cells"]) == len(silicon_cells), f"SLOT {kind} topology differs")
+        if kind == "avalanche_geometry_file":
+            avalanche_volume_policy = geometry.get("source_volume_policy")
+            _require(avalanche_volume_policy in (None, "clipped_element_voronoi"),
+                     "Unsupported IALMob avalanche geometry volume policy")
     inputs = {key: {"path": str(path), "sha256": sha256(path.read_bytes()).hexdigest()}
               for key, path in paths.items()}
     return {"schema": "vela.slot_ialmob_input_check.v1", "inputs": inputs, "coefficients": coefficients,
+            "family_coefficients": family_coefficients,
+            "avalanche_volume_policy": avalanche_volume_policy,
             "solver_mobility_overrides": mapped,
             "mesh_nodes": len(mesh["nodes"]), "mesh_cells": len(mesh["triangles"]), "si_cells": len(silicon_cells),
             "effective_electrodes": ial["effective_electrodes"], "crystal_x": ial["crystal_x"],
@@ -204,10 +232,7 @@ def _bind_coefficients(solver, reference_text, report, *, extended):
             high_field.update({key: coefficients[key] for key in (
                 prefix + "field_beta", prefix + "saturation_velocity_m_s")})
             family_key = prefix + "parameters_cm"
-            decimal[family_key] = {
-                family: {key: coefficients[key] for key in fields}
-                for family, fields in mapped["ialmob"][family_key].items()
-            }
+            decimal[family_key] = report["family_coefficients"][carrier]
         solver["mobility"]["ialmob"]["decimal_coefficients"] = decimal
     return source_coefficients
 
@@ -319,6 +344,7 @@ def bind_slot_stage_inputs(ir, cmd, profile):
     model.update(status="supported", vela="solver.mobility.model=ialmob")
     model.pop("finding_id", None)
     return qualified, report, {"reference": deck, "load_states": seeds,
+                               "avalanche_volume_policy": report["avalanche_volume_policy"],
                                "stage_profile": transport.stage_profile,
                                "source_coefficients": source_coefficients}
 

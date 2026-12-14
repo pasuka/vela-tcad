@@ -656,3 +656,51 @@ same accepted bias. IDSAT exports HDF5 v16 by default. Configure
 Ogawa v17 on an Ogawa-enabled build. This check uses Vela executables and
 does not require any Sentaurus software. Each test keeps its run directory
 and logs under `slot-ldmos-reports/` in the build tree.
+
+## STI LDMOS off-state BV
+
+These tests are disabled by default. The fixture directory stays outside Git.
+Use the Release preset with HDF5 import, the extended80 runner and the matching
+MSYS2 Python environment. Run from the checkout root.
+
+```powershell
+cmake --preset windows-ucrt64-release -DVELA_ENABLE_STI_LDMOS_BV_CI=ON -DVELA_STI_LDMOS_BV_INPUT_DIR=D:/path/to/fixtures
+cmake --build --preset windows-ucrt64-release --target sd-sim
+ctest --test-dir build-release -R "^sti_ldmos_bv_" --output-on-failure
+```
+
+The [runner](sti_ldmos_bv.py) uses the built `sd-sim` launcher in a new
+subdirectory of `build-release/sti_ldmos_bv` for each test. It records hashes
+in `inputs.json`, logs in `sd-sim.log`, and sweep statistics in `summary.json`.
+The primary tests require the following files together.
+
+- Original `pp2574_des.cmd` and `pp2574_des.par`, plus the HDF5 grid
+  `n2273_fps.tdr` matching the sidecar digest.
+- `pp2574_des.vela.json`, `ialmob_transport.json`, `ialmob_clipped_candidate.json`,
+  `transport_couples.csv` and `metal.json` from the same mesh qualification.
+
+`sti_ldmos_bv_input` checks the binding, reported donors/acceptors, finite
+metal, IALMob, unit-scaled potential and carrier densities, and extended80.
+`sti_ldmos_bv_short` changes only a private copy to stop at 2 V external,
+preserving the 20 mV initial step and 2 mV minimum. The full sweep retains
+the original 200 kV target, growth factor 1.5, decrement 2 and series
+resistance of 1e12 ohm um. CTest fixtures require input and short checks
+before the full solve. A failure leaves the work directory for diagnosis.
+
+`sti_ldmos_bv_full` brackets the first absolute drain current of 1e-7 A/um
+and interpolates **inner** drain voltage linearly in current. The Sentaurus
+reference is 151.573 V. The proposed regression tolerance is 0.1% (0.152 V),
+covering the observed 0.096 V difference of the qualified Vela baseline.
+The test also checks the 1e-7 V load residual and the first accepted state
+crossing each of 40, 60, 90 and 120 V without forcing extra steps. The
+Newton count includes rejected attempts. Counts are diagnostic.
+`AvalFlatElementExclusion=1.5` is recorded as W102 and has no effect on this
+Vela baseline. The regression does not establish agreement for that option.
+
+`sti_ldmos_bv_reference` separately checks the six-terminal direct-bias
+`STI_LDMOS_reference_150V.cmd` with `STI_LDMOS.tdr`, `metals.json`,
+`sti_150v_extended.vela.json`, `datexcodes.txt` and
+`u2022_12_silicon_selection.diagnostic.par`. The source CMD has no
+Parameter declaration. The test inserts one into a private copy, uses the
+equipotential metal projection, and verifies all 12 stage goals through
+150 V with `--check`. It does not measure the series-resistor BV.

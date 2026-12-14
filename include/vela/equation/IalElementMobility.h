@@ -42,6 +42,8 @@ struct BasicIalElementGeometry {
     bool partialBoundaryLayer = false;
     std::array<Scalar,2> boundaryTangent{}; ///< Unit tangent, if projection is enabled.
     bool touchesEffectiveElectrode = false;
+    bool interfaceTakesPrecedence = false;
+    bool useVertexOppositeEdgeNormals = false;
 };
 using IalElementGeometry = BasicIalElementGeometry<Real>;
 

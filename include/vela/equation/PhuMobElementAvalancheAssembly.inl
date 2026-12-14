@@ -6,7 +6,7 @@ struct PhuMobElementAvalancheDiagnostics {
     std::array<Real,3> electronMobility{},holeMobility{};
     std::array<Real,3> electronLowFieldMobility{},holeLowFieldMobility{};
     Real electronAlpha=0.,holeAlpha=0.,electronDrive=0.,holeDrive=0.;
-    Real electronHighFieldDrive=0.,holeHighFieldDrive=0.;
+    std::array<Real,3> electronHighFieldDrive{},holeHighFieldDrive{};
     std::array<Real,2> electronSgCurrent{},holeSgCurrent{};
     std::size_t sourceVertex=0;
 };
@@ -90,17 +90,18 @@ inline ElementEdgeGssLauxLocalSourceIntegrals<S> phumobElementAvalancheSourceInt
     const auto norm=[&](const auto& g){return localAdNorm2(g[0],g[1])*S(toField);};
     const S en=norm(gn),eh=norm(gh),electric=norm(gp);
     const bool contact=mobility.highFieldCells.at(cid).contact;
+    const auto& geometry = mobility.highFieldCells.at(cid);
     const bool interfaceParallel = mobility.usesInterfaceParallelHighField();
     const bool highFieldUsesElectric = interfaceParallel ||
         (contact && mobility.useElectricFieldAtGradQfContacts(true));
-    const auto highField=[&](const std::array<S,3>& qf) {
-        const auto& z = highFieldUsesElectric ? psi : qf;
-        const auto& geometry = mobility.highFieldCells.at(cid);
-        const auto& s = interfaceParallel ? geometry.interfaceStencil : geometry.stencil;
-        return localAdNorm2((z[1]-z[0])*S(s[0])+(z[2]-z[0])*S(s[2]),
-                            (z[1]-z[0])*S(s[1])+(z[2]-z[0])*S(s[3]));
+    const auto highField=[&](const std::array<S,3>& qf,const S& density,Real reference) {
+        const auto gradient = reference>0. && geometry.touchesInsulator && !highFieldUsesElectric
+            ? blendInterfaceHfsGradient(tri3Gradient(qf,geometry.fullStencil),
+                tri3Gradient(psi,geometry.insulatorTangentStencil),density,reference)
+            : tri3Gradient(highFieldUsesElectric ? psi : qf,
+                interfaceParallel ? geometry.interfaceStencil : geometry.stencil);
+        return localAdNorm2(gradient[0],gradient[1]);
     };
-    const S driveN=highField(fn),driveP=highField(fp);
     const auto projected=[&](const std::array<S,3>& z) {
         const auto& st=mobility.highFieldCells.at(cid).stencil;
         return localAdNorm2((z[1]-z[0])*S(st[0])+(z[2]-z[0])*S(st[2]),
@@ -116,12 +117,13 @@ inline ElementEdgeGssLauxLocalSourceIntegrals<S> phumobElementAvalancheSourceInt
         diagnostics->electronAlpha=localAdValue(alphaN);diagnostics->holeAlpha=localAdValue(alphaP);
         diagnostics->electronDrive=localAdValue(forceN);
         diagnostics->holeDrive=localAdValue(forceP);
-        diagnostics->electronHighFieldDrive=localAdValue(driveN);diagnostics->holeHighFieldDrive=localAdValue(driveP);
     }
     S normal(0.);
     if(std::isfinite(mobility.surface.cellNormalX.at(cid)) && std::isfinite(mobility.surface.cellNormalY.at(cid)))
         normal=localAdAbs(gp[0]*S(mobility.surface.cellNormalX[cid])+gp[1]*S(mobility.surface.cellNormalY[cid]))*S(toField);
     const auto measures=cellBoxNodeMeasures(mesh,cid);
+    const auto sourceMeasures = impact.sourceVolumePolicy == "clipped_element_voronoi"
+        ? BoxGeometryBuilder::clippedVoronoiVertexVolumes(mesh, cell) : measures;
     const auto& material=materials.at(cid);
     std::size_t best=0;
     if (sg && impact.sgVertexReferenceLengthUm) {
@@ -184,14 +186,21 @@ inline ElementEdgeGssLauxLocalSourceIntegrals<S> phumobElementAvalancheSourceInt
         };
         // mu*n*|grad phi| is particle current. Multiplication by alpha and
         // the cell vertex measure yields particle generation per width/time.
+        const S driveN=highField(fn,n[v],mobility.electronInterfaceHfsRefDensity);
+        const S driveP=highField(fp,p[v],mobility.holeInterfaceHfsRefDensity);
         const S mun=mu(CarrierType::Electron,driveN),mup=mu(CarrierType::Hole,driveP);
-        if(diagnostics) {diagnostics->electronMobility[k]=localAdValue(mun);diagnostics->holeMobility[k]=localAdValue(mup);}
+        if(diagnostics) {
+            diagnostics->electronMobility[k]=localAdValue(mun);
+            diagnostics->holeMobility[k]=localAdValue(mup);
+            diagnostics->electronHighFieldDrive[k]=localAdValue(driveN);
+            diagnostics->holeHighFieldDrive[k]=localAdValue(driveP);
+        }
         if(sg) {
-            out.electron[k]=alphaN*mun*norm(jn)*S(measures[k]*toSource);
-            out.hole[k]=alphaP*mup*norm(jp)*S(measures[k]*toSource);
+            out.electron[k]=alphaN*mun*norm(jn)*S(sourceMeasures[k]*toSource);
+            out.hole[k]=alphaP*mup*norm(jp)*S(sourceMeasures[k]*toSource);
         } else {
-            out.electron[k]=alphaN*mun*n[k]*en*S(measures[k]*toSource);
-            out.hole[k]=alphaP*mup*p[k]*eh*S(measures[k]*toSource);
+            out.electron[k]=alphaN*mun*n[k]*en*S(sourceMeasures[k]*toSource);
+            out.hole[k]=alphaP*mup*p[k]*eh*S(sourceMeasures[k]*toSource);
         }
         out.combined[k]=out.electron[k]+out.hole[k];
         if(sg && diagnostics) {

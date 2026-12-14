@@ -6,6 +6,8 @@
 #include "vela/physics/CarrierStatistics.h"
 #include "vela/physics/DopingModel.h"
 #include "vela/solver/ExtendedSparseLu.h"
+#include <array>
+#include <optional>
 
 namespace vela {
 
@@ -13,6 +15,7 @@ struct ExtendedEquilibriumMaterials {
     CarrierStatisticsModel statistics = CarrierStatisticsModel::Boltzmann;
     ExtendedVector intrinsic, electronIntrinsic, holeIntrinsic;
     ExtendedVector intrinsicPotential_V, electronDOS, holeDOS;
+    ExtendedVector halfBandgapNarrowing_V;
 };
 
 // Use the bound PAR at the operating temperature for each semiconductor.
@@ -23,6 +26,7 @@ ExtendedEquilibriumMaterials buildExtendedEquilibriumMaterials(
 
 struct ExtendedBandgapCoefficients {
     long double referenceDoping, coefficient, smoothing, offset;
+    std::optional<std::array<long double, 2>> fermiReferenceDOS_cm3 = std::nullopt;
 };
 ExtendedEquilibriumMaterials buildExtendedEquilibriumMaterials(
     const DeviceMesh& mesh, const MaterialDatabase& database, const DopingModel& doping,

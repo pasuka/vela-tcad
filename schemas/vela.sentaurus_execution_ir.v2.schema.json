@@ -341,6 +341,16 @@
         "derivatives": {"type": "boolean", "default": true},
         "aval_derivatives": {"type": "boolean", "default": true},
         "aval_postprocessing": {"type": "boolean", "default": false},
+        "element_volume_avalanche": {"type": "boolean"},
+        "avalanche_density_grad_qf": {"type": "boolean"},
+        "interface_hfs_ref_density_cm3": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "electron": {"type": "number", "minimum": 0},
+            "hole": {"type": "number", "minimum": 0}
+          }
+        },
         "compute_ionization_integrals": {"type": "boolean", "default": false},
         "break_at_ion_integral": {
           "oneOf": [
@@ -434,6 +444,7 @@
                     "file_prefix": {"type": "string"},
                     "time": {"$ref": "#/definitions/time_spec"},
                     "no_overwrite": {"type": "boolean"},
+                    "when": {"$ref": "#/definitions/plot_voltage_condition"},
                     "sentaurus_pattern": {"type": "string", "description": "e.g. pn2d_iv_multibias_NNNN_des.tdr; NNNN = global plot index."},
                     "vela_pattern": {"type": "string", "description": "Same with .vtu."}
                   }
@@ -461,6 +472,15 @@
     }
   },
   "definitions": {
+    "plot_voltage_condition": {
+      "type": "object",
+      "required": ["contact", "voltage_V"],
+      "additionalProperties": false,
+      "properties": {
+        "contact": {"type": "string", "minLength": 1},
+        "voltage_V": {"type": "number"}
+      }
+    },
     "line": {"type": "integer", "minimum": 1},
     "message_id": {
       "type": "string",
@@ -581,6 +601,7 @@
         "file_prefix": {"type": "string"},
         "time": {"$ref": "#/definitions/time_spec"},
         "no_overwrite": {"type": "boolean"},
+        "when": {"$ref": "#/definitions/plot_voltage_condition"},
         "prefix": {"type": "string", "description": "new_current_prefix."},
         "contact": {"type": "string", "description": "set."},
         "mode": {"enum": ["current", "voltage"], "description": "set."},

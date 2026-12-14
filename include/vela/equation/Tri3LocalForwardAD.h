@@ -14,10 +14,10 @@ namespace vela::detail {
 
 constexpr std::size_t Tri3LocalPotentialDofCount = 9;
 
-template<class Scalar>
+template<class Scalar, std::size_t Dofs = Tri3LocalPotentialDofCount>
 struct BasicTri3LocalForwardDual {
     Scalar value = 0.0;
-    std::array<Scalar, Tri3LocalPotentialDofCount> derivative{};
+    std::array<Scalar, Dofs> derivative{};
 
     BasicTri3LocalForwardDual() = default;
     BasicTri3LocalForwardDual(Scalar scalar) : value(scalar) {}
@@ -89,8 +89,8 @@ struct BasicTri3LocalForwardDual {
 
 using Tri3LocalForwardDual = BasicTri3LocalForwardDual<Real>;
 
-template<class Scalar>
-BasicTri3LocalForwardDual<Scalar> dualAbs(const BasicTri3LocalForwardDual<Scalar>& operand)
+template<class Scalar, std::size_t Dofs>
+BasicTri3LocalForwardDual<Scalar, Dofs> dualAbs(const BasicTri3LocalForwardDual<Scalar, Dofs>& operand)
 {
     if (operand.value > 0) return operand;
     if (operand.value < 0) return -operand;
@@ -132,45 +132,45 @@ Scalar dualExponentialDirection(Scalar x, Scalar exponential, Scalar direction)
                                        expPower + directionPower));
 }
 
-template<class Scalar>
-BasicTri3LocalForwardDual<Scalar> dualExp(const BasicTri3LocalForwardDual<Scalar>& operand)
+template<class Scalar, std::size_t Dofs>
+BasicTri3LocalForwardDual<Scalar, Dofs> dualExp(const BasicTri3LocalForwardDual<Scalar, Dofs>& operand)
 {
-    BasicTri3LocalForwardDual<Scalar> result(std::exp(operand.value));
+    BasicTri3LocalForwardDual<Scalar, Dofs> result(std::exp(operand.value));
     for (std::size_t i = 0; i < result.derivative.size(); ++i)
         result.derivative[i] = dualExponentialDirection(operand.value,result.value,operand.derivative[i]);
     return result;
 }
 
-template<class Scalar>
-BasicTri3LocalForwardDual<Scalar> dualExpm1(const BasicTri3LocalForwardDual<Scalar>& operand)
+template<class Scalar, std::size_t Dofs>
+BasicTri3LocalForwardDual<Scalar, Dofs> dualExpm1(const BasicTri3LocalForwardDual<Scalar, Dofs>& operand)
 {
-    BasicTri3LocalForwardDual<Scalar> result(std::expm1(operand.value));
+    BasicTri3LocalForwardDual<Scalar, Dofs> result(std::expm1(operand.value));
     const Scalar slope = std::exp(operand.value);
     for (std::size_t i = 0; i < result.derivative.size(); ++i)
         result.derivative[i] = dualExponentialDirection(operand.value,slope,operand.derivative[i]);
     return result;
 }
 
-template<class Scalar>
-BasicTri3LocalForwardDual<Scalar> dualSqrt(const BasicTri3LocalForwardDual<Scalar>& operand)
+template<class Scalar, std::size_t Dofs>
+BasicTri3LocalForwardDual<Scalar, Dofs> dualSqrt(const BasicTri3LocalForwardDual<Scalar, Dofs>& operand)
 {
     if (operand.value <= 0.0)
-        return BasicTri3LocalForwardDual<Scalar>{};
-    BasicTri3LocalForwardDual<Scalar> result(std::sqrt(operand.value));
+        return BasicTri3LocalForwardDual<Scalar, Dofs>{};
+    BasicTri3LocalForwardDual<Scalar, Dofs> result(std::sqrt(operand.value));
     const Scalar slope = 0.5 / result.value;
     for (std::size_t i = 0; i < result.derivative.size(); ++i)
         result.derivative[i] = slope * operand.derivative[i];
     return result;
 }
 
-template<class Scalar>
-BasicTri3LocalForwardDual<Scalar> dualPow(
-    const BasicTri3LocalForwardDual<Scalar>& operand,
+template<class Scalar, std::size_t Dofs>
+BasicTri3LocalForwardDual<Scalar, Dofs> dualPow(
+    const BasicTri3LocalForwardDual<Scalar, Dofs>& operand,
     std::type_identity_t<Scalar> exponent)
 {
     if (operand.value <= 0.0)
-        return BasicTri3LocalForwardDual<Scalar>(std::pow(operand.value, exponent));
-    BasicTri3LocalForwardDual<Scalar> result(std::pow(operand.value, exponent));
+        return BasicTri3LocalForwardDual<Scalar, Dofs>(std::pow(operand.value, exponent));
+    BasicTri3LocalForwardDual<Scalar, Dofs> result(std::pow(operand.value, exponent));
     const Scalar slope =
         exponent * std::pow(operand.value, exponent - 1.0);
     for (std::size_t i = 0; i < result.derivative.size(); ++i)

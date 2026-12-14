@@ -250,8 +250,20 @@ struct MobilityModelConfig {
         bool contact = false;
         std::array<Real, 4> stencil{};
         std::array<Real, 4> interfaceStencil{};
+        std::array<Real,4> fullStencil{};
+        std::array<Real,4> insulatorTangentStencil{};
+        bool touchesInsulator = false;
     };
     std::vector<HighFieldCell> highFieldCells;
+    Real electronInterfaceHfsRefDensity = 0.0; ///< In active concentration units.
+    Real holeInterfaceHfsRefDensity = 0.0;
+
+    bool usesInterfaceHfsInterpolation() const {
+        return electronInterfaceHfsRefDensity > 0.0 || holeInterfaceHfsRefDensity > 0.0;
+    }
+    Real interfaceHfsRefDensity(CarrierType carrier) const {
+        return carrier == CarrierType::Electron ? electronInterfaceHfsRefDensity : holeInterfaceHfsRefDensity;
+    }
 
     // 300 K silicon defaults converted from common Caughey-Thomas parameter
     // sets expressed in cm^2/(V s) and cm^-3.

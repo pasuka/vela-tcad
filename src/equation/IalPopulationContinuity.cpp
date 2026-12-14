@@ -74,7 +74,8 @@ ExtendedIalPopulationContinuity assembleExtendedIalPopulationContinuity(
     std::optional<ExtendedRecombinationSupport> recombination,
     std::span<const long double> externalCouples,
     const ExtendedIalTransportMeasures* measures,
-    ExtendedContactCurrents* allContacts, bool omitAvalancheDerivatives, std::size_t assemblyThreads)
+    ExtendedContactCurrents* allContacts, bool omitAvalancheDerivatives, std::size_t assemblyThreads,
+    ExtendedContinuityTerms* terms, ExtendedIalPopulationFields* fields)
 {
     if constexpr (compiledArithmeticPrecision != ArithmeticPrecision::Extended80)
         throw std::logic_error("Extended IALMob continuity requires the extended80 runner");
@@ -148,6 +149,18 @@ ExtendedIalPopulationContinuity assembleExtendedIalPopulationContinuity(
 
     ExtendedIalPopulationContinuity out;
     out.residual = ExtendedVector::Zero(2 * size);
+    if (terms) {
+        terms->flux = terms->absoluteFlux = terms->recombination = terms->avalanche =
+            ExtendedVector::Zero(2 * size);
+    }
+    if (fields) {
+        if (!measures || measures->vertex.size() != geometry.cells.size() ||
+            (avalanche && measures->avalanche.size() != geometry.cells.size()))
+            throw std::invalid_argument("Extended IALMob fields require bound vertex measures");
+        fields->mobilityArea = fields->avalancheArea = ExtendedVector::Zero(size);
+        fields->mobilityIntegral.fill(ExtendedVector::Zero(size));
+        fields->avalancheIntegral.fill(ExtendedVector::Zero(size));
+    }
     for (auto& derivative : out.currentDerivative)
         derivative = ExtendedVector::Zero(3 * size);
     std::vector<Eigen::Triplet<long double>> entries;
@@ -178,6 +191,23 @@ ExtendedIalPopulationContinuity assembleExtendedIalPopulationContinuity(
             cells.reserve(geometry.cells.size());
             for (std::size_t i = 0; i < geometry.cells.size(); ++i)
                 cells.push_back(evaluateCell(i));
+        }
+    }
+    if (fields) {
+        for (std::size_t k = 0; k < cells.size(); ++k) {
+            const auto& cell = mesh.getCell(geometry.cells[k].cellId);
+            for (int j = 0; j < 3; ++j) {
+                const auto node = cell.node_ids[j];
+                const auto area = measures->vertex[k][j];
+                fields->mobilityArea[node] += area;
+                for (int carrier = 0; carrier < 2; ++carrier)
+                    fields->mobilityIntegral[carrier][node] += area * cells[k].mobility_m2_per_Vs[carrier].value;
+                if (const auto& source = cells[k].avalanche) {
+                    fields->avalancheArea[node] += measures->avalanche[k][j];
+                    fields->avalancheIntegral[0][node] += source->electron.source_per_m_s[j].value;
+                    fields->avalancheIntegral[1][node] += source->hole.source_per_m_s[j].value;
+                }
+            }
         }
     }
 
@@ -238,6 +268,13 @@ ExtendedIalPopulationContinuity assembleExtendedIalPopulationContinuity(
             const auto& local = physics.differential[carrier];
             out.residual[block + i] += local.flux;
             out.residual[block + j] -= local.flux;
+            if (terms) {
+                terms->flux[block + i] += local.flux;
+                terms->flux[block + j] -= local.flux;
+                const auto magnitude = std::abs(local.flux);
+                terms->absoluteFlux[block + i] += magnitude;
+                terms->absoluteFlux[block + j] += magnitude;
+            }
             const auto scatter = [&](int dof, long double derivative) {
                 add(block + i, dof, derivative);
                 add(block + j, dof, -derivative);
@@ -307,6 +344,7 @@ ExtendedIalPopulationContinuity assembleExtendedIalPopulationContinuity(
                 for (int carrier = 0; carrier < 2; ++carrier) {
                     const int equation = carrier * size + row;
                     out.residual[equation] -= local.value;
+                    if (terms) terms->avalanche[equation] -= local.value;
                     if (omitAvalancheDerivatives)
                         continue;
                     for (int i = 0; i < 9; ++i) {
@@ -335,6 +373,7 @@ ExtendedIalPopulationContinuity assembleExtendedIalPopulationContinuity(
             const auto dP = factor * (source.dSrhDp + source.dAugerDp);
             for (const auto row : {i, size + i}) {
                 out.residual[row] += value;
+                if (terms) terms->recombination[row] += value;
                 add(row, size + i, dN);
                 add(row, 2 * size + i, dP);
             }

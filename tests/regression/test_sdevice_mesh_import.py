@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from decimal import Decimal
 import hashlib
 import json
 import os
@@ -11,13 +12,17 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 
 from vela_sdevice import schema_validator as sv  # noqa: E402
-from vela_sdevice.mesh_import import MeshImportError, check_electrodes, find_importer, import_grid  # noqa: E402
+from vela_sdevice.cmd_parser.syntax import SourceNumber  # noqa: E402
+from vela_sdevice.mesh_import import MeshImportError, _load_tdr, check_electrodes, find_importer, import_grid  # noqa: E402
 from vela_sdevice.mesh_import.doping import DopingPolicy  # noqa: E402
+from vela_sdevice.mesh_import.finite_metal import qualify, solver_layout  # noqa: E402
+from vela_sdevice.mesh_import.ideal_metal import project  # noqa: E402
 import run_pn2d_same_mesh_sdevice_vector_export as dfise_writers  # noqa: E402
 
 SCHEMA = sv.load_schema(REPO / "schemas" / "vela.mesh_qualification.v1.schema.json")
@@ -31,6 +36,87 @@ NODES = {0: (0.0, 0.0), 1: (1.0, 0.0), 2: (2.0, 0.0), 3: (0.0, 1.0), 4: (1.0, 1.
 TRIANGLES = [(0, 1, 4), (0, 4, 3), (1, 2, 5), (1, 5, 4)]
 CONTACTS = {"cathode": [0, 3], "anode": [2, 5]}
 DOPING = {0: (1e17, 0.0), 1: (1e17, 0.0), 2: (0.0, 2e17), 3: (1e17, 0.0), 4: (1e17, 0.0), 5: (0.0, 2e17)}
+
+class IdealMetalTests(unittest.TestCase):
+    def test_parallel_branches_share_terminal_and_keep_blocking_nodes_separate(self):
+        cells = [(0, 1, 2), (1, 2, 3), (0, 2, 4), (5, 6, 7), (6, 7, 8), (5, 7, 9)]
+        model = {
+            "coords": {i: (i, i % 3) for i in range(10)},
+            "triangles": [{"id": i, "region_id": i, "node_ids": ids} for i, ids in enumerate(cells)],
+            "regions": [{"id": i, "name": str(i), "material": name, "cell_ids": [i]}
+                        for i, name in enumerate(("W", "Si", "SiO2", "W", "Si", "SiO2"))],
+            "by_kind": {"triangle": len(cells)},
+            "contacts": [{"name": "drain", "edge_node_ids": [[0, 1], [5, 6]]}],
+            "doping": [{"node_id": i, "donors_cm3": i, "acceptors_cm3": 0} for i in range(10)],
+        }
+        reduced, report = project(model, {"work_functions_eV": {"W": SourceNumber("4.250000000000000001")}}, {"Si"})
+        self.assertEqual(report["removed_cells"], 2)
+        self.assertEqual(report["terminals"], ["drain", "drain"])
+        self.assertEqual(reduced["contacts"][0]["edge_node_ids"], [[1, 2], [6, 7]])
+        self.assertEqual(reduced["contacts"][1]["node_ids"], [0, 5])
+        self.assertEqual(report["blocking_contacts"], [{
+            "name": "__ideal_metal_0", "terminal": "drain", "work_function_eV": 4.25,
+            "decimal_work_function_eV": "4.250000000000000001"}])
+        self.assertEqual(reduced["doping"], model["doping"])
+        model["contacts"][0]["edge_node_ids"].remove([5, 6])
+        with self.assertRaisesRegex(ValueError, "floating conductor"):
+            project(model, {"work_functions_eV": {"W": 4.25}}, {"Si"})
+
+
+class FiniteMetalTests(unittest.TestCase):
+    def setUp(self):
+        connectivity = [(0, 1, 2), (2, 1, 3), (0, 2, 4), (0, 4, 5), (6, 7, 8)]
+        materials = ("Aluminum", "Si", "Tungsten", "SiO2", "Aluminum")
+        self.model = {
+            "triangles": [{"id": i, "region_id": i, "node_ids": nodes}
+                          for i, nodes in enumerate(connectivity)],
+            "regions": [{"id": i, "name": f"r{i}", "material": mat, "cell_ids": [i]}
+                        for i, mat in enumerate(materials)],
+            "contacts": [{"name": "drain", "edge_node_ids": [[0, 1], [6, 7]]}],
+        }
+        values = {"resistivity_273K_ohm_cm": "2.45e-6", "temperature_coefficient_per_K": "0.0045",
+                  "temperature_coefficient2_per_K2": "0", "work_function_eV": "4.25"}
+        self.spec = {"materials": {name: {**values, "sources": dict.fromkeys(values, "fixture")}
+                                  for name in ("Aluminum", "Tungsten")}}
+
+    def test_native_faces_and_components(self):
+        result = qualify(self.model, self.spec, {"Si"})
+        self.assertEqual([c["terminal"] for c in result["components"]], ["drain", "drain"])
+        self.assertEqual(result["counts"]["cells"], 3)
+        self.assertEqual(result["counts"]["faces"]["metal_metal"], 1)
+        self.assertEqual(result["counts"]["faces"]["metal_semiconductor"], 1)
+        self.assertEqual(result["counts"]["faces"]["metal_dielectric"], 1)
+        self.assertEqual(result["counts"]["faces"]["pad"], 2)
+        silicon_face = next(f for f in result["faces"] if f["kind"] == "metal_semiconductor")
+        self.assertEqual(silicon_face["nodes"], [1, 2])
+        self.assertEqual(silicon_face["other_cell"], 1)
+
+    def test_missing_conductor_and_unconnected_branch(self):
+        tungsten = self.spec["materials"].pop("Tungsten")
+        with self.assertRaisesRegex(ValueError, r"region r2 \(Tungsten\)"):
+            qualify(self.model, self.spec, {"Si"})
+        self.spec["materials"]["Tungsten"] = tungsten
+        self.model["contacts"][0]["edge_node_ids"].pop()
+        with self.assertRaisesRegex(ValueError, r"component .*r4.*needs one terminal"):
+            qualify(self.model, self.spec, {"Si"})
+
+    def test_layout_preserves_contact_vertex_and_active_cell_correspondence(self):
+        result = qualify(self.model, self.spec, {"Si"})
+        full_nodes = [{"id": i, "x": i / 4, "y": i % 2} for i in range(9)]
+        source = [0, 1, 2, 3, 4, 5]
+        full_mesh = {"nodes": full_nodes, "triangles": self.model["triangles"]}
+        device = {"nodes": [{**full_nodes[i], "id": n} for n, i in enumerate(source)],
+                  "triangles": [{"id": n, "node_ids": list(self.model["triangles"][i]["node_ids"])}
+                                for n, i in enumerate((1, 3))]}
+        layout = solver_layout(result, full_mesh, device, "300")
+        self.assertEqual(len(layout["coordinates_um"]), 7)
+        self.assertEqual(layout["triangles"][0]["resistivity_ohm_cm"], "0.000002747675")
+        self.assertEqual({(entry["device_node"], entry["ohmic"]) for entry in layout["interface"]},
+                         {(1, True), (2, True), (0, False), (4, False)})
+        device["triangles"][0]["node_ids"] = [1, 2, 3]
+        with self.assertRaisesRegex(ValueError, "device triangle 0"):
+            solver_layout(result, full_mesh, device, "300")
+
 
 # Hand-written two-material grid with one obtuse triangle (node 2 sits close to the base 0-1).
 OBTUSE_GRD = """DF-ISE text
@@ -391,6 +477,22 @@ class DfiseImportTest(unittest.TestCase):
             import_grid(grd, self.tmp / "out")
         self.assertEqual("E402", ctx.exception.message_id)
         self.assertIn("quadrilaterals=1", ctx.exception.message)
+
+    def test_reported_tdr_widens_binary_source_before_assembly(self):
+        tdr = self.tmp / "wide.tdr"
+        tdr.write_bytes(b"HDF5")
+        model = {"coords": {0: (0.1, -0.2)}, "doping": [
+            {"node_id": 0, "donors_cm3": 1e16 + 4, "acceptors_cm3": 1e16}]}
+        with (patch("vela_sdevice.mesh_import.find_importer", return_value=["importer"]),
+              patch("vela_sdevice.mesh_import.subprocess.run") as run,
+              patch("vela_sdevice.mesh_import._load_export_dir", return_value=model)):
+            run.return_value.returncode = 0
+            result = _load_tdr(tdr, None, self.tmp, doping_policy=DopingPolicy.from_inputs("reported", False, ()),
+                               decimal_coordinates=True, decimal_doping=True)
+        self.assertTrue(result["decimal_doping"])
+        self.assertEqual(result["coordinate_literals"][0], [str(Decimal.from_float(x)) for x in (0.1, -0.2)])
+        first, = result["doping"]
+        self.assertEqual(first["donors_cm3"] - first["acceptors_cm3"], Decimal(4))
 
     def test_tdr_without_importer_fails_closed(self) -> None:
         tdr = self.tmp / "x_msh.tdr"

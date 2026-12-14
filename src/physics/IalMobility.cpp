@@ -257,9 +257,24 @@ BasicIalMobilityDifferential<long double> evaluateExtendedSlotIalMobility(
             }
             return entry.cutoff;
         }
+        // These screening roots use only the mass, temperature and method.
+        // Isothermal device assembly queries the same roots on every vertex.
+        struct CachedMinimum {
+            long double mass = 0, temperature = 0, value = 0;
+            IalScreeningMethod method = IalScreeningMethod::Legacy;
+        };
+        static thread_local std::array<CachedMinimum, 8> cache;
+        static thread_local std::size_t next = 0;
+        const auto cached = std::ranges::find_if(cache, [&](const auto& entry) {
+            return entry.mass == parameters.mass && entry.temperature == state.temperature_K &&
+                entry.method == method;
+        });
+        if (cached != cache.end()) return Dual80(cached->value);
         const auto minimum = method == IalScreeningMethod::Legacy
             ? legacyScreeningMinimum(parameters.mass,state.temperature_K)
             : candidateScreeningMinimum(parameters.mass,state.temperature_K,method);
+        cache[next] = {parameters.mass,state.temperature_K,minimum,method};
+        next = (next + 1) % cache.size();
         return Dual80(minimum);
     }();
     if (!std::isfinite(cutoff.value) || cutoff.value <= 0.L)

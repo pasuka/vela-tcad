@@ -157,7 +157,8 @@ inline void validateImpactIonizationDrivingForce(const ImpactIonizationModelConf
          config.electronDrivingForceRefDensity!=0. || config.holeDrivingForceRefDensity!=0. ||
          config.quasiFermiCarrierTruncation!=0. || config.sourceVolumeFactor!=0. ||
          config.sourceGeometryScale!=1. || config.edgeSourcePartition!="symmetric" ||
-         config.currentMagnitudeMode!="edge_scalar_abs" || config.sourceVolumePolicy!="genius_truncated" ||
+         config.currentMagnitudeMode!="edge_scalar_abs" ||
+         (config.sourceVolumePolicy!="genius_truncated" && config.sourceVolumePolicy!="clipped_element_voronoi") ||
          config.debugRawVanOverstraeten || config.temperature_K!=300. || config.referenceTemperature_K!=300. ||
          (!config.gradQfContactField && config.contactElectricFieldFallback &&
           (config.contactElectricFieldFallbackScope!="contact_node_cell" ||
@@ -176,7 +177,8 @@ inline void validateImpactIonizationDrivingForce(const ImpactIonizationModelConf
          config.electronDrivingForceRefDensity!=0. || config.holeDrivingForceRefDensity!=0. ||
          config.quasiFermiCarrierTruncation!=0. || config.sourceVolumeFactor!=0. ||
            config.sourceGeometryScale!=1. || config.edgeSourcePartition!="symmetric" ||
-           config.currentMagnitudeMode!="edge_scalar_abs" || config.sourceVolumePolicy!="genius_truncated" ||
+         config.currentMagnitudeMode!="edge_scalar_abs" ||
+         (config.sourceVolumePolicy!="genius_truncated" && config.sourceVolumePolicy!="clipped_element_voronoi") ||
          config.debugRawVanOverstraeten || config.temperature_K!=300. ||
          config.referenceTemperature_K!=300.))
         throw std::invalid_argument(std::string(context)+": observed IALMob source requires its explicit 300 K GradQF/local_ad profile");
@@ -371,12 +373,16 @@ inline void validateImpactIonizationDrivingForce(const ImpactIonizationModelConf
     if (config.sourceVolumePolicy != "genius_truncated" &&
         config.sourceVolumePolicy != "genius_conservative" &&
         config.sourceVolumePolicy != "edge_half_box" &&
-        config.sourceVolumePolicy != "edge_box") {
+        config.sourceVolumePolicy != "edge_box" &&
+        config.sourceVolumePolicy != "clipped_element_voronoi") {
         throw std::invalid_argument(
             std::string(context) +
             ": impact_ionization.source_volume_policy must be 'genius_truncated', "
-            "'genius_conservative', 'edge_half_box', or 'edge_box'.");
+            "'genius_conservative', 'edge_half_box', 'edge_box', or 'clipped_element_voronoi'.");
     }
+    if (config.sourceVolumePolicy == "clipped_element_voronoi" && !phumobElement && !observedIal)
+        throw std::invalid_argument(std::string(context) +
+            ": clipped_element_voronoi requires a PhuMob or IALMob element avalanche source");
     if (config.sourceVolumeFactor != 0.0 &&
         (!std::isfinite(config.sourceVolumeFactor) ||
          config.sourceVolumeFactor < 0.5 ||

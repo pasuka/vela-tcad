@@ -2569,6 +2569,10 @@ Notes:
   latter preserves the linearized Newton direction and is intended for strongly
   nonlinear avalanche branch correction; it does not relax convergence or
   forcing tolerances.
+- With the classical Boltzmann `element_box_phumob` analytic Jacobian, Newton
+  backtracks if a trial reaches the carrier exponent clamp. This keeps every
+  accepted iterate inside the same smooth density interval required by
+  Jacobian assembly.
 - `poisson_only_quasi_fermi_initialization` controls the carrier state held
   fixed by `solver.method: "poisson_only"`. `contact_basin` (default) rebuilds
   the interior electron and hole quasi-Fermi fields from the nearest
@@ -3544,7 +3548,10 @@ object contains:
 - `avalanche_geometry_file`: optional absolute path to the controlled
   `vela.ialmob.observed_avalanche_geometry.v1` source geometry. The header
   supplies integer `node_count`, `cell_count` and `cells`; optional `scope` is
-  descriptive provenance. Every Si triangle appears exactly once, with
+  descriptive provenance. Set `source_volume_policy: "clipped_element_voronoi"`
+  when the shares come from an independently identified clipped element-volume
+  export. This declaration additionally requires the three shares to sum to the
+  triangle area. Every Si triangle appears exactly once, with
   `cell_id`, mesh-order `node_ids`, three `coordinates_m` pairs,
   `mobility_vertex` (local index 0--2), and three `source_measure_m2` shares.
   Other materials are rejected. Coordinates must match the actual mesh;
@@ -3594,8 +3601,11 @@ and `ialmob_boundary_field_projection: true`. The solver-level
 The IALMob reference density and avalanche interpolation/truncation must be zero;
 complete mobility derivatives are required. The identified HFS parameters are
 electron/hole saturation velocities `1.07e5`/`8.37e4 m/s` and beta `1.109`/`1.213`,
-at 300 K. Source-volume scaling overrides, directional partition, debug raw
-alpha and alternative current-magnitude policies are unsupported.
+at 300 K. With `impact_ionization.source_volume_policy: "clipped_element_voronoi"`,
+the avalanche file must declare the same policy. The solver uses those per-vertex
+shares and keeps the separate transport geometry. Source-volume scaling overrides,
+directional partition, debug raw alpha and alternative current-magnitude policies
+are unsupported.
 The source is restricted to Si and uses extrema-based harmonic carrier density,
 the observed vertex mobility, full contact QF current gradient, and tangential
 non-contact interface gradients. Contact alpha uses the electric field by default. All
@@ -3870,6 +3880,10 @@ and nonnegative. Setting both to zero recovers the bulk model. To reproduce a
 common factor `f` in native Lombardi without stress, divide B, C, delta and eta
 by `f`. Native `a_ac`/`a_sr` are stress-enhancement parameters and are inactive
 without the corresponding stress model; they are not these direct multipliers.
+The optional `electron_lombardi` and `hole_lombardi` mobility objects accept
+the imported Enhanced Lombardi coefficients in SI-reduced units.
+`alpha_par` retains the PAR coefficient and is converted using the carrier's
+`nu`; `critical_length_m` is in meters. Omitted fields use the silicon defaults.
 Existing surface models retain
 `surface.discretization: "legacy_cell_centroid"` by default. The explicit split
 state runtime supports the candidate's 300 K, alpha-zero, Boltzmann/SRH scope;
@@ -5323,12 +5337,21 @@ External checkpoint drivers that launch separate sweeps
 do not automatically inherit this controller's history.
 
 Sweep continuation fields:
-- `sweep.continuation.predictor.mode`: `none`, `constant`, `linear`, or `secant`.
+- `sweep.continuation.predictor.mode`: `none`, `constant`, `linear`, `secant`,
+  or `boltzmann_log_secant`.
   CMD voltage and current ramps emit this field. A bare `Extrapolate` or
   `-Extrapolate` on a `Quasistationary` stage overrides the global Math setting.
   The legacy DC alias `sweep.predictor` remains readable. Booleans map to
   `linear` or `none`, and `off` and `disabled` map to `none`. An explicit
   canonical mode takes precedence when both fields are present.
+  The opt-in `boltzmann_log_secant` predicts electrostatic potential and the
+  logarithms of positive concentrations from two accepted points. Each
+  predicted concentration stays within a factor of four of its last accepted
+  value. The matching quasi-Fermi shifts retain the accepted referenced
+  increments. It requires all three fields on a classical Boltzmann Newton
+  voltage sweep with quasi-Fermi coordinates and fixed contact voltages.
+  The mode is available under `sweep.continuation.predictor` in the sd-sim
+  sidecar. The original Newton acceptance rules still qualify every point.
 - `sweep.continuation.predictor.fields`: optional subset of `psi`, `phin`, and
   `phip`; omitted non-`none` predictors default to all three fields.
 - `sweep.continuation.predictor.max_extrapolation_ratio`: finite value at least `1`.
@@ -5696,6 +5719,11 @@ Exact ties retain the first vertex in the mesh cell's local node order. Use
 `1.0` to evaluate in micrometers. Replaying another mesh processor's rounding
 requires its coordinate normalization and local vertex order. Source
 distribution continues to use the existing vertex box measures.
+`source_volume_policy: "clipped_element_voronoi"` changes only the avalanche
+integration weights for the two PhuMob element profiles. Each vertex gets its
+nearest-site polygon clipped to the triangle. The three areas close to the
+triangle area, including obtuse elements. Transport weights and the vertex
+selected for SG current reconstruction retain their existing measures.
 The effective-band SG formula uses live positive populations and QF differences:
 `a = log(c_j)-log(c_i) + s*(phi_j-phi_i)/Vt`,
 `f = Vt*c_j*B(a)*expm1(s*(phi_j-phi_i)/Vt)`, with `s=+1` for
@@ -5750,6 +5778,20 @@ The same local evaluator supplies residuals, source Jacobian, global source
 audit and process-probe records. Local AD propagates the live Fermi density
 response and analytic mobility partials; it does not differentiate through
 finite differences of the complete source.
+
+`solver.mobility.electron_interface_hfs_ref_density_cm3` and
+`hole_interface_hfs_ref_density_cm3` default to zero. A positive reference
+makes the legacy coupled operator blend the full quasi-Fermi gradient
+and tangential electric field at semiconductor/insulator elements with the
+local carrier density as the weight. Nonparallel dielectric edges leave no
+common tangential electric component. The explicit contact-field selection
+has precedence. These controls affect high-field mobility and its derivatives,
+including mobility used in avalanche current, while the avalanche ionization
+field retains its own configuration.
+The binary64 Boltzmann path supports `potential_density` with edge SG. It
+derives quasi-Fermi gradients from the positive semiconductor populations
+and includes their derivatives in the population Jacobian. The unknowns use
+`ψ/VT, n/C0, p/C0` with `primary_variable_coordinates: "unit"`.
 
 This profile uses `mesh_default` with `transport_edge_geometry: element_box`
 and cell-material Poisson geometry. Imported external AverageBox edge couples

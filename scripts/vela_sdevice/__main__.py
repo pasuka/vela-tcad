@@ -98,6 +98,13 @@ def main(argv=None):
     device.add_argument("--check", action="store_true", dest="check")
     device.add_argument("--default-par", type=Path, metavar="PAR",
                         help="Use this material defaults library beneath File{Parameter}")
+    metal = device.add_mutually_exclusive_group()
+    metal.add_argument("--ideal-metal", type=Path, metavar="JSON",
+                        help="Replace explicitly listed metal materials with equipotential boundaries")
+    metal.add_argument("--finite-metal", type=Path, metavar="JSON",
+                       help="Qualify the original metal regions and interfaces for finite DC conductivity")
+    device.add_argument("--equilibrium-seed", type=Path, metavar="H5",
+                        help="Warm-start the first binary64 coupled equilibrium from a mesh-matched Vela state")
     device.add_argument("--check-arithmetic-input", action="store_true",
                         help="Check DF-ISE or TDR numeric input in the extended80 runner without solving")
     device.add_argument("--doping-mode", choices=("auto", "net-only", "reported"), default="auto",

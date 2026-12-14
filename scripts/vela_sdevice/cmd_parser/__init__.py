@@ -33,7 +33,8 @@ _UNSUPPORTED_SECTIONS = {"system", "device", "optics", "transient", "acsource", 
 __all__ = ["parse_cmd_file", "parse_cmd_text", "SCHEMA_ID", "SYNTAX_VERSION"]
 
 
-def parse_cmd_file(path: Union[str, "os.PathLike[str]"], *, arithmetic_input: Optional[dict] = None) -> dict:
+def parse_cmd_file(path: Union[str, "os.PathLike[str]"], *, arithmetic_input: Optional[dict] = None,
+                   native_sti_avalanche: bool = False) -> dict:
     path = Path(path)
     data = path.read_bytes()
     if arithmetic_input is not None:
@@ -42,14 +43,16 @@ def parse_cmd_file(path: Union[str, "os.PathLike[str]"], *, arithmetic_input: Op
         text = decode_bytes(data)
     except UnicodeDecodeError:
         return _undecodable_ir(path.name)
-    return parse_cmd_text(text, path_name=path.name, arithmetic_input=arithmetic_input)
+    return parse_cmd_text(text, path_name=path.name, arithmetic_input=arithmetic_input,
+                          native_sti_avalanche=native_sti_avalanche)
 
 
-def parse_cmd_text(text: str, *, path_name: str, arithmetic_input: Optional[dict] = None) -> dict:
+def parse_cmd_text(text: str, *, path_name: str, arithmetic_input: Optional[dict] = None,
+                   native_sti_avalanche: bool = False) -> dict:
     source = Source(normalise_text(text), path_name)
     if not source.text.strip():
         return _undecodable_ir(path_name, source)
-    ctx = ParseContext(source)
+    ctx = ParseContext(source, native_sti_avalanche=native_sti_avalanche)
     files = None
     electrodes: List[dict] = []
     physics_scopes: List[PhysicsScope] = []

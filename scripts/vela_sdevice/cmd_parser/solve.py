@@ -61,9 +61,26 @@ def _parse_time_spec(tokens: List[Token], ctx: ParseContext) -> Optional[dict]:
     return None
 
 
-def _parse_plot_statement(head: Token, args: List[Token], ctx: ParseContext) -> dict:
+def _parse_plot_condition(args: List[Token], ctx: ParseContext, when: Token) -> dict:
+    stream = TokenStream(args, ctx.source)
+    condition = {}
+    while not stream.at_end():
+        key = stream.next()
+        name = key.value.casefold()
+        if key.kind != "word" or name not in ("contact", "voltage") or name in condition:
+            raise SyntaxIssue("Plot when requires one Contact and one Voltage", key.line, key.value)
+        stream.expect_punct("=")
+        value = stream.take_value()
+        condition[name] = parse_number(value, "Voltage") if name == "voltage" else value.value
+    if set(condition) != {"contact", "voltage"} or not condition["contact"]:
+        raise SyntaxIssue("Plot when requires a contact and voltage", when.line, when.value)
+    return {"contact": condition["contact"], "voltage_V": condition["voltage"]}
+
+
+def _parse_plot_statement(head: Token, args: List[Token], ctx: ParseContext, nested: bool) -> dict:
     stream = TokenStream(args, ctx.source)
     statement: dict = {"kind": "plot", "line": head.line, "file_prefix": "", "time": None, "no_overwrite": False}
+    has_time = False
     while not stream.at_end():
         token = stream.next()
         if token.kind != "word":
@@ -76,6 +93,12 @@ def _parse_plot_statement(head: Token, args: List[Token], ctx: ParseContext) -> 
             stream.expect_punct("=")
             _, inner, _ = stream.take_group()
             statement["time"] = _parse_time_spec(inner, ctx)
+            has_time = True
+        elif lower == "when":
+            if not nested or "when" in statement:
+                raise SyntaxIssue("Plot when requires a single condition inside Quasistationary", token.line, token.value)
+            _, inner, _ = stream.take_group()
+            statement["when"] = _parse_plot_condition(inner, ctx, token)
         elif lower == "nooverwrite":
             statement["no_overwrite"] = True
         elif lower in ("-loadable", "loadable", "-plotloadable", "plotloadable", "datasetsfromgrid", "-explicit",
@@ -83,6 +106,8 @@ def _parse_plot_statement(head: Token, args: List[Token], ctx: ParseContext) -> 
             ctx.warn("W108", token.line, SECTION, token.value, kw=token.value)
         else:
             raise SyntaxIssue(f"unknown Plot option '{token.value}'", token.line, token.value)
+    if "when" in statement and (has_time or not statement["file_prefix"]):
+        raise SyntaxIssue("Plot when requires FilePrefix and cannot be combined with Time", head.line, "when")
     return statement
 
 
@@ -245,7 +270,7 @@ def parse_statements(tokens: List[Token], ctx: ParseContext, nested: bool = Fals
                 last = head
                 if stream.at_punct("("):
                     _, args, last = stream.take_group()
-                statements.append(_parse_plot_statement(head, args, ctx))
+                statements.append(_parse_plot_statement(head, args, ctx, nested))
             elif lower == "currentplot":
                 args = []
                 if stream.at_punct("("):
@@ -299,9 +324,15 @@ def parse_solve_block(block: Block, ctx: ParseContext) -> List[dict]:
 def _plot_file(statement: dict, numbered: bool) -> dict:
     suffix = "_NNNN_des.tdr" if numbered else "_des.tdr"
     pattern = statement["file_prefix"] + suffix
-    return {"file_prefix": statement["file_prefix"], "time": statement["time"],
-            "no_overwrite": statement["no_overwrite"], "sentaurus_pattern": pattern,
-            "vela_pattern": pattern[: -len(".tdr")] + ".vtu"}
+    result = {"file_prefix": statement["file_prefix"], "time": statement["time"],
+              "no_overwrite": statement["no_overwrite"], "sentaurus_pattern": pattern,
+              "vela_pattern": pattern[: -len(".tdr")] + ".vtu"}
+    if "when" in statement:
+        result["when"] = statement["when"]
+        if not statement["no_overwrite"]:
+            result["sentaurus_pattern"] = statement["file_prefix"] + "_des.tdr"
+            result["vela_pattern"] = statement["file_prefix"] + "_des.vtu"
+    return result
 
 
 def active_bank_rose_threshold(stage: dict, math: dict) -> Optional[int]:

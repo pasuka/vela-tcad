@@ -4,6 +4,8 @@
 #include "vela/core/Types.h"
 #include "vela/numerics/SplitCoordinate.h"
 #include "vela/physics/CarrierStatistics.h"
+#include <array>
+#include <optional>
 
 namespace vela {
 
@@ -70,6 +72,8 @@ struct SGPopulationEdgeDifferential {
     ArithmeticReal population0;
     ArithmeticReal population1;
     ArithmeticReal potential1;
+    ArithmeticReal quantum0 = 0;
+    ArithmeticReal quantum1 = 0;
 };
 
 SGPopulationEdgeDifferential sgBoltzmannPopulationEdge(
@@ -80,12 +84,14 @@ SGPopulationEdgeDifferential sgBoltzmannPopulationEdge(
 
 /// Effective-band SG with derivatives taken at fixed values of the other
 /// primary variables. The intrinsic prefactors include the material reference.
+/// A quantum shift changes the carrier band edge inside the Fermi integral.
 SGPopulationEdgeDifferential sgFermiPopulationEdge(
     ArithmeticReal psi0, ArithmeticReal psi1, ArithmeticReal population0,
     ArithmeticReal population1, ArithmeticReal intrinsic0, ArithmeticReal intrinsic1,
     ArithmeticReal dos0, ArithmeticReal dos1, ArithmeticReal signedPotentialScale,
     ArithmeticReal Vt, ArithmeticReal coefficient,
-    CarrierStatisticsModel model = CarrierStatisticsModel::FermiDirac);
+    CarrierStatisticsModel model = CarrierStatisticsModel::FermiDirac,
+    const std::optional<std::array<ArithmeticReal, 2>>& quantumPotential_V = {});
 
 /// Use precomputed dimensionless drift, including the oriented intrinsic-density
 /// log ratio when enabled. The signed potential correction is still in volts.

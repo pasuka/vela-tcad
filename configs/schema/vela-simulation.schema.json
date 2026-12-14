@@ -10,6 +10,7 @@
       "additionalProperties": false,
       "properties": {
         "contacts": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
+        "metal_work_functions_eV": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
         "solver": {
           "type": "object",
           "required": ["temperature_K"],
@@ -179,7 +180,7 @@
               "carrier_statistics": {"type": "object", "properties": {"model": {"enum": ["fermi_dirac_joyce_dixon", "fermi_dirac"]}}, "required": ["model"]}}},
             {"required": ["extended80_stage_profile", "arithmetic_precision", "require_end_to_end_precision",
                            "coupled_operator", "carrier_statistics"], "properties": {
-              "extended80_stage_profile": {"const": "slot_population_phumob_fixed_bias_v1"},
+              "extended80_stage_profile": {"enum": ["slot_population_phumob_fixed_bias_v1"]},
               "arithmetic_precision": {"const": "extended80"},
               "require_end_to_end_precision": {"const": true},
               "coupled_operator": {"const": "legacy"},
@@ -194,7 +195,7 @@
                {"properties": {"population_derivative_recovery": {"const": "full"}}},
                {"required": ["extended80_stage_profile", "arithmetic_precision", "require_end_to_end_precision",
                              "population_derivative_recovery", "population_update"], "properties": {
-                 "extended80_stage_profile": {"const": "slot_population_bvds_v1"},
+                 "extended80_stage_profile": {"enum": ["slot_population_bvds_v1", "sti_population_bv_v1"]},
                  "arithmetic_precision": {"const": "extended80"},
                  "require_end_to_end_precision": {"const": true},
                  "carrier_statistics": {"properties": {"model": {"const": "boltzmann"}}},
@@ -303,7 +304,7 @@
             "avalanche_switch": {"enum": ["smooth", "sharp"]}
           }
         },
-        "extended80_stage_profile": {"enum": ["slot_population_bvds_v1", "slot_population_fixed_bias_v1", "slot_population_phumob_fixed_bias_v1"]},
+        "extended80_stage_profile": {"enum": ["slot_population_bvds_v1", "slot_population_fixed_bias_v1", "slot_population_phumob_fixed_bias_v1", "sti_population_bv_v1"]},
         "extended80_linear_defect": {"enum": ["eft", "mp100"], "default": "eft", "description": "Linear defect accumulation for SLOT extended80 BVDS and fixed-bias stages."},
         "require_end_to_end_precision": {"type": "boolean", "default": false},
         "primary_variable_coordinates": {"enum": ["unit", "physical"], "description": "Population Newton coordinates; default unit for BVMethods population state, physical is the explicit rollback."},
@@ -388,7 +389,8 @@
               "enum": [
                 "none",
                 "van_overstraeten",
-                "selberherr"
+                "selberherr",
+                "okuto_crowell"
               ]
             }
           },
@@ -507,7 +509,7 @@
           "description": "Legacy DC alias for sweep.continuation.predictor.mode. New decks use continuation.predictor.",
           "oneOf": [
             {"type": "boolean"},
-            {"enum": ["none", "constant", "linear", "secant", "off", "disabled"]}
+            {"enum": ["none", "constant", "linear", "secant", "boltzmann_log_secant", "off", "disabled"]}
           ]
         },
         "continuation": {
@@ -517,9 +519,10 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "mode": {"enum": ["none", "constant", "linear", "secant"]},
+                "mode": {"enum": ["none", "constant", "linear", "secant", "boltzmann_log_secant"]},
                 "fields": {"type": "array", "items": {"enum": ["psi", "phin", "phip"]}},
-                "max_extrapolation_ratio": {"type": "number", "minimum": 1}
+                "max_extrapolation_ratio": {"type": "number", "minimum": 1},
+                "retry_from_accepted_on_failure": {"type": "boolean", "default": false}
               }
             }
           }
@@ -737,7 +740,7 @@
               "type": "boolean"
             },
             "coupled_state_predictor": {
-              "enum": ["none", "constant", "tangent"]
+              "enum": ["none", "constant", "tangent", "linear"]
             },
             "coupled_step_control": {
               "type": "string",

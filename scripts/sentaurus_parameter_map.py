@@ -404,33 +404,24 @@ def _rows() -> list[MappingEntry]:
     # T-2022.03 Silicon EnormalDependence (Enhanced Lombardi).  Vela stores
     # these coefficients in SI-reduced form and applies the documented
     # exp(-distance/l_crit) semiconductor/insulator-interface closure.
-    enormal = {
-        "B": "solver.mobility.electron_lombardi.B / hole_lombardi.B",
-        "C": "solver.mobility.electron_lombardi.C / hole_lombardi.C",
-        "N0": "solver.mobility.electron_lombardi.N0 / hole_lombardi.N0",
-        "N2": "solver.mobility.electron_lombardi.N2 / hole_lombardi.N2",
-        "lambda": "solver.mobility.electron_lombardi.lambda / hole_lombardi.lambda",
-        "k": "solver.mobility.electron_lombardi.k / hole_lombardi.k",
-        "delta": "solver.mobility.electron_lombardi.delta / hole_lombardi.delta",
-        "A": "solver.mobility.electron_lombardi.A / hole_lombardi.A",
-        "alpha": "solver.mobility.electron_lombardi.alpha / hole_lombardi.alpha",
-        "aother": "solver.mobility.electron_lombardi.aOther / hole_lombardi.aOther",
-        "N1": "solver.mobility.electron_lombardi.N1 / hole_lombardi.N1",
-        "nu": "solver.mobility.electron_lombardi.nu / hole_lombardi.nu",
-        "eta": "solver.mobility.electron_lombardi.eta / hole_lombardi.eta",
-        "l_crit": "solver.mobility.electron_lombardi.criticalLength / hole_lombardi.criticalLength",
-        "a_ac": "solver.mobility.electron_lombardi.acousticFactor / hole_lombardi.acousticFactor",
-        "a_sr": "solver.mobility.electron_lombardi.roughnessFactor / hole_lombardi.roughnessFactor",
-    }
-    for name, target in enormal.items():
+    enormal = {name: name for name in ("B", "C", "N0", "N2", "lambda", "k",
+                                      "delta", "A", "N1", "nu", "eta")}
+    enormal.update(alpha="alpha_par", aother="a_other", l_crit="critical_length_m")
+    for name, key in enormal.items():
         rows.append(MappingEntry(
             section="EnormalDependence", parameter=name,
-            status=STATUS_EXACT, target=target,
+            status=STATUS_EXACT, target=f"solver.mobility.{{carrier}}_lombardi.{key}",
             requires_model="Enormal",
             note=(
                 "T-2022.03 Enhanced Lombardi formula and spatial "
                 "semiconductor/insulator-interface closure are implemented"
             ),
+        ))
+    for name in ("a_ac", "a_sr"):
+        rows.append(MappingEntry(
+            section="EnormalDependence", parameter=name,
+            status=STATUS_EXACT, target=None, requires_model="Enormal",
+            note="Stress-enhancement coefficient, neutral in the supported stress-free Enormal model.",
         ))
     rows.append(MappingEntry(
         section="HighFieldDependence", parameter="Vsat_Formula",

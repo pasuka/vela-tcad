@@ -267,7 +267,8 @@ SGPopulationEdgeDifferential sgFermiPopulationEdge(
     ArithmeticReal psi0, ArithmeticReal psi1, ArithmeticReal population0,
     ArithmeticReal population1, ArithmeticReal intrinsic0, ArithmeticReal intrinsic1,
     ArithmeticReal dos0, ArithmeticReal dos1, ArithmeticReal signedPotentialScale,
-    ArithmeticReal Vt, ArithmeticReal coefficient, CarrierStatisticsModel model)
+    ArithmeticReal Vt, ArithmeticReal coefficient, CarrierStatisticsModel model,
+    const std::optional<std::array<ArithmeticReal, 2>>& quantumPotential_V)
 {
     for (const auto value : {population0, population1, intrinsic0, intrinsic1, dos0, dos1, Vt})
         if (!(value > 0) || !std::isfinite(value))
@@ -278,8 +279,10 @@ SGPopulationEdgeDifferential sgFermiPopulationEdge(
     const auto correction1 = extendedFermiDegeneracy(ratio1, model);
     const auto delta = static_cast<ArithmeticReal>(correction0.logCorrection - correction1.logCorrection);
     const auto potentialFactor = signedPotentialScale / Vt;
-    const auto classical = (psi1 - psi0) * potentialFactor +
+    auto classical = (psi1 - psi0) * potentialFactor +
         arithmeticPopulationLogRatio(intrinsic1, intrinsic0);
+    if (quantumPotential_V)
+        classical += ((*quantumPotential_V)[0] - (*quantumPotential_V)[1]) / Vt;
     const auto drift = classical + delta;
     const auto imbalance = (classical + arithmeticPopulationLogRatio(population0, population1)) + delta;
     const auto flux = populationFluxFromLogImbalance(population0, population1, drift, coefficient, 0, 0, imbalance);
@@ -287,14 +290,18 @@ SGPopulationEdgeDifferential sgFermiPopulationEdge(
                                                  arithmeticBernoulliDerivative(drift) * population1);
     // At fixed electrostatic potential the effective band itself depends on
     // concentration. A ratio that underflows still has the dilute derivative.
-    const auto slope = [](long double ratio, long double logSlope, ArithmeticReal density, ArithmeticReal dos) {
+    const auto slope = [&](long double ratio, long double logSlope, ArithmeticReal density,
+                           ArithmeticReal dos) {
+        if (model == CarrierStatisticsModel::Boltzmann) return ArithmeticReal{0};
         return static_cast<ArithmeticReal>(ratio >= std::numeric_limits<long double>::min()
             ? logSlope / density : 1 / (2 * std::sqrt(2.L) * dos));
     };
     return {flux,
             coefficient * longDoubleBernoulli(-drift) + driftDerivative * slope(ratio0, correction0.logSlope, population0, dos0),
             -coefficient * longDoubleBernoulli(drift) - driftDerivative * slope(ratio1, correction1.logSlope, population1, dos1),
-            driftDerivative * potentialFactor};
+            driftDerivative * potentialFactor,
+            quantumPotential_V ? driftDerivative / Vt : ArithmeticReal{0},
+            quantumPotential_V ? -driftDerivative / Vt : ArithmeticReal{0}};
 }
 
 numerics::SplitCoordinate sgPopulationEdgeDrift(
@@ -809,9 +816,21 @@ Real sgElectronFermiDiracContinuityFlux(
     Real n0, Real n1, Real eta0, Real eta1, Real driftPotential,
     Real quasiFermi0, Real quasiFermi1, Real Vt, Real coef, FermiSgFormulation formulation)
 {
-    return sgElectronFermiDiracQuantumContinuityFlux(
-        n0, n1, n0, n1, eta0, eta1, driftPotential,
-        quasiFermi0, quasiFermi1, Vt, coef, formulation);
+    if (quasiFermi0 == quasiFermi1)
+        return 0.0;
+    if (!(Vt > 0.0))
+        return 0.0;
+    if (formulation == FermiSgFormulation::EffectivePotential)
+        return effectivePotentialFermiFlux(n0, n1, (quasiFermi1 - quasiFermi0) / Vt, coef);
+    const Real factor = sgGeneralizedEinsteinFactor(n0, n1, eta0, eta1);
+    const Real argument = driftPotential / (Vt * factor);
+    const Real logLeftOverRight = (quasiFermi1 - quasiFermi0) / (Vt * factor);
+    const Real stable = stableGeneralizedFermiDifference(
+        n1, argument, logLeftOverRight, coef * factor);
+    if (std::isfinite(stable))
+        return stable;
+    return detail::sgWeightedPopulationDifference(
+        coef * factor, n0, n1, bernoulli(-argument), bernoulli(argument));
 }
 
 Real sgElectronFermiDiracQuantumContinuityFlux(

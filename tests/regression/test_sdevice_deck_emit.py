@@ -27,6 +27,9 @@ from vela_sdevice.deck_emit.strategies import select_voltage_strategies
 from vela_sdevice.orchestrator import (
     _apply_slot_idvd_bgn_default, _is_slot_idvd_profile, _slot_idvd_ohmic_polarity,
 )
+from vela_sdevice.orchestrator.slot_ialmob import ialmob_family_coefficients
+from vela_sdevice.orchestrator.support import RunError
+from sentaurus_parameter_ir import parse_parameter_ir
 
 FIXTURES = REPO / "tests/fixtures/sdevice"
 SUPPORTED = [f for f in json.loads((FIXTURES / "fixtures.json").read_text())["fixtures"]
@@ -466,6 +469,178 @@ class DeckEmitterTests(unittest.TestCase):
                                       path_name="area.cmd")
         with self.assertRaisesRegex(DeckEmitError, "AreaFactor requires"):
             emit(incompatible)
+
+    def test_auto_orientation_binds_distinct_native_families_and_decimal_literals(self):
+        with tempfile.TemporaryDirectory() as directory:
+            par = Path(directory) / "orientations.par"
+            blocks = []
+            for label, electron in (("", "1e5"), ('"100"', "9.00e5"),
+                                    ('"110"', "9.000000000000001e5"), ('"111"', "1.4e6")):
+                blocks.append(f"""IALMob {label} {{
+                    EnormMinimum = 0
+                    me_over_m0 = 1
+                    mh_over_m0 = 1.258
+                    B = {electron}, 8.1e5
+                }}""")
+            def parse(blocks):
+                par.write_text('Material="Silicon" {\n' + '\n'.join(blocks) + '\n}', encoding="utf-8")
+                return parse_parameter_ir(par)
+            native = parse(blocks)
+            oriented = ialmob_family_coefficients(native, True)
+            self.assertEqual({family: data["B"] for family, data in oriented["electron"].items()},
+                             {"100": "9.00e5", "110": "9.000000000000001e5", "111": "1.4e6"})
+            self.assertEqual(oriented["hole"]["110"], {"B": "8.1e5", "mass": "1.258", "other_mass": "1"})
+            unqualified = ialmob_family_coefficients(native, False)
+            self.assertEqual({data["B"] for data in unqualified["electron"].values()}, {"1e5"})
+            with self.assertRaisesRegex(RunError, 'IALMob "111"'):
+                ialmob_family_coefficients(parse(blocks[:-1]), True)
+
+    def test_unbound_density_gradient_avalanche_fails_stage_emission(self):
+        ir = parse_cmd_text('''File {Grid="mesh.grd" Parameter="models.par"}
+            Electrode { {Name="a" Voltage=0} {Name="c" Voltage=0} }
+            Physics { Recombination(Avalanche) }
+            Math { AvalDensGradQF }
+            Solve { Coupled {Poisson Electron Hole}
+                Quasistationary(Goal {Name="c" Voltage=0.01}) {Coupled {Poisson Electron Hole}} }''',
+            path_name="density_gradient.cmd", native_sti_avalanche=True)
+        self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+        with self.assertRaisesRegex(DeckEmitError, "requires a bound IALMob density-gradient"):
+            emit(ir)
+
+    def test_sti_extended80_plan_keeps_decimal_metal_and_transport_inputs(self):
+        ir = parse_cmd_text('''File {Grid="mesh.grd" Parameter="models.par"}
+            Electrode { {Name="drain" Voltage=0} {Name="source" Voltage=0} }
+            Physics { Mobility(PhuMob Enormal HighFieldSaturation) Recombination(Avalanche) }
+            Math { ExtendedPrecision RelErrControl Digits=5 ElementVolumeAvalanche
+                RefDens_eGradQuasiFermi_EparallelToInterface_HFS=1.000000000000000001e14
+                RefDens_hGradQuasiFermi_EparallelToInterface_HFS=2e14 }
+            Solve { Coupled(Iterations=50) {Poisson} Coupled {Poisson Electron Hole}
+                Quasistationary(Goal {Name="drain" Voltage=0.001}) {Coupled {Poisson Electron Hole}} }''',
+            path_name="sti_extended.cmd", native_sti_avalanche=True)
+        self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+        sidecar = {"schema": "vela.sdevice_sidecar.v1", "solver": {
+            "state_variables": "potential_density", "primary_variable_coordinates": "unit",
+            "quasi_fermi_reference": "none", "quasi_fermi_update_limit_V": 0,
+            "continuity_row_scaling": {"enabled": False}, "normalization": {"reference_concentration_cm3": "auto"}}}
+        with tempfile.TemporaryDirectory() as directory:
+            parameter = Path(directory) / "phumob.par"
+            parameter.write_text('Material = "Silicon" {\n PhuMob {\n mumax_As = 1417\n }\n}\n', encoding="utf-8")
+            report = emit_materials(parameter, active_models=active_models_from_ir(ir),
+                                    effective_models=ir["physics"]["effective"],
+                                    mesh_materials=("Si",), temperature_K=300.0).report
+        result = emit(ir, materials_report=report, sidecar=sidecar,
+                      metal_reduction={"terminals": ["drain"], "blocking_contacts": [{
+            "name": "__ideal_metal_0", "terminal": "drain", "work_function_eV": 4.2,
+            "decimal_work_function_eV": "4.200000000000000001"}]})
+        self.assertEqual(len(result.decks), 2)
+        for stage in result.decks:
+            solver, controls = stage["solver"], stage["decimal_stage_controls"]
+            self.assertEqual(solver["extended80_stage_profile"], "sti_population_bv_v1")
+            self.assertEqual(solver["carrier_statistics"]["model"], "boltzmann")
+            self.assertEqual(solver["global_continuity_closure"]["mode"], "enforce")
+            self.assertEqual(solver["carrier_row_convergence"]["mode"], "enforce")
+            self.assertEqual(controls["metal_work_functions_eV"]["__ideal_metal_0"], "4.200000000000000001")
+            self.assertEqual(controls["solver"]["slot_source_coefficients"][
+                "mobility.electron_interface_hfs_ref_density_cm3"], "100000000000000.0001")
+
+    def test_phumob_element_avalanche_and_interface_hfs_are_emitted(self):
+        ir = parse_cmd_text('''File {Grid="mesh.grd" Parameter="models.par"}
+            Electrode { {Name="a" Voltage=0} {Name="c" Voltage=0} }
+            Physics { Mobility(PhuMob Enormal HighFieldSaturation) Recombination(Avalanche) }
+            Math { ElementVolumeAvalanche Extrapolate
+                RefDens_eGradQuasiFermi_EparallelToInterface_HFS=1e14
+                RefDens_hGradQuasiFermi_EparallelToInterface_HFS=2e14 }
+            Solve { Coupled {Poisson Electron Hole}
+                Quasistationary(Goal {Name="c" Voltage=0.01}) {Coupled {Poisson Electron Hole}} }''',
+            path_name="element_bv.cmd", native_sti_avalanche=True)
+        self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+        self.assertFalse(ir["math"]["ignored"])
+        with tempfile.TemporaryDirectory() as directory:
+            parameter = Path(directory) / "phumob.par"
+            parameter.write_text('Material = "Silicon" {\n PhuMob {\n mumax_As = 1417\n }\n}\n',
+                                 encoding="utf-8")
+            report = emit_materials(parameter, active_models=active_models_from_ir(ir),
+                                    effective_models=ir["physics"]["effective"],
+                                    mesh_materials=("Si",), temperature_K=300.0).report
+        deck = emit(ir, materials_report=report).decks[1]
+        self.assertEqual(deck["solver"]["method"], "newton")
+        self.assertEqual(deck["solver"]["mobility"]["electron_interface_hfs_ref_density_cm3"], 1e14)
+        self.assertEqual(deck["solver"]["mobility"]["hole_interface_hfs_ref_density_cm3"], 2e14)
+        self.assertEqual(deck["solver"]["impact_ionization"]["source_volume_policy"], "clipped_element_voronoi")
+        self.assertEqual(deck["mesh_geometry"]["poisson_permittivity_policy"], "cell_material")
+        predictor = deck["sweep"]["continuation"]["predictor"]
+        self.assertEqual(predictor, {"mode": "linear", "retry_from_accepted_on_failure": True})
+
+        sidecar = {"schema": "vela.sdevice_sidecar.v1", "sweep": {"continuation": {"predictor": {
+            "mode": "boltzmann_log_secant", "max_extrapolation_ratio": 1.6}}}}
+        stages = emit(ir, materials_report=report, sidecar=sidecar).decks
+        self.assertNotIn("continuation", stages[0]["sweep"])
+        expected = deepcopy(deck)
+        expected["sweep"]["continuation"]["predictor"].update(
+            mode="boltzmann_log_secant", max_extrapolation_ratio=1.6)
+        self.assertEqual(stages[1], expected)
+
+    def test_enormal_par_coefficients_reach_each_carrier(self):
+        ir = parse_cmd_text('''File {Grid="mesh.grd" Parameter="models.par"}
+            Electrode { {Name="a" Voltage=0} {Name="c" Voltage=0} }
+            Physics { Mobility(Enormal) }
+            Solve { Coupled {Poisson Electron Hole} }''', path_name="surface.cmd")
+        with tempfile.TemporaryDirectory() as tmp:
+            par = Path(tmp) / "surface.par"
+            par.write_text('''Material="Silicon" {
+                EnormalDependence {
+                    B = 4e7, 9e6
+                    N1 = 2e12, 3e11
+                    delta = 3e14, 2e14
+                    eta = 5e30, 2e30
+                    l_crit = 2e-6, 4e-6
+                    a_sr = 0.5, 0.25
+                }
+            }''', encoding="utf-8")
+            report = emit_materials(par, active_models=active_models_from_ir(ir),
+                                    effective_models=ir["physics"]["effective"],
+                                    mesh_materials=("Si",), temperature_K=300.0).report
+        mobility = emit(ir, materials_report=report).decks[0]["solver"]["mobility"]
+        self.assertEqual(mobility["model"], "constant_lombardi")
+        electron = mobility["electron_lombardi"]
+        hole = mobility["hole_lombardi"]
+        self.assertEqual((electron["B"], hole["B"]), (4e5, 9e4))
+        self.assertEqual((electron["N1"], hole["N1"]), (2e18, 3e17))
+        self.assertAlmostEqual(electron["eta"] / 5e32, 1.0)
+        self.assertAlmostEqual(hole["critical_length_m"] / 4e-8, 1.0)
+        self.assertEqual((electron["delta"], hole["delta"]), (3e10, 2e10))
+        self.assertNotIn("roughness_factor", electron)
+        self.assertNotIn("roughness_factor", hole)
+
+    def test_equipotential_metal_boundary_tracks_physical_terminal_at_stage_rebase(self):
+        ir = parse_cmd_text('''File {Grid="mesh.grd" Parameter="models.par"}
+            Electrode { {Name="drain" Voltage=0} {Name="source" Voltage=0} }
+            Solve { Coupled {Poisson Electron Hole}
+              Quasistationary(Goal {Name="drain" Voltage=1}) {Coupled {Poisson Electron Hole}} }''',
+            path_name="ideal_metal.cmd")
+        result = emit(ir, metal_reduction={"terminals": ["drain"], "blocking_contacts": [
+            {"name": "__ideal_metal_0", "terminal": "drain", "work_function_eV": 4.2}]})
+        rebased = rebase_stage(result, 1, {"drain": 0.25})
+        alias, = [c for c in rebased.decks[1]["contacts"] if c["name"] == "__ideal_metal_0"]
+        self.assertEqual(alias["type"], "metal_gate")
+        self.assertEqual(alias["bias_from"], "drain")
+        self.assertEqual(alias["bias"], 0.25)
+        self.assertEqual([e["name"] for e in rebased.stage_plan["electrodes"]], ["drain", "source"])
+        self.assertEqual(rebased.decks[1]["solver"]["contact_boundary_reconstruction"], "legacy_node_local")
+        self.assertEqual(rebased.decks[0]["solver"]["method"], "newton")
+
+    def test_equilibrium_seed_is_resolved_only_for_initial_coupled_stage(self):
+        ir = parse_cmd_text('''File {Grid="mesh.grd" Parameter="models.par"}
+            Electrode { {Name="drain" Voltage=0} {Name="source" Voltage=0} }
+            Solve { Coupled {Poisson} Coupled {Poisson Electron Hole}
+              Quasistationary(Goal {Name="drain" Voltage=1}) {Coupled {Poisson Electron Hole}} }''',
+            path_name="seed.cmd")
+        release = emit(ir, options=EmitOptions(allow_lossy=True, equilibrium_seed="equilibrium_seed.h5"))
+        self.assertEqual(release.decks[0]["sweep"]["initial_state_file"], "equilibrium_seed.h5")
+        self.assertNotIn("initialization", release.decks[0]["sweep"])
+        self.assertEqual(release.decks[0]["solver"]["method"], "newton")
+        self.assertTrue(release.decks[0]["solver"]["warm_start"])
+        self.assertEqual(release.decks[1]["sweep"]["initial_state_file"], "stage00_state.h5")
 
     def test_element_box_vertex_is_an_explicit_masetti_gradqf_profile(self):
         text = '''File {Grid="mesh.grd" Parameter="models.par"}
@@ -1336,6 +1511,27 @@ Material="Silicon" {
         for actual, expected in zip(sweep["vtk_bias_points"], (2, 4, 6, 8)):
             self.assertAlmostEqual(actual, expected)
 
+    def test_voltage_plot_does_not_insert_solver_landings(self):
+        ir = deepcopy(self.ir)
+        stage = ir["stages"][-1]
+        contact = stage["goal"]["contact"]
+        stage["outputs"].update(current_plot_times=None, plot_files=[{
+            "file_prefix": "crossing", "time": None, "no_overwrite": True,
+            "sentaurus_pattern": "crossing_NNNN_des.tdr", "vela_pattern": "crossing_NNNN_des.vtu",
+            "when": {"contact": contact, "voltage_V": 4.2},
+        }])
+        result = emit(ir)
+        last = result.stage_plan["stages"][-1]
+        self.assertEqual(last["required_t"], [])
+        self.assertEqual(last["vtu_write"]["voltage_events"], [
+            {"contact": contact, "voltage_V": 4.2, "ascending": True, "file": "crossing_0000_des.vtu"}])
+        plot = stage["outputs"]["plot_files"][0]
+        plot["file_prefix"] = "../crossing"
+        self.assert_error("E407", emit, ir)
+        plot["file_prefix"] = "crossing"
+        stage["outputs"]["plot_files"][0]["when"]["contact"] = "missing"
+        self.assert_error("E407", emit, ir)
+
     def test_initial_stage_merge_and_state_chain(self):
         result = emit(self.ir)
         self.assertEqual(len(result.decks), 2)
@@ -1833,6 +2029,25 @@ Material="Silicon" {
         self.assertEqual(deck["sweep"]["external_circuit"]["coupled_state_predictor"], "constant")
         self.assertNotIn("continuation", deck["sweep"])
         self.assertNotIn("quasi_fermi_reference", deck["solver"])
+
+    def test_bound_slot_uses_the_independent_clipped_avalanche_geometry(self):
+        cmd = '''File { Grid="mesh.grd" Parameter="models.par" }
+            Electrode { {Name="left" Voltage=0} {Name="right" Voltage=0} }
+            Physics { Recombination(Avalanche) }
+            Math { AvalDensGradQF ElementVolumeAvalanche }
+            Solve { Coupled {Poisson Electron Hole} }'''
+        ir = parse_cmd_text(cmd, path_name="density_gradient.cmd", native_sti_avalanche=True)
+        solver = emit(self.ir).decks[0]["solver"]
+        solver["impact_ionization"].update(model="van_overstraeten",
+            current_approximation="ialmob_element_density_grad_qf")
+        context = {"reference": {"solver": solver, "scaling": {"mode": "unit_scaling"}},
+                   "load_states": {}, "avalanche_volume_policy": "clipped_element_voronoi"}
+        emitted = emit(ir, slot_context=context)
+        impact = emitted.decks[0]["solver"]["impact_ionization"]
+        self.assertEqual(impact["current_approximation"], "ialmob_element_density_grad_qf")
+        self.assertEqual(impact["source_volume_policy"], "clipped_element_voronoi")
+        with self.assertRaisesRegex(DeckEmitError, "disagrees with the bound IALMob source geometry"):
+            emit(ir, slot_context={**context, "avalanche_volume_policy": None})
 
     def test_slot_extended80_equilibrium_uses_cmd_update_references(self):
         cmd = '''File { Grid="mesh.grd" Parameter="models.par" }

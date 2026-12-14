@@ -22,12 +22,15 @@ class OutputPublisher:
         self.last_csv_key = None
         self.last_records = []
         self.stage_rows = []
+        self.triggered_voltage_events = set()
         self.accepted_index = 0
         # Explicit FilePrefix/Time names are reserved across the entire plan.
         # Additional per-accepted-point copies must never overwrite them.
         self.reserved_names = {series["pattern"].replace("NNNN", f'{series["global_index_start"] + n:04d}')
             for stage in result.stage_plan["stages"] for series in stage["vtu_write"]["series"]
             for n in range(len(series["t"]))}
+        for stage in result.stage_plan["stages"]:
+            self.reserved_names.update(event["file"] for event in stage["vtu_write"].get("voltage_events", ()))
 
     def _path(self, name):
         path = self.root / name
@@ -110,7 +113,21 @@ class OutputPublisher:
             t = meta["t"]
             if not math.isfinite(t):
                 raise RunError("E602", f"Output writer failed for '{source.name}': non-finite t")
+            events = stage["vtu_write"].get("voltage_events", ())
             visible = []
+            for n, event in enumerate(events):
+                key = (index, n)
+                if key in self.triggered_voltage_events:
+                    continue
+                field = event["contact"] + "_InnerVoltage_V"
+                voltage = meta.get(field)
+                if voltage is None or not math.isfinite(voltage):
+                    raise RunError("E602", f"Output writer failed for '{source.name}': missing {field}")
+                threshold = event["voltage_V"]
+                reached = voltage >= threshold if event["ascending"] else voltage <= threshold
+                if reached:
+                    self.triggered_voltage_events.add(key)
+                    visible.append(event["file"])
             for series in stage["vtu_write"]["series"]:
                 for n, requested in enumerate(series["t"]):
                     if abs(t - requested) <= 1e-9:

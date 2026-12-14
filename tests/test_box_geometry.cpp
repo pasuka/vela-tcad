@@ -5,6 +5,26 @@
 #include "vela/mesh/BoxGeometryBuilder.h"
 #include "vela/mesh/SignedAverageBox.h"
 #include "vela/mesh/DeviceMesh.h"
+
+TEST_CASE("Clipped Voronoi shares close an obtuse triangle at the bisectors", "[box][avalanche]")
+{
+    vela::DeviceMesh mesh;
+    const std::array<vela::Point2, 3> points{{{-1.,0.},{1.,0.},{0.,0.5}}};
+    for (const auto& point : points) {
+        vela::Node node;
+        node.id=mesh.numNodes();
+        node.x=point.x();
+        node.y=point.y();
+        mesh.addNode(node);
+    }
+    vela::Cell triangle;
+    triangle.type=vela::CellType::Tri3;
+    triangle.node_ids={0,1,2};
+    const auto volumes=vela::BoxGeometryBuilder::clippedVoronoiVertexVolumes(mesh,triangle);
+    REQUIRE(volumes[0]==Catch::Approx(5./64.));
+    REQUIRE(volumes[1]==Catch::Approx(5./64.));
+    REQUIRE(volumes[2]==Catch::Approx(11./32.));
+}
 #include "vela/equation/AssemblerUtils.h"
 #include "vela/simulation/ConfigParsing.h"
 

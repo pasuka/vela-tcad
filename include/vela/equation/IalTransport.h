@@ -5,6 +5,7 @@
 #include "vela/physics/DopingModel.h"
 #include <map>
 #include <optional>
+#include <span>
 
 namespace vela {
 struct IalTransportOptions {
@@ -29,11 +30,25 @@ struct IalTransportGeometry {
     };
     struct EdgeContribution { std::size_t support; Real weight; };
     std::vector<CellSupport> cells;
+    bool clippedAvalancheMeasures = false;
+    bool stiPartialLayer = false;
     // -1 for cells outside the silicon transport support.
     std::vector<int> cellSupportIndex;
     std::vector<std::vector<EdgeContribution>> edges;
     std::vector<Real> constantElectronEdges,constantHoleEdges;
 };
+namespace detail {
+struct NativeElectrodeAdjacency {
+    std::vector<bool> edgeCells;
+    std::vector<bool> vertexCells;
+};
+NativeElectrodeAdjacency nativeElectrodeAdjacency(
+    const DeviceMesh& mesh, std::span<const std::array<Index, 2>> metalInterfaceEdges);
+// Mark cells with an original exterior electrode edge after separating the metal mesh.
+std::vector<bool> cellsOnNativeExternalElectrodes(
+    const DeviceMesh& mesh, std::span<const std::array<Index, 2>> metalInterfaceEdges);
+}
+
 // Measures follow the cell and edge support order of validated IalTransportGeometry.
 struct ExtendedIalTransportMeasures {
     std::vector<std::array<long double, 3>> vertex, avalanche;
@@ -43,8 +58,13 @@ struct ExtendedIalTransportMeasures {
         std::array<long double, 3> distances;
         std::array<long double, 2> tangent;
         std::array<int, 3> family;
+        bool partialBoundaryLayer = false;
+        bool interfaceTakesPrecedence = false;
+        bool useVertexOppositeEdgeNormals = false;
     };
     std::vector<SurfaceCell> surface;
+    // Indexed by device cell ID. Empty for meshes with no native metal split.
+    std::vector<bool> avalancheExternalElectrodeCells;
     std::vector<std::array<long double, 2>> constantMobility_m2_per_Vs;
 };
 ExtendedIalTransportMeasures readExtendedIalTransportMeasures(

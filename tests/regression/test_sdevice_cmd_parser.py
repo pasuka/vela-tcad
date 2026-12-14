@@ -112,6 +112,22 @@ class FailClosedTest(unittest.TestCase):
     def findings(self, text: str, path_name: str = "case_des.cmd") -> dict:
         return parse_cmd_text(text, path_name=path_name)
 
+    def test_avalanche_density_gradient_is_typed(self):
+        for keyword, expected in (("AvalDensGradQF", True), ("-AvalDensGradQF", False)):
+            with self.subTest(keyword=keyword):
+                ir = parse_cmd_text(deck().replace("Iterations=20", keyword),
+                                    path_name="sti.cmd", native_sti_avalanche=True)
+                self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+                self.assertIs(ir["math"]["avalanche_density_grad_qf"], expected)
+                self.assertEqual([], ir["math"]["ignored"])
+                self.assertEqual([], sv.collect_errors(SCHEMA, ir))
+        for invalid in ("AvalDensGradQF=1", "AvalDensGradQF(On)", "AvalDensGradQF -AvalDensGradQF"):
+            with self.subTest(invalid=invalid):
+                ir = parse_cmd_text(deck().replace("Iterations=20", invalid),
+                                    path_name="sti.cmd", native_sti_avalanche=True)
+                self.assertFalse(ir["verdict"]["accepted"])
+                self.assertIn("E104", ir["verdict"]["fatal_ids"])
+
     def assert_fatal(self, ir: dict, message_id: str, line: int, text_fragment: str = "") -> None:
         pool = ir["preprocessor_findings"] + ir["errors"]
         matches = [f for f in pool if f["id"] == message_id]
@@ -122,6 +138,26 @@ class FailClosedTest(unittest.TestCase):
         self.assertFalse(ir["verdict"]["accepted"])
         self.assertIn(message_id, ir["verdict"]["fatal_ids"])
         self.assertEqual([], sv.collect_errors(SCHEMA, ir))
+
+    def test_voltage_plot_condition_is_retained_without_time_schedule(self):
+        deck = """File { Grid="device.tdr" Parameter="device.par" }
+Electrode { { Name="drain" Voltage=0 } }
+Solve { Quasistationary(Goal {Name="drain" Voltage=10}) {
+  Coupled { Poisson Electron Hole }
+  Plot(FilePrefix="checkpoint" when(Contact="drain" Voltage=3.25) NoOverwrite)
+} }"""
+        ir = parse_cmd_text(deck, path_name="device.cmd")
+        self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+        plot = ir["stages"][0]["outputs"]["plot_files"][0]
+        self.assertEqual(plot["when"], {"contact": "drain", "voltage_V": 3.25})
+        self.assertIsNone(plot["time"])
+        self.assertEqual(plot["vela_pattern"], "checkpoint_NNNN_des.vtu")
+        for invalid in ("Contact=drain", "Contact=drain Voltage=3.25 Voltage=5",
+                        "Contact=drain Time=3.25"):
+            with self.subTest(invalid=invalid):
+                rejected = parse_cmd_text(deck.replace('Contact="drain" Voltage=3.25', invalid),
+                                          path_name="device.cmd")
+                self.assertIn("E104", rejected["verdict"]["fatal_ids"])
 
     def test_preprocessor_directive_E101(self) -> None:
         ir = self.findings("#if @Vg@ > 0\n" + deck())

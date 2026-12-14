@@ -1,6 +1,7 @@
 #include "vela/equation/ExtendedBoltzmannMaterials.h"
 
 #include "vela/physics/BandgapNarrowingArithmetic.h"
+#include "vela/core/PhysicalConstants.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -31,7 +32,8 @@ ExtendedEquilibriumMaterials buildExtendedEquilibriumMaterials(
         !(temperature_K > 0 && thermalVoltage_V > 0) ||
         !std::isfinite(temperature_K) || !std::isfinite(thermalVoltage_V) ||
         (!fermi && statistics != CarrierStatisticsModel::Boltzmann) ||
-        (narrowing.fermiStatisticsCorrection && (!fermi || temperature_K != 300.L)) ||
+        (narrowing.fermiStatisticsCorrection && (!fermi ||
+            (temperature_K != 300.L && !coefficients.fermiReferenceDOS_cm3))) ||
         (!slotboom && !bennett && narrowing.model != "none"))
         throw std::invalid_argument("Invalid extended Boltzmann material inputs");
     if ((slotboom || bennett) &&
@@ -40,12 +42,17 @@ ExtendedEquilibriumMaterials buildExtendedEquilibriumMaterials(
          !std::isfinite(coefficients.smoothing) || !std::isfinite(coefficients.offset) ||
          (bennett && (coefficients.smoothing != 0 || coefficients.offset != 0))))
         throw std::invalid_argument("Invalid extended bandgap narrowing parameters");
+    if (coefficients.fermiReferenceDOS_cm3)
+        for (const auto value : *coefficients.fermiReferenceDOS_cm3)
+            if (!(value > 0) || !std::isfinite(value))
+                throw std::invalid_argument("Invalid Fermi reference DOS for extended bandgap narrowing");
 
     const auto count = static_cast<Eigen::Index>(mesh.numNodes());
     ExtendedEquilibriumMaterials result;
     result.statistics = statistics;
     for (auto* field : {&result.intrinsic, &result.electronIntrinsic, &result.holeIntrinsic,
-                        &result.intrinsicPotential_V, &result.electronDOS, &result.holeDOS})
+                        &result.intrinsicPotential_V, &result.electronDOS, &result.holeDOS,
+                        &result.halfBandgapNarrowing_V})
         field->setZero(count);
     std::vector<const MaterialDatabase::DecimalSemiconductor*> owners(mesh.numNodes(), nullptr);
     for (const auto& cell : mesh.cells()) {
@@ -81,9 +88,12 @@ ExtendedEquilibriumMaterials buildExtendedEquilibriumMaterials(
             delta = detail::bennettWilsonNarrowing(
                 totalDoping, coefficients.referenceDoping, coefficients.coefficient);
         if (narrowing.fermiStatisticsCorrection) {
-            delta += thermalVoltage_V * (
-                extendedFermiDegeneracy(impurities[0] / bound->electronsDOS_internal, statistics).logCorrection +
-                extendedFermiDegeneracy(impurities[1] / bound->holesDOS_internal, statistics).logCorrection);
+            const auto& reference = coefficients.fermiReferenceDOS_cm3;
+            const auto nc = reference ? (*reference)[0] : bound->electronsDOS_internal;
+            const auto nv = reference ? (*reference)[1] : bound->holesDOS_internal;
+            const auto vt = reference ? constants::thermalVoltage(300.L) : thermalVoltage_V;
+            delta += vt * (extendedFermiDegeneracy(impurities[0] / nc, statistics).logCorrection +
+                           extendedFermiDegeneracy(impurities[1] / nv, statistics).logCorrection);
         }
         const auto intrinsic = bound->intrinsicDensity_internal * std::exp(delta / (2 * thermalVoltage_V));
         const auto reference = bound->boundReferencePotential_V / thermalVoltage_V;
@@ -93,6 +103,7 @@ ExtendedEquilibriumMaterials buildExtendedEquilibriumMaterials(
         result.intrinsicPotential_V[node] = bound->boundReferencePotential_V;
         result.electronDOS[node] = bound->electronsDOS_internal;
         result.holeDOS[node] = bound->holesDOS_internal;
+        result.halfBandgapNarrowing_V[node] = delta / 2;
         if (!(result.electronIntrinsic[node] > 0 && result.holeIntrinsic[node] > 0) ||
             !std::isfinite(result.electronIntrinsic[node]) || !std::isfinite(result.holeIntrinsic[node]))
             throw std::runtime_error("Unrepresentable extended Boltzmann intrinsic populations");

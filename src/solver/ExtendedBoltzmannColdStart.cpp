@@ -64,6 +64,39 @@ ExtendedOhmicTargets buildExtendedZeroBiasOhmicTargets(
     return targets;
 }
 
+void applyExtendedMetalBoundaries(
+    ExtendedOhmicTargets& targets, const DeviceMesh& mesh,
+    const ExtendedEquilibriumMaterials& materials,
+    std::span<const ExtendedMetalBoundary> boundaries,
+    const std::unordered_map<std::string, long double>& voltages_V,
+    long double thermalVoltage_V)
+{
+    const auto count = mesh.numNodes();
+    if (!(thermalVoltage_V > 0) || !std::isfinite(thermalVoltage_V) ||
+        targets.potential.size() != count ||
+        materials.intrinsic.size() != static_cast<Eigen::Index>(count))
+        throw std::invalid_argument("Invalid extended metal boundary inputs");
+    std::vector<std::pair<Index, long double>> updates;
+    std::unordered_set<Index> assigned;
+    for (const auto& boundary : boundaries) {
+        const auto contact = std::ranges::find(mesh.contacts(), boundary.contact, &Contact::name);
+        const auto source = voltages_V.find(boundary.voltageSource);
+        if (contact == mesh.contacts().end() || contact->node_ids.empty() || source == voltages_V.end() ||
+            !std::isfinite(boundary.workFunctionOffset_V) || !std::isfinite(source->second))
+            throw std::invalid_argument("Invalid extended metal contact or voltage source: " + boundary.contact);
+        const auto target = (source->second - boundary.workFunctionOffset_V) / thermalVoltage_V;
+        if (!std::isfinite(target))
+            throw std::invalid_argument("Nonfinite extended metal potential: " + boundary.contact);
+        for (const auto node : contact->node_ids) {
+            if (node >= count || materials.intrinsic[node] > 0 || !assigned.insert(node).second)
+                throw std::invalid_argument("Extended metal potential requires distinct insulating nodes");
+            updates.emplace_back(node, target);
+        }
+    }
+    for (const auto& [node, target] : updates)
+        targets.potential[node] = target;
+}
+
 namespace {
 
 ExtendedEquilibriumColdStartResult equilibrate(

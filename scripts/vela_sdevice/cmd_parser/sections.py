@@ -446,7 +446,8 @@ def _canonicalise_model(model: dict, scope: PhysicsScope, ctx: ParseContext, lin
                     _add_effective(scope, "Recombination.Avalanche", params, "unsupported", None, "E106")
                     ctx.error("E106", _line_of(arg, line), section, f"Avalanche({unsupported})", key="Recombination.Avalanche")
                 else:
-                    vela = "solver.impact_ionization.model=van_overstraeten"
+                    law = "okuto_crowell" if params.get("model") == "Okuto" else "van_overstraeten"
+                    vela = f"solver.impact_ionization.model={law}"
                     force = params.get("driving_force")
                     if force in _DRIVING_FORCE_VELA:
                         vela += f"; solver.impact_ionization.driving_force={_DRIVING_FORCE_VELA[force]}"
@@ -850,10 +851,12 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict) -> None:
                 "refdens_hgradquasifermi_eparalleltointerface",
             }:
                 density = parse_number(value, name)
-                if negated or group is not None or density < 0:
-                    raise SyntaxIssue("Reference density requires a nonnegative value", key.line, text)
+                if negated or group is not None or not 0 <= density < float("inf"):
+                    raise SyntaxIssue("Reference density requires a finite nonnegative value", key.line, text)
                 carrier = "electron" if base.startswith("refdens_e") else "hole"
-                settings = math.setdefault("grad_qf_interface_hfs_reference_cm3", {})
+                key_name = ("interface_hfs_ref_density_cm3" if ctx.native_sti_avalanche
+                            else "grad_qf_interface_hfs_reference_cm3")
+                settings = math.setdefault(key_name, {})
                 if settings.get(carrier, density) != density:
                     raise SyntaxIssue("Conflicting interface HFS reference densities", key.line, text)
                 settings[carrier] = density
@@ -887,6 +890,17 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict) -> None:
                 math["compute_doping_concentration"] = setting
             elif base == "avalderivatives":
                 math["aval_derivatives"] = not negated
+            elif base == "avaldensgradqf" and ctx.native_sti_avalanche:
+                if group is not None or value is not None:
+                    raise SyntaxIssue("Expected AvalDensGradQF or -AvalDensGradQF", key.line, text)
+                setting = not negated
+                if math.get("avalanche_density_grad_qf", setting) != setting:
+                    raise SyntaxIssue("Conflicting AvalDensGradQF settings", key.line, text)
+                math["avalanche_density_grad_qf"] = setting
+            elif base == "elementvolumeavalanche" and ctx.native_sti_avalanche:
+                if group is not None or value is not None:
+                    raise SyntaxIssue("Expected ElementVolumeAvalanche or -ElementVolumeAvalanche", key.line, text)
+                math["element_volume_avalanche"] = not negated
             elif base == "avalpostprocessing":
                 math["aval_postprocessing"] = not negated
             elif base == "computeionizationintegrals":
@@ -910,6 +924,9 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict) -> None:
                                         "line": key.line, "finding_id": "W115"})
                 ctx.warn("W115", key.line, section, text)
             elif (base in _MATH_RECORDED or
+                  (base == "avalflatelementexclusion" and ctx.native_sti_avalanche
+                   and not negated and group is None and value is not None
+                   and parse_number(value, name) == 1.5) or
                   (base == "printlinearsolver" and not negated and group is None and value is None) or
                   (base == "transient" and not negated and value is not None and value.value.lower() == "be")):
                 math["ignored"].append({"keyword": name, "value": value.value if value else None,

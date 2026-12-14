@@ -33,6 +33,17 @@ TEST_CASE("IALMob geometry separates segment distance from vertex orientation", 
     CHECK_THROWS_AS(buildIalInterfaceGeometry(xy,edges),std::invalid_argument);
 }
 
+TEST_CASE("Slanted interface endpoints have exactly zero IALMob distance", "[mobility][ialmob][geometry]")
+{
+    const std::vector<std::array<Real,2>> xy{{1e-6,2e-6},{1e-9,3e-9},{1e-9,3.00001e-9}};
+    const std::vector<IalInterfaceSegment> edges{{0,1,{1e-6,1e-6}}};
+    const auto geometry = buildIalInterfaceGeometry(xy, edges);
+    REQUIRE(geometry.at(1).onInterface);
+    CHECK(geometry.at(1).distance_m == 0);
+    CHECK_FALSE(geometry.at(2).onInterface);
+    CHECK(geometry.at(2).distance_m > 0);
+}
+
 TEST_CASE("IALMob six SI partial derivatives match independent state perturbations", "[mobility][ialmob][jacobian]")
 {
     const std::array<Real IalMobilityState::*,6> fields{
@@ -162,6 +173,43 @@ TEST_CASE("IALMob element nine potential columns match live Fermi and Boltzmann 
         CHECK(r.electron.value<=r.electronLowField.value);
         CHECK(r.hole.value<=r.holeLowField.value);
     }
+}
+
+TEST_CASE("STI PartialLayer corner mobility differentiates vertex normals", "[mobility][ialmob][jacobian]")
+{
+    const IalMobility electron(IalMobility::siliconDefaults(true), true);
+    const IalMobility hole(IalMobility::siliconDefaults(false), false);
+    const std::array<const IalMobility*,3> electrons{&electron,&electron,&electron}, holes{&hole,&hole,&hole};
+    auto g = geometry();
+    g.interfaceDistance_m = {};
+    g.useVertexOppositeEdgeNormals = true;
+    g.touchesEffectiveElectrode = true;
+    g.interfaceTakesPrecedence = true;
+    IalElementMobilityOptions options;
+    options.highField = true;
+    std::array<IalElementVertexState,3> state{};
+    for (std::size_t i = 0; i < state.size(); ++i) {
+        state[i].potential_V = .12 + .017*i;
+        state[i].electronQf_V = .005*i;
+        state[i].holeQf_V = .04 - .003*i;
+        state[i].donors_m3 = 1e23;
+    }
+    populate(state, false);
+    const auto actual = evaluateIalElementMobility(g, state, electrons, holes, options);
+    g.useVertexOppositeEdgeNormals = false;
+    const auto legacy = evaluateIalElementMobility(g, state, electrons, holes, options);
+    CHECK(std::abs(actual.holeLowField.value - legacy.holeLowField.value) > 1e-6);
+    g.useVertexOppositeEdgeNormals = true;
+    constexpr Real step = 5e-7;
+    auto plus = state, minus = state;
+    plus[1].potential_V += step;
+    minus[1].potential_V -= step;
+    populate(plus, false);
+    populate(minus, false);
+    const auto a = evaluateIalElementMobility(g, plus, electrons, holes, options);
+    const auto b = evaluateIalElementMobility(g, minus, electrons, holes, options);
+    CHECK(actual.hole.derivative[3] == Catch::Approx((a.hole.value - b.hole.value)/(2*step))
+        .epsilon(2e-5).margin(1e-10));
 }
 
 TEST_CASE("IALMob element rejects malformed support and preserves zero-drive limit", "[mobility][ialmob][jacobian]")

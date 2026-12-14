@@ -221,6 +221,36 @@ class OrchestratorTests(unittest.TestCase):
         _, rows = read_plt_document((self.root / stage["current_file"]).read_text())
         self.assertEqual([row["time"] for row in rows], [0., 1.])
 
+    def test_plot_when_uses_inner_voltage_on_first_accepted_point(self):
+        from vela_sdevice.orchestrator.outputs import OutputPublisher
+
+        stage = {"vtu_write": {"series": [], "after_stage": [], "per_accepted_step": False, "voltage_events": [
+            {"contact": "drain", "voltage_V": 0.0195, "ascending": True, "file": "before_0000_des.vtu"},
+            {"contact": "drain", "voltage_V": 0.0198, "ascending": True, "file": "between_0000_des.vtu"},
+        ]}}
+        plan = {"stages": [stage], "outputs": {
+            "plot_final_only": False, "final_vtu": "final.vtu", "pvd": "series.pvd"}}
+        publisher = OutputPublisher(self.root, self.root, SimpleNamespace(stage_plan=plan))
+
+        def accepted(point, outer, inner):
+            fields = {"PointIndex": point, "t": outer / 0.05, "drain_OuterVoltage_V": outer,
+                      "drain_InnerVoltage_V": inner}
+            text = "".join(f'<DataArray type="Float64" Name="{name}">{value}</DataArray>'
+                           for name, value in fields.items())
+            (self.root / f"stage00_{point:04d}.vtu").write_text(f"<VTKFile>{text}</VTKFile>")
+
+        accepted(0, 0.02, 0.019675)
+        publisher._publish_fields(0, stage, final=False)
+        self.assertTrue((self.root / "before_0000_des.vtu").exists())
+        self.assertFalse((self.root / "between_0000_des.vtu").exists())
+        accepted(1, 0.04, 0.03945)
+        publisher._publish_fields(0, stage, final=False)
+        selected = (self.root / "between_0000_des.vtu").read_text()
+        self.assertIn('Name="PointIndex">1<', selected)
+        accepted(2, 0.05, 0.04937)
+        publisher._publish_fields(0, stage, final=True)
+        self.assertEqual((self.root / "between_0000_des.vtu").read_text(), selected)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="vela-orchestrator-")
         self.root = Path(self.temp.name)

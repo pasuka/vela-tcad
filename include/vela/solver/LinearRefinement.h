@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <type_traits>
 
 namespace vela::linear_refinement {
@@ -27,12 +28,13 @@ using Defect = BasicDefect<double>;
 
 // Opt-in forensic export. Never changes a direction or a convergence decision.
 // The caller owns an isolated output directory; each system gets a fresh child.
-inline void exportFailedSystem(const vela::SparseMatrixd& matrix,
-                               const vela::VectorXd& rhs,
-                               const vela::VectorXd& direction,
-                               const vela::VectorXd& rowScale,
-                               const vela::VectorXd& columnScale,
-                               const Defect& defect) {
+template<class Scalar>
+void exportFailedSystem(const Eigen::SparseMatrix<Scalar>& matrix,
+                        const std::type_identity_t<Eigen::Matrix<Scalar, Eigen::Dynamic, 1>>& rhs,
+                        const std::type_identity_t<Eigen::Matrix<Scalar, Eigen::Dynamic, 1>>& direction,
+                        const std::type_identity_t<Eigen::Matrix<Scalar, Eigen::Dynamic, 1>>& rowScale,
+                        const std::type_identity_t<Eigen::Matrix<Scalar, Eigen::Dynamic, 1>>& columnScale,
+                        const BasicDefect<Scalar>& defect) {
     const char* root = std::getenv("VELA_BORDERED_FAILURE_DUMP");
     if (!root || !*root) return;
     static std::atomic<unsigned long> sequence{0};
@@ -47,12 +49,12 @@ inline void exportFailedSystem(const vela::SparseMatrixd& matrix,
     v.exceptions(std::ios::badbit | std::ios::failbit);
     a << "%%MatrixMarket matrix coordinate real general\n"
       << matrix.rows() << ' ' << matrix.cols() << ' ' << matrix.nonZeros() << '\n'
-      << std::setprecision(17);
+      << std::setprecision(std::numeric_limits<Scalar>::max_digits10);
     for (int col=0; col<matrix.outerSize(); ++col)
-        for (vela::SparseMatrixd::InnerIterator e(matrix,col); e; ++e)
+        for (typename Eigen::SparseMatrix<Scalar>::InnerIterator e(matrix,col); e; ++e)
             a << e.row()+1 << ' ' << e.col()+1 << ' ' << e.value() << '\n';
     v << "index,rhs,direction,row_scale,column_scale,defect,backward_error\n"
-      << std::setprecision(17);
+      << std::setprecision(std::numeric_limits<Scalar>::max_digits10);
     for (Eigen::Index i=0; i<rhs.size(); ++i)
         v << i << ',' << rhs[i] << ',' << direction[i] << ',' << rowScale[i]
           << ',' << columnScale[i] << ',' << defect.values[i] << ','

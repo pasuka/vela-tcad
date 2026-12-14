@@ -17,6 +17,20 @@ struct ExtendedIalPopulationContinuity {
     std::array<ExtendedVector, 2> currentDerivative;
 };
 
+/// Unconstrained terms in particles/(m s), in electron then hole row order.
+struct ExtendedContinuityTerms {
+    ExtendedVector flux, absoluteFlux, recombination, avalanche;
+    // Optional conservative transport derivative for contact rows, with no sources.
+    ExtendedSparseMatrix contactFluxJacobian;
+};
+
+struct ExtendedIalPopulationFields {
+    // Node samples formed with the respective transport and avalanche measures.
+    ExtendedVector mobilityArea, avalancheArea;
+    std::array<ExtendedVector, 2> mobilityIntegral, avalancheIntegral;
+    std::array<std::array<ExtendedVector, 2>, 2> currentIntegral;
+};
+
 using ExtendedContactCurrents = std::map<std::string, std::array<long double, 2>>;
 
 struct ExtendedRecombinationSupport {
@@ -45,6 +59,9 @@ ExtendedIalPopulationContinuity assembleExtendedIalPopulationContinuity(
     std::span<const long double> externalCouples = {},
     const ExtendedIalTransportMeasures* measures = nullptr,
     ExtendedContactCurrents* allContacts = nullptr, bool omitAvalancheDerivatives = false,
-    std::size_t assemblyThreads = 1);
+    std::size_t assemblyThreads = 1,
+
+    ExtendedContinuityTerms* terms = nullptr,
+    ExtendedIalPopulationFields* fields = nullptr);
 
 } // namespace vela

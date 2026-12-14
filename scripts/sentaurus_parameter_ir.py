@@ -61,14 +61,14 @@ _NUMBER_RE = re.compile(
 # ``Material = "Silicon" {`` / ``Region = "drift" {``.  The trailing brace may
 # sit on the following line.
 _SCOPE_HEADER_RE = re.compile(
-    r"""^(?P<kind>Material|Region|MaterialInterface|RegionInterface)
+    r"""^(?P<kind>Material|Region|MaterialInterface|RegionInterface|Electrode)
          \s*=\s*"(?P<name>[^"]*)"\s*(?P<brace>\{)?\s*$""",
     re.VERBOSE)
 
 # ``Bandgap``/``ConstantMobility:``/``Auger * coefficients:``/
 # ``QuantumPotentialParameters "theta_zero" {``.
 _SECTION_HEADER_RE = re.compile(
-    r"""^(?P<name>[A-Za-z_][A-Za-z0-9_]*)
+    r"""^(?P<name>[A-Za-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*)
          (?:\s*"(?P<variant>[^"]*)")?
          (?P<comment>\s*\*[^{]*?)?
          \s*(?P<colon>:)?
@@ -828,6 +828,7 @@ _SCOPE_KINDS = {
     "Material": "material",
     "Region": "region",
     "MaterialInterface": "material_interface",
+    "Electrode": "electrode",
     "RegionInterface": "region_interface",
 }
 

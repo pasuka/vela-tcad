@@ -285,6 +285,9 @@ python -m vela_sdevice.deck_emit --ir execution_ir.json --mesh-qualification mes
   C4 `shrink_factor` 保留 Decrement 除数；runner deck `shrink_factor=1/Decrement`。
   零电压跨度变为单点平衡并记录 W211。
 - Plot/CurrentPlot 的 Time 范围展开后取排序去重并集；`vtk_bias_points` 保证电压必经点，C4 记录写出选择和全局 plot 序号。
+- `Quasistationary` 电压扫描内的 `Plot(FilePrefix="…" when(Contact="…" Voltage=…) NoOverwrite)`
+  使用被扫接触的器件侧电压。在第一个达到条件的接受点写出快照，不增加强制落点。
+  串联电阻存在时，器件侧电压和外部供电电压分开记录。
   Current 目标要求先 `Set("<contact>" mode current)`，使用 `voltage_to_current`；达到后，
   WP5 必须将实测接触电压传给 `rebase_stage`。sidecar 的
   `sweep.voltage_to_current.max_inner_voltage_step_V` 可调整该段的求根电压步长基准。
@@ -389,6 +392,49 @@ runner 以 ASCII 暂存名读写输入与运行日志，编排器在段结束后
 `--check` 通过表示输入、网格、材料和 stage/deck gates 通过。通用材料入口可用
 `--default-par PAR` 指定经过核对的材料默认库，例如包含原生 PolySi 材料块的 PAR。
 CMD 的 `File{Parameter}` 中的显式系数优先，材料报告记录默认库的文件和哈希。
+对启用 `Mobility(Enormal)` 的输运材料，`EnormalDependence` 的电子和空穴系数分别传入
+Enhanced Lombardi 求解模型。材料报告记录源值和单位转换。
+
+对二维、300 K、PhuMob/Enormal/GradQuasiFermi 算例，`ElementVolumeAvalanche` 和
+`RefDens_eGradQuasiFermi_EparallelToInterface_HFS`、`RefDens_hGradQuasiFermi_EparallelToInterface_HFS`
+使用 PhuMob 单元输运和 Van Overstraeten SG 单元雪崩源。截断体积只用于雪崩源积分。
+HFS 按载流子密度混合准费米梯度与半导体/绝缘体界面切向电场。保留接触电场选项的优先级。
+binary64 电压扫支持耦合准费米入口和经典 Boltzmann 浓度入口。浓度入口可通过
+sidecar 的 `solver.state_variables: "potential_density"`、
+`solver.primary_variable_coordinates: "unit"` 及 `solver.coupled_operator: "legacy"` 选择。
+浓度入口使用 `quasi_fermi_reference: "none"`、`quasi_fermi_update_limit_V: 0`
+和 `continuity_row_scaling.enabled: false`。载流子逐行和全局连续性验收可继续启用。
+Sentaurus 逐点对应性需单独验证。
+扩展精度 PhuMob 单元算子也支持这两项计算。带 `ExtendedPrecision` 的通用 CMD
+仍需扩展精度的材料与偏压数据、联动金属边界和 Newton 连续性验收。`--check` 输出的
+`arithmetic.frontend_input_check` 列出每段所需的扩展精度输入和算子。
+对这个组合启用 `Extrapolate` 时，预测初值未通过验收后会在同一个目标电压用上一个
+已接受状态重试一次，再交给原步长控制。重试使用相同的 Newton 与守恒验收门槛。
+
+带显式金属网格的二维电压扫描可用 `--ideal-metal metal.json` 选择等势近似。
+配置的 `work_functions_eV` 按导体材料名指定绝对功函数，`corner_priority` 按区域名指定
+功函数冲突处的优先级，越靠后优先级越高。每个连通金属区域必须连到单个端口，多个区域
+可以共享一个端口。金属/半导体使用 Ohmic 条件，金属/介质使用与对应端口电压联动的
+电势条件。`ideal_metal.json` 和运行清单记录投影结果。求解限于 binary64 电压扫描。
+
+`sd-sim device.cmd --check --finite-metal metal.json` 验收二维原始导体网格。
+`metal.json` 的 `materials` 以导入后的材料名为键，每项给出
+`resistivity_273K_ohm_cm`、`temperature_coefficient_per_K`、
+`temperature_coefficient2_per_K2`、`work_function_eV`，并在 `sources` 中逐项注明来源。
+可以用十进制字符串保留材料卡的数值。输入验收保留原始顶点与金属三角形，
+在 `finite_metal.json` 输出连通支路、焊盘、界面边及所属单元。多个支路可以连接同一焊盘端口。
+直接运行时，STI 扩展精度路径保留导体网格，并将金属电势差与器件和串阻方程联合求解。
+每个求解阶段的 `stageNN.csv.metal.jsonl` 逐接受点记录外压、焊盘电压、
+焊盘总电流、金属最大压降和各支路的电流与守恒残差。
+固定偏置可驱动直接连接半导体的端子。该端子的焊盘电流字段为空，
+端子总电流由半导体通量给出。有限金属串阻需要对应的金属焊盘。
+设置 `VELA_BORDERED_FAILURE_DUMP` 为诊断输出目录后，扩展精度线性验收失败时
+会记录未缩放的 Jacobian、RHS、Newton 方向、缩放系数和逐行误差。
+金属/介质转角处存在不同功函数时，用可选的 `corner_priority` 指定原始金属区域的优先级，
+越靠后优先级越高。运行清单分别记录拓扑验收和已完成的求解阶段。
+
+可通过 `--equilibrium-seed STATE.h5` 暖启动首个 binary64 `Coupled { Poisson Electron Hole }`
+平衡阶段。实际求解时 runner 检查状态的网格及电势原点，并重新执行耦合求解。
 
 | 输入 | 当前行为 | 限制/证据 |
 | --- | --- | --- |
@@ -484,11 +530,27 @@ WP12 发现的日志覆盖缺口已修复，并以真实 runner 日志核对 min
 电极、IALMob/HFS 系数和 PAR 哈希。检查记录位于 `slot_ialmob_binding.json`。
 在显式绑定的 SLOT BVDS 中，同时出现的 `AvalDensGradQF` 和
 `ElementVolumeAvalanche` 由已核对的参考配置提供离散化，并记录在绑定报告中。
-通用入口仍拒绝这两个选项。
+`IALMob(AutoOrientation)` 在显式绑定中按同名的 `100`、`110`、`111` 参数块
+逐套核对并保留原始系数。显式 `AvalDensGradQF` 要求绑定 IALMob 密度梯度
+雪崩源。绑定的 `ElementVolumeAvalanche` 要求独立的截断体积文件，单独保存原
+输运单元体积。通用入口仍要求与对应网格、接触和求解配置完成绑定。
 `--check` 可检查生成的各阶段；`ExtendedPrecision` 求解仍受完整精度能力检查。
 `--check-arithmetic-input` 还会调用扩展构建的 C++ 输入审计。报告按来源列出
 TDR 回环数据、实际绑定的网格和掺杂、阶段十进制控制及已接入的材料派生输入。
 该入口止于输入审计。
+STI 关断 BV 可通过专用 `sti_ialmob` sidecar 绑定。它核对 CMD 引用的 Grid
+与 Parameter 的 SHA-256，读取 PAR 的三套 `AutoOrientation` 晶向参数，并绑定
+投影网格对应的输运几何、裁剪雪崩面积和边耦合系数。输运几何声明
+`"surface_rule": "sti_partial_layer"`。Si/SiO₂ 零距离三角形的低场法向按顶点的对边计算。
+使用 `--ideal-metal` 指定金属功函数，配合 `--doping-mode reported` 读取本算例已核对的
+TDR 施主与受主浓度。该入口使用 extended80、unit scaling 和电势加浓度未知量，
+由同一个内压驱动漏极及其绝缘金属边界，串联电阻方程使用硅侧的漏极电流。
+边耦合和雪崩面积文件必须与输入网格对应。
+
+使用 `--finite-metal metal.json` 和 `--vela-config pp2574_des.vela.json` 运行原生金属关断 BV。
+串阻使用焊盘反力电流。投影网格提供硅侧输运几何，金属支路保留独立电势差。
+`AvalFlatElementExclusion=1.5` 在此入口记录为 W102，尚未执行平坦单元排除。
+参见 [STI LDMOS 关断 BV 回归](../tests/regression/README.md#sti-ldmos-off-state-bv)。
 
 ### 掺杂来源判定
 
@@ -660,7 +722,7 @@ Vela 替换：器件 plot `.tdr` → `.vtu`；`.sav` → `.h5`；另生成 `<plo
 | E103 | fatal | 1 | `Tcl block '!( ... )!' is not supported` | `!(` … `)!` |
 | E104 | fatal | 1 | `Syntax error: {detail}` | 括号不匹配、未知段名、非法赋值 |
 | E105 | fatal | 1 | `Section '{name}' is not supported` | `System{}`、`Device{}`、`Optics{}`、`Transient`（段级） |
-| E106 | fatal | 1 | `Physics model '{key}' is not supported` | `IALMob`、`Thermodynamic`、`Hydrodynamic`、`eTemperature`、`hQuantumPotential`、非均匀 `FixedCharge` 以外的 `Trap(s)`、`Okuto/Lackner/UniBo` |
+| E106 | fatal | 1 | `Physics model '{key}' is not supported` | `IALMob` 需要有效的几何绑定。`hQuantumPotential`、`Okuto` 不在当前 STI BV 入口内。`Thermodynamic`、`Hydrodynamic`、`eTemperature`、`Lackner` 和 `UniBo` 仍会触发此错误。 |
 | E107 | fatal | 1 | `Physics token '{text}' is not recognised` | 未知模型名/占位符 |
 | E108 | fatal | 1 | `Electrode attribute '{kw}' is not supported` | Table 206 中未映射属性（`Charge= Current= DistResist EqOhmic Neumann AreaFactor≠1 Material=…(N=|P=)`） |
 | E109 | fatal | 1 | `Solve statement '{text}' is not supported` | `System(...)`、`Transient`、`ACCoupled`、`Plugin`、`Continuation`、`Unset`、`Set` 非 `mode current` |
@@ -670,7 +732,7 @@ Vela 替换：器件 plot `.tdr` → `.vtu`；`.sav` → `.h5`；另生成 `<plo
 | E113 | fatal | 1 | `Effective Physics model sets differ between semiconductor regions: {detail}` | 作用域展开后不一致 |
 | E114 | fatal | 1 | `Grid file '{name}' has an unsupported extension (expected .tdr or .grd)` | |
 | E115 | fatal | 1 | `Command file cannot be decoded as UTF-8/ASCII text or is empty` | |
-| E116 | fatal | 1 | `Coupled equation '{name}' is not supported` | `Contact Circuit Temperature eTemperature hTemperature hQuantumPotential` |
+| E116 | fatal | 1 | `Coupled equation '{name}' is not supported` | `Contact Circuit Temperature eTemperature hTemperature`，以及 `hQuantumPotential` |
 | E117 | fatal | 1 | `Electrode Name=Regexp(...) is not supported` | |
 | E118 | fatal | 1 | `Math keyword '{kw}' is unknown or unsupported` | 如 `Cylindrical`、`AvalFlatElementExclusion`、`RhsAndUpdateConvergence` |
 | E119 | fatal | 1 | `Coupled option '{kw}' is unsupported` | 如 `CheckRhsAfterUpdate` |

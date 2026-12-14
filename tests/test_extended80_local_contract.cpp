@@ -9,17 +9,21 @@
 #include "vela/equation/IalPopulationContinuity.h"
 #include "vela/equation/ExtendedBoltzmannMaterials.h"
 #include "vela/equation/ExtendedAveragePoissonGeometry.h"
+#include "vela/equation/ExtendedMetalConductivity.h"
+#include "vela/equation/ExtendedMetalDevice.h"
 #include "vela/simulation/ConfigParsing.h"
 #include "vela/equation/ExtendedPopulationDevice.h"
 #include "vela/equation/ExtendedPhuMobPopulation.h"
 #include "vela/solver/ExtendedSparseLu.h"
 #include "vela/solver/ExtendedBoltzmannColdStart.h"
 #include "vela/solver/ExtendedFixedBiasNewton.h"
+#include "vela/solver/ContinuityClosureMetric.h"
 #include "vela/solver/DensityUpdateConvergence.h"
 #include "vela/solver/LinearRefinement.h"
 #include "vela/solver/PopulationState.h"
 #include "vela/io/MeshReader.h"
 #include "vela/io/StateIdentity.h"
+#include "vela/material/SemiconductorArithmetic.h"
 #include "vela/physics/IalMobilityJson.h"
 #include "vela/physics/ExtendedPhuMobEvaluation.h"
 #include "vela/physics/MobilityModel.h"
@@ -188,6 +192,37 @@ TEST_CASE("Automatic normalization retains native input precision", "[extended80
     CHECK(arithmeticThermalVoltageForInputs(300., refs) == scales.arithmeticValues().V0);
     CHECK(scales.V0() == thermalVoltageForInputs(300., refs));
     CHECK(scales.arithmeticValues().V0 != static_cast<long double>(scales.V0()));
+}
+
+TEST_CASE("A wide terminal voltage drives both equipotential metal interfaces", "[extended80][sti_bv]") {
+    DeviceMesh mesh;
+    for (Index i = 0; i < 3; ++i)
+        mesh.addNode(Node{i, static_cast<Real>(i), 0.});
+    for (const auto& [name, node] : std::array<std::pair<const char*, Index>, 2>{
+             {{"branch_a", 0}, {"branch_b", 1}}}) {
+        Contact contact;
+        contact.name = name;
+        contact.node_ids = {node};
+        mesh.addContact(contact);
+    }
+    ExtendedEquilibriumMaterials material;
+    material.intrinsic = ExtendedVector::Zero(3);
+    material.intrinsic[2] = 1.L;
+    ExtendedOhmicTargets targets{{std::nullopt, std::nullopt, 0.L},
+                                 ExtendedVector::Zero(3), ExtendedVector::Zero(3)};
+    const std::array<ExtendedMetalBoundary, 2> bindings{{
+        {"branch_a", "drain", 1.L}, {"branch_b", "drain", 1.L + low}}};
+    applyExtendedMetalBoundaries(targets, mesh, material, bindings, {{"drain", 1.L + 2 * low}}, .025L);
+    CHECK(targets.potential[0] == 2 * low / .025L);
+    CHECK(targets.potential[1] == low / .025L);
+    CHECK(targets.potential[2] == 0.L);
+    applyExtendedMetalBoundaries(targets, mesh, material, bindings, {{"drain", 1.L}}, .025L);
+    CHECK(targets.potential[0] == 0.L);
+    CHECK(targets.potential[1] == -low / .025L);
+    CHECK_THROWS(applyExtendedMetalBoundaries(targets, mesh, material, bindings, {}, .025L));
+    material.intrinsic[1] = 1.L;
+    CHECK_THROWS(applyExtendedMetalBoundaries(targets, mesh, material, bindings, {{"drain", 2.L}}, .025L));
+    CHECK(targets.potential[0] == 0.L);
 }
 
 TEST_CASE("Imported decimal coordinate survives inside the mesh and its edge length", "[extended80]") {
@@ -518,6 +553,85 @@ TEST_CASE("Wide Poisson constraints preserve the parsed contact through assembly
     }
 }
 
+TEST_CASE("Native metal contacts preserve external avalanche boundaries", "[extended80]") {
+    DeviceMesh mesh;
+    for (const auto node : {Node{0, 0, 0}, Node{1, 1, 0}, Node{2, 0, 1}, Node{3, 1, 1}})
+        mesh.addNode(node);
+    mesh.addRegion(Region{0, "silicon", "Si", {0, 1}});
+    mesh.addCell(Cell{0, CellType::Tri3, 0, {0, 1, 2}});
+    mesh.addCell(Cell{1, CellType::Tri3, 0, {1, 3, 2}});
+    mesh.addContact(Contact{0, "source", 0, {0, 1, 3}, {{0, 1}, {1, 3}}});
+    mesh.buildEdges();
+    BoxGeometryBuilder::Options geometry;
+    geometry.poissonPermittivityPolicy = BoxGeometryBuilder::PoissonPermittivityPolicy::CellMaterial;
+    mesh.buildBoxGeometry(geometry);
+
+    const auto legacy = prepareExtendedPhuMobMesh(mesh, 1);
+    REQUIRE(legacy.cells.size() == 2);
+    CHECK(legacy.cells[1].geometry.touchesContact);
+    CHECK_FALSE(legacy.cells[1].geometry.touchesExternalElectrode.has_value());
+
+    const std::array<std::array<Index, 2>, 1> metalEdges{{{3, 1}}};
+    const auto nativeAvalancheCells = detail::cellsOnNativeExternalElectrodes(mesh, metalEdges);
+    REQUIRE(nativeAvalancheCells.size() == 2);
+    CHECK(nativeAvalancheCells[0]);
+    CHECK_FALSE(nativeAvalancheCells[1]);
+
+    const auto electrodes = detail::nativeElectrodeAdjacency(mesh, metalEdges);
+    CHECK(electrodes.edgeCells == nativeAvalancheCells);
+    REQUIRE(electrodes.vertexCells.size() == 2);
+    CHECK(electrodes.vertexCells[0]);
+    CHECK(electrodes.vertexCells[1]); // Vertex 1 is on the original electrode.
+
+    // The same contact label can contain projected internal metal edges.
+    // A contact attached solely to those edges qualifies no silicon cells.
+    const std::array<std::array<Index, 2>, 2> allMetalEdges{{{0, 1}, {3, 1}}};
+    const auto internal = detail::nativeElectrodeAdjacency(mesh, allMetalEdges);
+    CHECK(internal.edgeCells == std::vector<bool>(2));
+    CHECK(internal.vertexCells == std::vector<bool>(2));
+
+    ExtendedPhuMobMeshOptions options;
+    options.metalInterfaceEdges = metalEdges;
+    const auto native = prepareExtendedPhuMobMesh(mesh, 1, options);
+    REQUIRE(native.cells.size() == 2);
+    CHECK(native.cells[0].geometry.touchesExternalElectrode == true);
+    CHECK(native.cells[1].geometry.touchesExternalElectrode == false);
+    CHECK(native.cells[1].geometry.touchesExternalElectrodeVertex == true);
+    CHECK(native.cells[1].geometry.touchesContact);
+    CHECK(native.electrodeOwner == legacy.electrodeOwner);
+}
+
+TEST_CASE("Native PhuMob projects the silicon oxide gradient at an internal metal corner", "[extended80]") {
+    DeviceMesh mesh;
+    for (const auto node : {Node{0, 0, 0}, Node{1, 1, 0}, Node{2, 0, 1},
+                            Node{3, 1, 1}, Node{4, -1, 0}})
+        mesh.addNode(node);
+    mesh.addRegion(Region{0, "silicon", "Si", {0, 1}});
+    mesh.addRegion(Region{1, "oxide", "SiO2", {2}});
+    mesh.addCell(Cell{0, CellType::Tri3, 0, {0, 1, 2}});
+    mesh.addCell(Cell{1, CellType::Tri3, 0, {0, 2, 4}});
+    mesh.addCell(Cell{2, CellType::Tri3, 1, {1, 3, 2}});
+    mesh.addContact(Contact{0, "projected_metal", 0, {0, 1}, {{0, 1}}});
+    mesh.buildEdges();
+    BoxGeometryBuilder::Options geometry;
+    geometry.poissonPermittivityPolicy = BoxGeometryBuilder::PoissonPermittivityPolicy::CellMaterial;
+    mesh.buildBoxGeometry(geometry);
+
+    const std::array<std::array<Index, 2>, 1> metalEdges{{{0, 1}}};
+    ExtendedPhuMobMeshOptions options;
+    options.metalInterfaceEdges = metalEdges;
+    const auto support = prepareExtendedPhuMobMesh(mesh, 1, options);
+    const auto& corner = support.cells.at(0).geometry;
+    CHECK(corner.touchesContact);
+    CHECK(corner.touchesExternalElectrode == false);
+    CHECK(corner.touchesExternalElectrodeVertex == false);
+    // The oxide edge (1,2) has tangent (-1,1). The removed metal edge (0,1)
+    // must not become a second tangent that cancels the projected gradient.
+    constexpr std::array<long double, 4> expected{.5L,-.5L,-.5L,.5L};
+    for (std::size_t k = 0; k < expected.size(); ++k)
+        CHECK(std::abs(corner.partialLayerGradient[k] - expected[k]) < 1e-15L);
+}
+
 TEST_CASE("Population avalanche keeps the sign of a sub-binary64 quasi-Fermi gradient",
           "[extended80]") {
     using Dual = detail::BasicTri3LocalForwardDual<ArithmeticReal>;
@@ -715,34 +829,138 @@ TEST_CASE("Extended fixed-bias Newton retains the direction and rejects an exhau
     CHECK(incomplete.failure.find("iteration budget") != std::string::npos);
 }
 
-TEST_CASE("Extended resistor corrector accepts a coupled wide update and preserves its parent",
-          "[extended80]") {
+TEST_CASE("A wide fixed-bias point requires physical acceptance in addition to a small update",
+          "[extended80][sti_bv]") {
     ExtendedPopulationState seed;
     seed.coordinates = ExtendedVector::Ones(3);
+    const auto assemble = [](const ExtendedPopulationState& point) {
+        ExtendedPopulationDeviceSystem frame;
+        frame.residual = point.coordinates - ExtendedVector::Constant(3, 1.L + low);
+        frame.jacobian.resize(3, 3);
+        frame.jacobian.setIdentity();
+        frame.electronFree = {true};
+        frame.holeFree = {true};
+        return frame;
+    };
+    ExtendedFixedBiasNewtonConfig config{1, 1, 1, 1.L, 1e-10L, 1e-8L, {}, {}, true};
+    config.physicalAcceptance = [](const auto&) { return false; };
+    const auto rejected = solveExtendedFixedBiasNewton(seed, config, assemble);
+    CHECK_FALSE(rejected.converged);
+    CHECK(rejected.updates == 1);
+    CHECK(rejected.failure == "extended fixed-bias physical acceptance failed");
+    config.physicalAcceptance = [](const auto& frame) { return frame.residual.isZero(0.L); };
+    CHECK(solveExtendedFixedBiasNewton(seed, config, assemble).converged);
+}
+
+TEST_CASE("Density-referenced line search keeps the original residual certification",
+          "[extended80][sti_soa]") {
+    ExtendedPopulationState seed;
+    seed.coordinates = ExtendedVector::Ones(3);
+    seed.coordinates[2] = 1e-13L;
+    const auto assemble = [](const ExtendedPopulationState& point) {
+        const auto displacement = point.coordinates[0] - 1.L;
+        ExtendedPopulationDeviceSystem frame;
+        frame.residual = point.coordinates - (ExtendedVector(3) << 1.L + 1e-6L, 1.L, 1e-13L).finished();
+        frame.residual[2] += 10.L * displacement * displacement;
+        frame.jacobian.resize(3, 3);
+        frame.jacobian.setIdentity();
+        frame.jacobian.coeffRef(2, 0) = 20.L * displacement;
+        frame.electronFree = {true};
+        frame.holeFree = {true};
+        return frame;
+    };
+    ExtendedFixedBiasNewtonConfig config{1, 0, 1, 1.L, 1e-10L, 1e-8L, {}, {}, true};
+    CHECK(solveExtendedFixedBiasNewton(seed, config, assemble).updates == 0);
+    config.lineSearchUsesDensityReferences = true;
+    const auto fullStep = solveExtendedFixedBiasNewton(seed, config, assemble);
+    REQUIRE(fullStep.converged);
+    CHECK(fullStep.acceptedAlpha == 1.L);
+    CHECK(fullStep.scaledResidual > 1.L);
+    config.scaledResidualTolerance = 1e-12L;
+    CHECK_FALSE(solveExtendedFixedBiasNewton(seed, config, assemble).converged);
+}
+
+TEST_CASE("A certified equilibrium seed must satisfy the original wide equations", "[extended80][sti_soa]") {
+    ExtendedPopulationState seed;
+    seed.coordinates = ExtendedVector::Ones(3);
+    const auto assemble = [](const ExtendedPopulationState& point) {
+        ExtendedPopulationDeviceSystem frame;
+        frame.residual = point.coordinates - ExtendedVector::Ones(3);
+        frame.jacobian.resize(3, 3);
+        frame.jacobian.setIdentity();
+        frame.electronFree = {true};
+        frame.holeFree = {true};
+        return frame;
+    };
+    ExtendedFixedBiasNewtonConfig config{1, 1, 1, 1.L, 1e-10L, 1e-8L, {}, {}, true};
+    config.scaledResidualTolerance = 1e-12L;
+    const auto exact = solveExtendedFixedBiasNewton(seed, config, assemble);
+    REQUIRE(exact.converged);
+    CHECK(exact.certifiedSeed);
+    CHECK(exact.updates == 0);
+    CHECK(exact.factoredDimension == 0);
+    auto inaccurate = seed;
+    inaccurate.coordinates[1] += 1e-5L;
+    const auto corrected = solveExtendedFixedBiasNewton(inaccurate, config, assemble);
+    CHECK_FALSE(corrected.certifiedSeed);
+    CHECK(corrected.updates == 1);
+    config.physicalAcceptance = [](const auto&) { return false; };
+    const auto blocked = solveExtendedFixedBiasNewton(seed, config, assemble);
+    CHECK_FALSE(blocked.converged);
+    CHECK_FALSE(blocked.certifiedSeed);
+}
+
+TEST_CASE("Continuity closure retains wide relative and absolute gate decisions", "[extended80][sti_bv]") {
+    const auto relative = evaluateContinuityClosureMetric(1.L + low, 1.L, .5L, low / 2, 0.L);
+    CHECK(relative.relative);
+    CHECK(relative.mismatch == low);
+    CHECK_FALSE(relative.satisfied);
+    const auto absolute = evaluateContinuityClosureMetric(low, 0.L, .5L, 0.L, low);
+    CHECK_FALSE(absolute.relative);
+    CHECK(absolute.satisfied);
+    CHECK_FALSE(evaluateContinuityClosureMetric(low, 0.L, .5L, 0.L, low / 2).satisfied);
+}
+
+TEST_CASE("Extended resistor corrector accepts a coupled wide update and preserves its parent",
+          "[extended80]") {
+    const bool linkedMetal = GENERATE(false, true);
+    const auto nodes = linkedMetal ? 2 : 1;
+    constexpr auto workFunctionOffset = .125L;
+    ExtendedPopulationState seed;
+    seed.coordinates = ExtendedVector::Ones(3 * nodes);
+    if (linkedMetal)
+        seed.coordinates[1] -= workFunctionOffset;
     seed.supplyBias_V = low;
-    const auto assemble = [](const ExtendedPopulationState& state) {
+    const auto assemble = [=](const ExtendedPopulationState& state) {
         ExtendedSeriesResistorFrame frame;
-        frame.device.residual = state.coordinates - ExtendedVector::Ones(3);
+        frame.device.residual = state.coordinates - ExtendedVector::Ones(3 * nodes);
         frame.device.residual[0] -= state.deviceBias_V;
-        frame.device.jacobian.resize(3, 3);
+        frame.device.jacobian.resize(3 * nodes, 3 * nodes);
         frame.device.jacobian.setIdentity();
-        frame.device.electronFree = {true};
-        frame.device.holeFree = {true};
-        frame.device.voltageDerivative = ExtendedVector::Zero(3);
+        frame.device.electronFree.assign(nodes, true);
+        frame.device.holeFree.assign(nodes, true);
+        frame.device.voltageDerivative = ExtendedVector::Zero(3 * nodes);
         frame.device.voltageDerivative[0] = -1;
-        frame.portDerivative = ExtendedVector::Zero(3);
+        if (linkedMetal) {
+            frame.device.residual[1] += workFunctionOffset - state.deviceBias_V;
+            frame.device.voltageDerivative[1] = -1;
+            frame.device.electronFree[1] = frame.device.holeFree[1] = false;
+        }
+        frame.portDerivative = ExtendedVector::Zero(3 * nodes);
         frame.portDerivative[0] = 1;
         frame.current_A_per_um = state.coordinates[0] - 1;
         return frame;
     };
     const ExtendedFixedBiasNewtonConfig config{1, 0, 1, 1.L, 1e-10L, 1e-8L, {}, {}, false};
-    const ExtendedSeriesResistorNewtonConfig circuit{3.L, low, 0.025852L, 1, 1, true};
+    const ExtendedSeriesResistorNewtonConfig circuit{3.L, low, 0.025852L, static_cast<std::size_t>(nodes), 1, true};
     const auto result = solveExtendedSeriesResistorNewton(seed, config, circuit, assemble);
     REQUIRE(result.converged);
     CHECK(result.state.deviceBias_V == low / 4);
     CHECK(result.state.drainCurrent_A_per_um == low / 4);
     CHECK(result.state.coordinates[0] == 1 + low / 4);
-    CHECK(result.updateError.counts[3] == 1);
+    if (linkedMetal)
+        CHECK(result.state.coordinates[1] == 1 - workFunctionOffset + low / 4);
+    CHECK(result.updateError.counts[3] == nodes);
     CHECK(seed.deviceBias_V == 0);
     CHECK(seed.coordinates[0] == 1);
     auto distant = seed;
@@ -786,6 +1004,8 @@ TEST_CASE("Extended resistor restores the full tangent after an unprotected writ
     config.observeAcceptedUpdate = [&](const auto&, const ExtendedFixedBiasUpdateObservation& step) {
         recoveryUsed.push_back(step.usedRecoveryJacobian);
         protectedElectrons.push_back(step.protectedElectrons);
+        CHECK(step.current_A_per_um == 0.L);
+        CHECK(step.loadResidual_V == 0.L);
     };
     const ExtendedSeriesResistorNewtonConfig circuit{1.L, 1e-6L, 1.L, 1, 1, true};
     const auto result = solveExtendedSeriesResistorNewton(seed, config, circuit, assemble, recover);
@@ -879,6 +1099,15 @@ TEST_CASE("Extended AverageBox transfers coordinate low bits to Poisson and mobi
     const auto b = buildExtendedAveragePoissonGeometry(raised, material, 300.L);
     CHECK(a.chargeVolumes[0] == 0.25L);
     CHECK(b.chargeVolumes[0] > a.chargeVolumes[0]);
+    const auto global = buildExtendedAveragePoissonGeometry(flat, material, 300.L, {},
+        PoissonChargeVolumePolicy::Global);
+    const auto raisedGlobal = buildExtendedAveragePoissonGeometry(raised, material, 300.L, {},
+        PoissonChargeVolumePolicy::Global);
+    CHECK(global.edgeStiffness == a.edgeStiffness);
+    for (std::size_t node = 0; node < global.chargeVolumes.size(); ++node) {
+        CHECK(global.chargeVolumes[node] == 1.L / 6);
+        CHECK(raisedGlobal.chargeVolumes[node] > global.chargeVolumes[node]);
+    }
     DopingModel doping(3);
     doping.setNodeDoping(0, 1., 0.);
     PoissonScalingSpec spec;
@@ -891,6 +1120,13 @@ TEST_CASE("Extended AverageBox transfers coordinate low bits to Poisson and mobi
     CHECK(raisedPoisson.matrix().coeff(0, 1) < flatPoisson.matrix().coeff(0, 1));
     CHECK(raisedPoisson.rhs()[0] > flatPoisson.rhs()[0]);
     CHECK(raisedPoisson.mobileChargeWeight(0, b) > flatPoisson.mobileChargeWeight(0, a));
+    CHECK_THROWS_AS(flatPoisson.assemble(global), std::invalid_argument);
+    spec.poissonChargeVolumePolicy = PoissonChargeVolumePolicy::Global;
+    ArithmeticPoissonAssembler globalPoisson(flat, material, doping, {}, {}, {}, spec);
+    globalPoisson.assemble(global);
+    CHECK(globalPoisson.matrix().coeff(0, 1) == flatPoisson.matrix().coeff(0, 1));
+    CHECK(globalPoisson.rhs()[0] < flatPoisson.rhs()[0]);
+    CHECK(globalPoisson.mobileChargeWeight(0, global) < flatPoisson.mobileChargeWeight(0, a));
 }
 
 TEST_CASE("Extended transport CSV and material bindings preserve sub-binary64 input changes",
@@ -983,6 +1219,7 @@ TEST_CASE("IALMob shared-edge weights retain geometry input below a double ULP",
     bound->cells[1].cellId = 1;
     for (auto& cell : bound->cells)
         cell.geometry.vertexMeasure_m2 = {1,1,1};
+    bound->cells[0].geometry.vertexMeasure_m2[1] = std::nextafter(1., 2.);
     const auto shared = std::ranges::find_if(mesh.edges(), [](const auto& edge) {
         return std::min(edge.n0, edge.n1) == 1 && std::max(edge.n0, edge.n1) == 2;
     });
@@ -991,7 +1228,7 @@ TEST_CASE("IALMob shared-edge weights retain geometry input below a double ULP",
     {
         std::ofstream out(options->geometryFile);
         out << R"({"cells":[
-            {"cell_id":0,"node_ids":[0,1,2],"vertex_measure_m2":[1.000000000000000005,1,1],
+            {"cell_id":0,"node_ids":[0,1,2],"vertex_measure_m2":[1.000000000000000005,1.00000000000000011103,1],
              "edge_coefficients":[0,1.000000000000000005,0]},
             {"cell_id":1,"node_ids":[2,1,3],"vertex_measure_m2":[1,1,1],"edge_coefficients":[1,0,0]}
         ]})";
@@ -1001,11 +1238,15 @@ TEST_CASE("IALMob shared-edge weights retain geometry input below a double ULP",
     config.ialmobGeometry = bound;
     const auto exact = readExtendedIalTransportMeasures(config, mesh);
     CHECK(exact.vertex[0][0] == 1.000000000000000005L);
+    CHECK(exact.vertex[0][1] == 1.L + std::ldexp(1.L, -53));
+    CHECK(static_cast<double>(exact.vertex[0][1]) == 1.);
     REQUIRE(exact.edgeWeights[shared->id].size() == 2);
     CHECK(exact.edgeWeights[shared->id][0] > .5L);
     CHECK(exact.edgeWeights[shared->id][1] < .5L);
     CHECK(static_cast<double>(exact.edgeWeights[shared->id][0]) == .5);
     CHECK(static_cast<double>(exact.edgeWeights[shared->id][1]) == .5);
+    bound->cells[0].geometry.vertexMeasure_m2[1] = 2.;
+    CHECK_THROWS_AS(readExtendedIalTransportMeasures(config, mesh), std::invalid_argument);
 }
 
 TEST_CASE("Material lookup preserves bound operating-temperature PAR values", "[extended80]") {
@@ -1384,6 +1625,61 @@ TEST_CASE("Direct bordered assembly preserves affine substitution and refinement
     CHECK((direct->rawAugmented * newDirection.update - direct->rawRhs).norm() < 1e-17L);
 }
 
+TEST_CASE("Coupled linear audit accounts for the storage rounding of one third", "[extended80][sti_bv]") {
+    ExtendedSparseMatrix device(1, 1);
+    device.insert(0, 0) = 3.L;
+    std::vector<int> prescribed;
+    std::string failure;
+    const auto zero = ExtendedVector::Zero(1);
+    const auto system = detail::buildBorderedLoadLineSystem(device, -ExtendedVector::Ones(1),
+        zero, zero, 1.L, 0.L, ExtendedVector::Ones(2), prescribed, failure);
+    REQUIRE(system);
+    const std::array coupled{0};
+    const ExtendedLinearAccuracyGoal goal{1e-13L, 1e-25L};
+    const auto result = solveExtendedBorderedSystem(*system, prescribed, {}, 2, goal,
+        ExtendedLinearDefectMethod::eft, coupled);
+    CHECK(result.update[0] == 1.L / 3.L);
+    CHECK(result.backwardError <= goal.backwardError);
+    CHECK(result.rawScaledResidualInfinityNorm > goal.scaledDefect);
+    CHECK(result.scaledResidualInfinityNorm <= goal.scaledDefect);
+}
+
+TEST_CASE("Reused wide factors are checked after rescaling and replaced after a failed audit", "[extended80][sti_soa]") {
+    ExtendedBorderedFactorCache cache;
+    const ExtendedLinearAccuracyGoal goal{1e-13L, 1e-13L};
+    const ExtendedVector expected = (ExtendedVector(3) << .37L, -.41L, .22L).finished();
+    const auto solve = [&](long double stiffness, const ExtendedVector& coordinates) {
+        ExtendedSparseMatrix device(2, 2);
+        device.insert(0, 0) = 4 * stiffness;
+        device.insert(1, 1) = 3 * stiffness;
+        device.insert(0, 1) = .5L;
+        device.insert(1, 0) = -.25L;
+        const ExtendedVector voltage = (ExtendedVector(2) << .2L, -.8L).finished();
+        const ExtendedVector current = (ExtendedVector(2) << 2.L, -.3L).finished();
+        const ExtendedVector residual = -device * expected.head(2) - voltage * expected[2];
+        const auto load = -current.dot(expected.head(2)) - 2.L * expected[2];
+        std::vector<int> prescribed;
+        std::string error;
+        const auto system = detail::buildBorderedLoadLineSystem(
+            device, residual, voltage, current, 2.L, load, coordinates, prescribed, error);
+        REQUIRE(system);
+        const auto result = solveExtendedBorderedSystem(*system, prescribed, {}, 2, goal,
+            ExtendedLinearDefectMethod::eft, {}, &cache);
+        CHECK((result.update - expected).cwiseAbs().maxCoeff() < 1e-12L);
+        CHECK(result.backwardError <= goal.backwardError);
+        CHECK(result.scaledResidualInfinityNorm <= goal.scaledDefect);
+    };
+    solve(1.L, ExtendedVector::Ones(3));
+    CHECK(cache.factorizations == 1);
+    const ExtendedVector changedScaling = (ExtendedVector(3) << 14.L, .02L, .1L).finished();
+    solve(1.0001L, changedScaling);
+    CHECK(cache.acceptedReuses == 1);
+    CHECK(cache.factorizations == 1);
+    solve(100.L, changedScaling);
+    CHECK(cache.acceptedReuses == 1);
+    CHECK(cache.factorizations == 2);
+}
+
 TEST_CASE("The native update metric retains the side of the strict E threshold", "[extended80]") {
     DensityUpdateAccumulator<ArithmeticReal> wide(0);
     wide.add(0, 0.L, 1.L-low, 1.L);
@@ -1452,10 +1748,177 @@ TEST_CASE("Direct concentration SRH and Auger retain the side of equilibrium", "
     CHECK(std::abs((plus.auger-minus.auger)/(2.L*h)-at.dAugerDp) < 1e-10L);
 }
 
+TEST_CASE("Okuto-Crowell evaluates card units, temperature and field tangent", "[extended80][okuto]")
+{
+    using P = OkutoCrowellParameters<long double>;
+    const P electron{.426L, 4.81e5L, 3.05e-4L, 6.86e-4L, 1.L, 2.L};
+    const P hole{.243L, 6.53e5L, 5.35e-4L, 5.67e-4L, 1.L, 2.L};
+    const auto temperature = GENERATE(273.15L, 300.15L, 350.L);
+    constexpr long double field = 3.e7L, increment = 200.L;
+    for (const auto& p : {electron, hole}) {
+        const auto constant = p.a_cm_inv_per_field_power * (1 + p.c_per_K * (temperature - 300));
+        const auto ratio = p.b_V_per_cm * (1 + p.d_per_K * (temperature - 300)) / (field / 100);
+        const auto expected = constant * field * std::exp(-ratio * ratio);
+        const auto coefficient = evaluateOkutoCrowell(field, temperature, p);
+        CHECK(std::abs(coefficient.inverse_m / expected - 1) < 1.e-16L);
+        const auto plus = evaluateOkutoCrowell(field + increment, temperature, p);
+        const auto minus = evaluateOkutoCrowell(field - increment, temperature, p);
+        const auto difference = (plus.inverse_m - minus.inverse_m) / (2 * increment);
+        CHECK(std::abs(coefficient.derivative_per_V / difference - 1) < 2.e-9L);
+        CHECK(evaluateOkutoCrowell(0.L, temperature, p).inverse_m == 0);
+        CHECK(evaluateOkutoCrowell(1.L, temperature, p).derivative_per_V == 0);
+        CHECK_THROWS_AS(evaluateOkutoCrowell(-field, temperature, p), std::invalid_argument);
+    }
+}
+
+TEST_CASE("Wide PhuMob source reproduces the uniform-field Okuto coupon coefficient",
+          "[extended80][okuto]") {
+    constexpr long double length = 1e-6L, temperature = 300.15L, field = 5e7L;
+    const auto vt = constants::thermalVoltage(temperature);
+    const ArithmeticFermiPopulationVertex left{0.L, 1e23L, 1e17L, 1e16L, 1e16L, 2.85e25L, 3.1e25L, 1e23L, 0.L};
+    auto right = left;
+    right.potential = field * length;
+    const std::array vertices{left, right, left};
+    const ArithmeticPhuMobTriangle cell{
+        {{{0, 0}, {length, 0}, {0, length}}},
+        {.5L, 0.L, .5L}, {length * length / 4, length * length / 8, length * length / 8},
+        {1.L, 1.L, 1.L}, {1.L, 0.L}, {1 / length, 0, 0, 1 / length}, 0, false};
+    ArithmeticPhuMobTransportCoefficients transport{};
+    transport.highField = {{{1e5L, 1.109L}, {8e4L, 1.213L}}};
+    transport.surface.fill({2e6L, 8.L, 1e23L, 1e20L, .1L, 1.L, 2e14L, 2.L, 0.L, 1e22L, 2e-8L, 1.L, 1.L});
+    transport.okutoCrowell = std::array{
+        OkutoCrowellParameters<ArithmeticReal>{.426L, 4.81e5L, 3.05e-4L, 6.86e-4L, 1.L, 2.L},
+        OkutoCrowellParameters<ArithmeticReal>{.243L, 6.53e5L, 5.35e-4L, 5.67e-4L, 1.L, 2.L}};
+    const auto values = evaluateArithmeticPhuMobTriangle(cell, vertices, transport, vt, temperature,
+        false, false, 1.L, CarrierStatisticsModel::FermiDirac, {0.L, false, 1.L, true});
+    const auto charge = constants::arithmeticConstants<long double>().q;
+    const std::array reference_cm_inv{84411.48313835371L, 22066.67095343859L};
+    for (int carrier = 0; carrier < 2; ++carrier) {
+        const auto& j = values.currentDensity_A_per_m2[carrier];
+        const auto alpha_cm_inv = .01L * charge * values.generation_m3_per_s[carrier] / std::hypot(j[0], j[1]);
+        CHECK(std::abs(alpha_cm_inv / reference_cm_inv[carrier] - 1) < 1e-13L);
+    }
+    auto contactCell = cell;
+    contactCell.touchesContact = true;
+    auto shifted = vertices;
+    shifted[1].quantumPotential_V[0] = 5.L;
+    const auto electricContact = evaluateArithmeticPhuMobTriangle(contactCell, shifted, transport, vt, temperature,
+        false, true, 1.L, CarrierStatisticsModel::FermiDirac, {0.L, false, 1.L, true});
+    const auto qfContact = evaluateArithmeticPhuMobTriangle(contactCell, shifted, transport, vt, temperature,
+        false, false, 1.L, CarrierStatisticsModel::FermiDirac, {0.L, false, 1.L, true});
+    const auto& contactCurrent = electricContact.currentDensity_A_per_m2[0];
+    const auto contactAlpha = .01L * charge * electricContact.generation_m3_per_s[0]
+        / std::hypot(contactCurrent[0], contactCurrent[1]);
+    CHECK(std::abs(contactAlpha / reference_cm_inv[0] - 1) < 1e-13L);
+    CHECK(qfContact.generation_m3_per_s[0] < electricContact.generation_m3_per_s[0]);
+    contactCell.touchesExternalElectrode = false;
+    contactCell.touchesExternalElectrodeVertex = false;
+    const auto internalMetalHfs = evaluateArithmeticPhuMobTriangle(contactCell, shifted, transport, vt, temperature,
+        true, true, 1.L, CarrierStatisticsModel::FermiDirac, {0.L, false, 1.L, true});
+    CHECK(internalMetalHfs.mobility_m2_per_Vs == qfContact.mobility_m2_per_Vs);
+    CHECK(internalMetalHfs.avalanche[0].derivative == qfContact.avalanche[0].derivative);
+
+    contactCell.touchesExternalElectrodeVertex = true;
+    const auto exteriorVertexHfs = evaluateArithmeticPhuMobTriangle(contactCell, shifted, transport, vt, temperature,
+        true, true, 1.L, CarrierStatisticsModel::FermiDirac, {0.L, false, 1.L, true});
+    CHECK(exteriorVertexHfs.mobility_m2_per_Vs[0] != internalMetalHfs.mobility_m2_per_Vs[0]);
+    CHECK(exteriorVertexHfs.mobility_m2_per_Vs[1] == internalMetalHfs.mobility_m2_per_Vs[1]);
+
+    const auto internalMetal = evaluateArithmeticPhuMobTriangle(contactCell, shifted, transport, vt, temperature,
+        false, true, 1.L, CarrierStatisticsModel::FermiDirac, {0.L, false, 1.L, true});
+    CHECK(internalMetal.generation_m3_per_s == qfContact.generation_m3_per_s);
+    CHECK(internalMetal.avalanche[0].derivative == qfContact.avalanche[0].derivative);
+    contactCell.touchesExternalElectrode = true;
+    const auto externalElectrode = evaluateArithmeticPhuMobTriangle(contactCell, shifted, transport, vt, temperature,
+        false, true, 1.L, CarrierStatisticsModel::FermiDirac, {0.L, false, 1.L, true});
+    CHECK(externalElectrode.generation_m3_per_s == electricContact.generation_m3_per_s);
+    CHECK(externalElectrode.avalanche[0].derivative == electricContact.avalanche[0].derivative);
+    const auto sourceWithQuantumShift = [&](ArithmeticReal shift) {
+        auto sample = vertices;
+        sample[1].quantumPotential_V[0] = shift;
+        return evaluateArithmeticPhuMobTriangle(cell, sample, transport, vt, temperature,
+            false, false, 1.L, CarrierStatisticsModel::FermiDirac, {0.L, false, 1.L, true}).avalanche[0].value;
+    };
+    constexpr ArithmeticReal delta = 1e-5L;
+    const auto finiteDifference = (sourceWithQuantumShift(delta) - sourceWithQuantumShift(-delta)) / (2 * delta);
+    const auto electronQuantumTangent = values.avalanche[0].derivative[11];
+    REQUIRE(finiteDifference != 0);
+    CHECK(std::abs(electronQuantumTangent / finiteDifference - 1) < 1e-8L);
+}
+
+TEST_CASE("Quantum SG exactly offsets degenerate populations at a shared Fermi level",
+          "[extended80][density_gradient]") {
+    constexpr auto statistics = CarrierStatisticsModel::FermiDirac;
+    constexpr long double vt = .026L, ni = 1e16L, dos = 2e24L;
+    constexpr std::array psi{.57L, .63L};
+    const std::array q{.031L, .013L};
+    for (const auto sign : {1.L, -1.L}) {
+        const auto n0 = extendedFermiPopulation(dos, ni, (sign * (psi[0] - .55L) + .57L - q[0]) / vt, statistics).first;
+        const auto n1 = extendedFermiPopulation(dos, ni, (sign * (psi[1] - .55L) + .57L - q[1]) / vt, statistics).first;
+        const auto edge = [&](const std::array<long double, 2>& quantum) {
+            return sgFermiPopulationEdge(psi[0], psi[1], n0, n1, ni, ni, dos, dos, sign, vt, vt, statistics, quantum);
+        };
+        const auto base = edge(q);
+        CHECK(std::abs(base.flux) <= 2e-18L * vt * std::max(n0, n1));
+        CHECK(base.quantum0 == -base.quantum1);
+        constexpr long double h = 1e-7L;
+        const auto numerical = (edge({q[0] + h, q[1]}).flux - edge({q[0] - h, q[1]}).flux) / (2 * h);
+        CHECK(std::abs(numerical / base.quantum0 - 1) < 3e-11L);
+    }
+}
+
+TEST_CASE("Wide PhuMob keeps the Canali derivative on its active field branch",
+          "[extended80][phumob]") {
+    const bool touchesContact = GENERATE(false, true);
+    const auto field_V_cm = GENERATE(0.999999L, 1.000001L, 200.L);
+    constexpr long double length_m = 1e-6L;
+    constexpr long double vt = .02585L;
+    ArithmeticPhuMobTransportCoefficients coefficients{};
+    const ArithmeticPhuMobTransportCoefficients::Lombardi surface{
+        2e6L, 8.L, 1e23L, 1e20L, .1L, 1.L, 2e14L, 2.L, 0, 1e22L, 2e-8L, 1.L, 1.L};
+    coefficients.surface = {surface, surface};
+    coefficients.highField = {{{1e5L, 1.109L}, {8e4L, 1.213L}}};
+    const ArithmeticPhuMobTriangle geometry{
+        {{{0, 0}, {length_m, 0}, {0, length_m}}},
+        {.5L, .5L, .5L}, {1e-13L, 1e-13L, 1e-13L}, {1e-7L, 1e-7L, 1e-7L},
+        {0.L, 1.L}, {1 / length_m, 0, 0, 1 / length_m}, 0, touchesContact};
+    const ArithmeticFermiPopulationVertex vertex{0, 2e21L, 4e20L,
+        1e16L, 1e16L, 2e25L, 3e25L, 2e21L, 1e20L};
+    std::array point{vertex, vertex, vertex};
+    point[1].potential = field_V_cm * 100.L * length_m;
+    const auto evaluate = [&](const auto& state, bool freezeDrive) {
+        return evaluateArithmeticPhuMobTriangle(geometry, state, coefficients, vt, 300.L,
+            true, false, 1.L, CarrierStatisticsModel::FermiDirac, {0, freezeDrive, 0, true});
+    };
+    const auto live = evaluate(point, false);
+    const auto frozen = evaluate(point, true);
+    const auto weak = field_V_cm < 1.L;
+    for (int carrier = 0; carrier < 2; ++carrier) {
+        const auto& value = live.edgeFlux[carrier][0];
+        CHECK(value.value == frozen.edgeFlux[carrier][0].value);
+        CHECK((value.derivative == frozen.edgeFlux[carrier][0].derivative) == weak);
+    }
+    if (field_V_cm == 200.L) {
+        constexpr long double step_V = 1e-9L;
+        auto plus = point, minus = point;
+        plus[1].potential += step_V;
+        minus[1].potential -= step_V;
+        const auto high = evaluate(plus, false), low = evaluate(minus, false);
+        for (int carrier = 0; carrier < 2; ++carrier) {
+            const auto analytic = live.edgeFlux[carrier][0].derivative[3] * step_V;
+            const auto numerical = (high.edgeFlux[carrier][0].value - low.edgeFlux[carrier][0].value) / 2;
+            CHECK(std::abs(analytic - numerical) <= 1e-8L * std::abs(numerical));
+        }
+    }
+}
+
 TEST_CASE("Wide PhuMob triangle includes surface, high-field and avalanche derivatives",
           "[extended80][phumob]") {
-    const auto model = GENERATE(CarrierStatisticsModel::FermiDirac,
+    const auto model = GENERATE(CarrierStatisticsModel::Boltzmann, CarrierStatisticsModel::FermiDirac,
                                 CarrierStatisticsModel::FermiDiracJoyceDixon);
+    const bool interfaceHfs = GENERATE(false, true);
+    const bool clippedAvalanche = GENERATE(false, true);
+    const bool okuto = GENERATE(false, true);
     ArithmeticPhuMobTransportCoefficients coefficients{};
     const ArithmeticPhuMobTransportCoefficients::Lombardi surface{
         2e6L, 8.L, 1e23L, 1e20L, 0.1L, 1.L, 2e14L, 2.L, 0, 1e22L, 2e-8L, 1.L, 1.L};
@@ -1463,14 +1926,69 @@ TEST_CASE("Wide PhuMob triangle includes surface, high-field and avalanche deriv
     coefficients.highField = {{{1e5L, 1.3L}, {8e4L, 1.2L}}};
     const ArithmeticElementIonizationCurve curve{7e7L, 1.1e8L, 7e7L, 1.1e8L, 4e7L};
     coefficients.ionization = {curve, curve, 100.L};
-    const ArithmeticPhuMobTriangle geometry{
+    if (okuto)
+        coefficients.okutoCrowell = std::array{
+            OkutoCrowellParameters<ArithmeticReal>{.426L, 4.81e5L, 3.05e-4L, 6.86e-4L, 1.L, 2.L},
+            OkutoCrowellParameters<ArithmeticReal>{.243L, 6.53e5L, 5.35e-4L, 5.67e-4L, 1.L, 2.L}};
+    ArithmeticPhuMobTriangle geometry{
         {{{0, 0}, {8e-9L, 0}, {0, 9e-9L}}},
         {0.6L, 0.3L, 0.4L}, {1e-17L, 2e-17L, 3e-17L}, {1e-9L, 5e-9L, 2e-9L},
         {1.L, 0.L}, {1 / 8e-9L, 0, 0, 1 / 9e-9L}, 2, true};
+    if (interfaceHfs) {
+        coefficients.interfaceHfsRefDensity_m3 = {5e23L, 7e22L};
+        geometry.insulatorTangentGradient = std::array<ArithmeticReal, 4>{1 / 8e-9L, 0, 0, 0};
+    }
+    if (clippedAvalanche)
+        geometry.avalancheMeasure = std::array<ArithmeticReal, 3>{2e-17L, 1e-17L, 3e-17L};
     const std::array<ArithmeticFermiPopulationVertex, 3> point{{
         {.4L, 4e23L, 4e22L, 2e20L, 3e20L, 8e23L, 1e24L, 7e23L, 2e22L},
         {.55L, 8e23L, 6e22L, 3e20L, 2e20L, 1.2e24L, 1e24L, 8e23L, 1e22L},
         {.51L, 7e23L, 5e22L, 2e20L, 3e20L, 9e23L, 9e23L, 6e23L, 2e22L}}};
+    ExtendedPhuMobMeshSupport support{
+        {{{0, 1, 2}, geometry, true}},
+        {geometry.vertexMeasure.begin(), geometry.vertexMeasure.end()}, {0, -1, -1}, {"drain"}};
+    ExtendedEquilibriumMaterials material;
+    material.statistics = model;
+    material.intrinsic = ExtendedVector::Constant(3, 1e14L);
+    for (auto* values : {&material.electronIntrinsic, &material.holeIntrinsic,
+                        &material.electronDOS, &material.holeDOS})
+        values->resize(3);
+    ExtendedPopulationState state;
+    state.concentrationScale_m3 = 1e6L;
+    state.potentialScale_V = 1;
+    state.coordinates.resize(9);
+    DopingModel doping(3);
+    for (int i = 0; i < 3; ++i) {
+        state.coordinates[i] = point[i].potential;
+        state.coordinates[3 + i] = point[i].electrons / 1e6L;
+        state.coordinates[6 + i] = point[i].holes / 1e6L;
+        material.electronIntrinsic[i] = point[i].electronIntrinsic / 1e6L;
+        material.holeIntrinsic[i] = point[i].holeIntrinsic / 1e6L;
+        material.electronDOS[i] = point[i].electronDOS / 1e6L;
+        material.holeDOS[i] = point[i].holeDOS / 1e6L;
+        doping.setNodeDoping(i, point[i].donors / 1e6L, point[i].acceptors / 1e6L);
+    }
+    ExtendedPhuMobContinuityTerms terms;
+    const std::array<Index, 1> drain{0};
+    const RecombinationModel recombination(recombinationModelConfig({"srh"}, .2, .4));
+    ArithmeticBoltzmannSourceCoefficients source{};
+    source.taun = .2L;
+    source.taup = .4L;
+    const auto assembled = assembleExtendedPhuMobPopulationContinuity(support, doping, state, material,
+        coefficients, {}, .02585L, 300.L, false, false, recombination, source, drain, nullptr, {}, {}, &terms);
+    const ExtendedVector reconstructed = terms.flux + terms.recombination + terms.avalanche;
+    CHECK((assembled.residual - reconstructed).norm() <= 1e-18L *
+        (terms.absoluteFlux + terms.recombination.cwiseAbs() + terms.avalanche.cwiseAbs()).norm());
+    const auto currentFactor = -constants::arithmeticConstants<long double>().q * 1e-6L;
+    for (int c = 0; c < 2; ++c) {
+        const auto row = 3 * c;
+        CHECK(std::abs(terms.flux.segment(row, 3).sum()) <= 1e-18L *
+            terms.absoluteFlux.segment(row, 3).sum());
+        CHECK(std::abs(assembled.current_A_per_um[c] - currentFactor * terms.flux[row]) <=
+            1e-18L * std::abs(currentFactor) * terms.absoluteFlux[row]);
+    }
+    CHECK(terms.avalanche.head(3) == terms.avalanche.tail(3));
+    CHECK(terms.avalanche[2] < 0);
     for (auto fallback : {false, true}) {
         const auto evaluate = [&](const auto& z) {
             return evaluateArithmeticPhuMobTriangle(geometry, z, coefficients, .02585L, 300.L,
@@ -1478,6 +1996,30 @@ TEST_CASE("Wide PhuMob triangle includes surface, high-field and avalanche deriv
         };
         const auto original = evaluate(point);
         CHECK(original.avalanche[2].value > 0);
+        if (fallback && okuto) {
+            const auto quasiFermiAvalanche = evaluateArithmeticPhuMobTriangle(geometry, point,
+                coefficients, .02585L, 300.L, true, false, 1.L, model);
+            CHECK(original.mobility_m2_per_Vs == quasiFermiAvalanche.mobility_m2_per_Vs);
+            CHECK(original.avalanche[2].value != quasiFermiAvalanche.avalanche[2].value);
+        }
+        if (interfaceHfs || clippedAvalanche) {
+            auto legacyGeometry = geometry;
+            legacyGeometry.insulatorTangentGradient.reset();
+            legacyGeometry.avalancheMeasure.reset();
+            const auto legacy = evaluateArithmeticPhuMobTriangle(legacyGeometry, point, coefficients,
+                .02585L, 300.L, fallback, fallback, 1.L, model);
+            for (int c = 0; c < 2; ++c) {
+                if (fallback || !interfaceHfs)
+                    CHECK(original.edgeFlux[c][0].value == legacy.edgeFlux[c][0].value);
+                else
+                    CHECK(original.edgeFlux[c][0].value != legacy.edgeFlux[c][0].value);
+            }
+            const auto weightRatio = clippedAvalanche ? 2.L : .5L;
+            CHECK(std::abs(original.avalanche[0].value / original.avalanche[1].value - weightRatio) < 1e-18L);
+            if (fallback)
+                CHECK(std::abs(original.avalanche[0].value / legacy.avalanche[1].value -
+                               (clippedAvalanche ? 1.L : .5L)) < 1e-18L);
+        }
         const auto withOptions = [&](const ExtendedPhuMobTangentOptions& options) {
             return evaluateArithmeticPhuMobTriangle(geometry, point, coefficients, .02585L, 300.L,
                                                      fallback, fallback, 1.L, model, options);
@@ -1627,5 +2169,155 @@ TEST_CASE("Fixed-bias derivative recovery follows only accepted local positivity
         CHECK(recovered == std::vector<bool>{false, false});
         CHECK(protectedHoles == std::vector<std::size_t>{0, 0});
         CHECK(alphas.front() < 1);
+    }
+}
+
+TEST_CASE("Extended metal conduction conserves current across a two-material strip", "[extended80][finite_metal]")
+{
+    const vela::ExtendedMetalResistivity aluminum{2.45e-6L, 4.5e-3L, 0.L};
+    const vela::ExtendedMetalResistivity silicide{1.8e-5L, 3.34e-3L, 0.L};
+    const auto leftRho = aluminum.atTemperature(300.L);
+    const auto rightRho = silicide.atTemperature(300.L);
+    CHECK(std::abs(leftRho - 2.747675e-6L) < 1e-23L);
+    CHECK(std::abs(rightRho - 1.962324e-5L) < 1e-22L);
+    const std::array<std::array<long double, 2>, 6> points{{
+        {0, 0}, {0, 1}, {1, 0}, {1, 1}, {2, 0}, {2, 1},
+    }};
+    const std::array<vela::ExtendedMetalTriangle, 4> cells{{
+        {{0, 2, 3}, leftRho}, {{0, 3, 1}, leftRho},
+        {{2, 4, 5}, rightRho}, {{2, 5, 3}, rightRho},
+    }};
+    const vela::ExtendedMetalConductivity metal(points, cells);
+    const auto span = 1e-16L;
+    const auto middle = span * leftRho / (leftRho + rightRho);
+    const auto expected = 1e-4L * span / (leftRho + rightRho);
+    vela::ExtendedVector drop(6);
+    drop << 0, 0, middle, middle, span, span;
+    const vela::ExtendedVector injection = vela::ExtendedVector::Zero(6);
+    const auto residual = metal.residual(drop, injection);
+    CHECK(std::abs(residual[2]) < expected * 1e-16L);
+    CHECK(std::abs(residual[3]) < expected * 1e-16L);
+    CHECK(std::abs(residual.head(2).sum() + expected) < expected * 1e-16L);
+    CHECK(std::abs(residual.tail(2).sum() - expected) < expected * 1e-16L);
+    CHECK(metal.residual(vela::ExtendedVector::Constant(6, 150.L), injection).norm() == 0);
+
+    vela::ExtendedVector direction(6);
+    direction << 1, -1, 2, 0, -1, 1;
+    const auto increment = span / 8;
+    const vela::ExtendedVector difference =
+        (metal.residual(drop + increment * direction, injection) -
+         metal.residual(drop - increment * direction, injection)) / (2 * increment);
+    const vela::ExtendedVector tangent = metal.jacobian() * direction;
+    CHECK((difference - tangent).norm() < tangent.norm() * 1e-16L);
+}
+
+TEST_CASE("Finite metal pad reaction drives the extended series resistor", "[extended80][finite_metal_circuit]")
+{
+    const std::array<std::array<long double, 2>, 3> points{{{0, 0}, {1, 0}, {0, 1}}};
+    const std::array<vela::ExtendedMetalTriangle, 1> cells{{{{0, 1, 2}, 5e-5L}}};
+    const vela::ExtendedMetalConductivity metal(points, cells);
+    const std::array pads{vela::Index{0}};
+    const std::array drivenComponent{vela::Index{0}, vela::Index{1}, vela::Index{2}};
+    const std::array bindings{vela::ExtendedMetalPotentialBinding{0, 1}};
+    vela::ExtendedSparseMatrix injectionDerivative(3, 3);
+    injectionDerivative.insert(1, 0) = -.5L;
+    injectionDerivative.makeCompressed();
+
+    const auto assemble = [&](const vela::ExtendedPopulationState& state) {
+        vela::ExtendedPopulationDeviceSystem device;
+        device.jacobian.resize(3, 3);
+        device.jacobian.setIdentity();
+        device.residual = state.coordinates;
+        device.residual[0] -= state.deviceBias_V;
+        device.residual.tail(2).array() -= 1;
+        device.voltageDerivative = vela::ExtendedVector::Zero(3);
+        device.voltageDerivative[0] = -1;
+        device.prescribedPopulationRows = {1, 2};
+        device.electronFree = {false};
+        device.holeFree = {false};
+        vela::ExtendedVector injection = vela::ExtendedVector::Zero(3);
+        injection[1] = -.5L * state.coordinates[0];
+        return vela::assembleExtendedMetalDevice(state, std::move(device), metal, bindings,
+            pads, pads, injection, injectionDerivative, drivenComponent);
+    };
+    vela::ExtendedPopulationState seed;
+    seed.coordinates = vela::ExtendedVector::Ones(3);
+    seed.coordinates[0] = 0;
+    seed.metalFermiDrop_V = vela::ExtendedVector::Zero(3);
+    seed.supplyBias_V = .1L;
+    const vela::ExtendedFixedBiasNewtonConfig control{6, 0, 1, 1.L, 1e-10L, 1e-8L, {}, {}, false};
+    const vela::ExtendedSeriesResistorNewtonConfig circuit{2.L, 1e-15L, 1.L, 1, 1, true};
+    const auto result = vela::solveExtendedSeriesResistorNewton(seed, control, circuit, assemble);
+    INFO(result.failure);
+    REQUIRE(result.converged);
+    CHECK(std::abs(result.state.deviceBias_V - .06L) < 1e-16L);
+    CHECK(std::abs(result.state.coordinates[0] - .04L) < 1e-16L);
+    CHECK(std::abs(result.state.metalFermiDrop_V[1] + .02L) < 1e-16L);
+    CHECK(result.state.metalFermiDrop_V[0] == 0.L);
+    CHECK(std::abs(result.state.drainCurrent_A_per_um - .02L) < 1e-16L);
+}
+
+TEST_CASE("Finite metal parallel branches share the load without sharing local drops",
+          "[extended80][finite_metal_circuit]")
+{
+    const std::array<std::array<long double, 2>, 6> points{{
+        {0, 0}, {1, 0}, {0, 1}, {2, 0}, {3, 0}, {2, 1},
+    }};
+    const std::array pads{vela::Index{0}, vela::Index{3}};
+    const std::array drivenComponent{vela::Index{0}, vela::Index{1}, vela::Index{2},
+                                     vela::Index{3}, vela::Index{4}, vela::Index{5}};
+    const std::array bindings{vela::ExtendedMetalPotentialBinding{0, 1},
+                              vela::ExtendedMetalPotentialBinding{1, 4}};
+    vela::ExtendedSparseMatrix injectionDerivative(6, 6);
+    injectionDerivative.insert(1, 0) = -.5L;
+    injectionDerivative.insert(4, 1) = -1.L;
+    injectionDerivative.makeCompressed();
+
+    for (const auto rho : {5e-5L, 5e-11L}) {
+        CAPTURE(rho);
+        const std::array<vela::ExtendedMetalTriangle, 2> cells{{
+            {{0, 1, 2}, rho}, {{3, 4, 5}, 2 * rho},
+        }};
+        const vela::ExtendedMetalConductivity metal(points, cells);
+        const auto assemble = [&](const vela::ExtendedPopulationState& state) {
+            vela::ExtendedPopulationDeviceSystem device;
+            device.jacobian.resize(6, 6);
+            device.jacobian.setIdentity();
+            device.residual = state.coordinates;
+            device.residual.head(2).array() -= state.deviceBias_V;
+            device.residual.tail(4).array() -= 1.L;
+            device.voltageDerivative = vela::ExtendedVector::Zero(6);
+            device.voltageDerivative.head(2).setConstant(-1.L);
+            device.prescribedPopulationRows = {2, 3, 4, 5};
+            device.electronFree = device.holeFree = {false, false};
+            const vela::ExtendedVector injection = injectionDerivative * state.coordinates;
+            return vela::assembleExtendedMetalDevice(state, std::move(device), metal, bindings,
+                pads, pads, injection, injectionDerivative, drivenComponent);
+        };
+        vela::ExtendedPopulationState seed;
+        seed.coordinates = vela::ExtendedVector::Ones(6);
+        seed.coordinates.head(2).setZero();
+        seed.metalFermiDrop_V = vela::ExtendedVector::Zero(6);
+        seed.supplyBias_V = .1L;
+        const vela::ExtendedFixedBiasNewtonConfig control{6, 0, 3, 1.L, 1e-10L, 1e-8L, {}, {}, false};
+        const vela::ExtendedSeriesResistorNewtonConfig circuit{2.L, 1e-15L, 1.L, 1, 1, true};
+        const auto result = vela::solveExtendedSeriesResistorNewton(seed, control, circuit, assemble);
+        INFO(result.failure);
+        REQUIRE(result.converged);
+        const auto sheetResistance = 2e4L * rho;
+        const auto leftConductance = 1.L / (2.L + sheetResistance);
+        const auto rightConductance = 1.L / (1.L + 2.L * sheetResistance);
+        const auto expectedPad = seed.supplyBias_V / (1.L + circuit.resistance_ohm_um *
+                                              (leftConductance + rightConductance));
+        const vela::ExtendedVector injection = injectionDerivative * result.state.coordinates;
+        const auto reaction = metal.residual(result.state.metalFermiDrop_V, injection);
+        CHECK(std::abs(result.state.deviceBias_V - expectedPad) < 1e-16L);
+        CHECK(std::abs(reaction[0] - expectedPad * leftConductance) < 1e-16L);
+        CHECK(std::abs(reaction[3] - expectedPad * rightConductance) < 1e-16L);
+        CHECK(result.state.metalFermiDrop_V[1] != result.state.metalFermiDrop_V[4]);
+        if (rho < 1e-8L) {
+            CHECK(std::abs(result.state.deviceBias_V - .025L) < 1e-7L);
+            CHECK(result.state.metalFermiDrop_V.cwiseAbs().maxCoeff() < 1e-7L);
+        }
     }
 }

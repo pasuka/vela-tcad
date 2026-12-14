@@ -215,6 +215,30 @@ inline void updateElementHighFieldGeometry(MobilityModelConfig& config,
             const Point2 h2 = g2 - normal * normal.dot(g2);
             out.interfaceStencil = {h1.x()*f, h1.y()*f, h2.x()*f, h2.y()*f};
         }
+        out.fullStencil={g1.x()*f,g1.y()*f,g2.x()*f,g2.y()*f};
+        if (config.usesInterfaceHfsInterpolation()) {
+            Point2 tangent = Point2::Zero();
+            bool corner = false;
+            for (Index edgeId : cellEdges[cid]) {
+                const auto& attached = edgeCells[edgeId];
+                if (attached.size() != 2 || std::all_of(attached.begin(), attached.end(),
+                        [&](Index id) { return isTransportMaterial(materials[id]); }))
+                    continue;
+                const auto& edge = mesh.getEdge(edgeId);
+                const auto& first = mesh.getNode(edge.n0);
+                const auto& second = mesh.getNode(edge.n1);
+                const Point2 t = Point2{second.x-first.x,second.y-first.y}.normalized();
+                if (out.touchesInsulator && std::abs(t.x()*tangent.y()-t.y()*tangent.x()) > 1e-12)
+                    corner = true;
+                tangent = t;
+                out.touchesInsulator = true;
+            }
+            if (out.touchesInsulator && !corner) {
+                const Point2 first = tangent * tangent.dot(g1);
+                const Point2 second = tangent * tangent.dot(g2);
+                out.insulatorTangentStencil={first.x()*f,first.y()*f,second.x()*f,second.y()*f};
+            }
+        }
         // PartialLayer: intersect all true boundary tangents. A contact vertex
         // overrides the projection and selects the complete electric gradient.
         bool projected=false,corner=false;Point2 tangent=Point2::Zero();
@@ -232,19 +256,56 @@ inline void updateElementHighFieldGeometry(MobilityModelConfig& config,
     }
 }
 
+template<class S, class Reference>
+std::array<S,2> blendInterfaceHfsGradient(const std::array<S,2>& quasiFermiGradient,
+    const std::array<S,2>& projectedPotentialGradient, const S& density, Reference reference)
+{
+    const S totalDensity = density + S(reference);
+    const S electricWeight = S(reference) / totalDensity;
+    const S qfWeight = density / totalDensity;
+    return {qfWeight * quasiFermiGradient[0] - electricWeight * projectedPotentialGradient[0],
+            qfWeight * quasiFermiGradient[1] - electricWeight * projectedPotentialGradient[1]};
+}
+
 struct ElementHighFieldDrive {
     Real field = 0.;
     std::array<Real, 3> derivative{};
+    std::array<Real, 3> electricDerivative{};
+    Real logDensityDerivative = 0.;
     bool electric = false;
 };
 inline ElementHighFieldDrive elementHighFieldDrive(const MobilityModelConfig& config,
-    const DeviceMesh& mesh,Index cid,const VectorXd& psi,const VectorXd* qf) {
+    const DeviceMesh& mesh,Index cid,const VectorXd& psi,const VectorXd* qf,
+    Real density=0.,Real reference=0.) {
     const auto& g=config.highFieldCells.at(cid);const auto& cell=mesh.getCell(cid);
     const bool interfaceParallel = config.usesInterfaceParallelHighField();
     const bool useElectric = interfaceParallel ||
         (g.contact && config.useElectricFieldAtGradQfContacts(true));
     if(!useElectric && (!qf || qf->size()!=psi.size()))throw std::invalid_argument("Element HFS requires live physical quasi-Fermi potentials");
     const auto& z=useElectric?psi:*qf;auto i=cell.node_ids[0],j=cell.node_ids[1],k=cell.node_ids[2];
+    if (reference > 0.0 && g.touchesInsulator && !useElectric) {
+        const auto q = tri3Gradient(std::array<Real, 3>{z(i),z(j),z(k)},g.fullStencil);
+        const auto e = tri3Gradient(std::array<Real, 3>{psi(i),psi(j),psi(k)},g.insulatorTangentStencil);
+        const auto gradient = blendInterfaceHfsGradient(q,e,density,reference);
+        ElementHighFieldDrive out;
+        out.field = std::hypot(gradient[0],gradient[1]);
+        if (out.field >= 100. / config.internalFieldToVPerM) {
+            const Real electricWeight = reference / (density + reference);
+            const Real qfWeight = density / (density + reference);
+            const auto projected = [&](const auto& stencil,std::size_t k) {
+                return (gradient[0]*stencil[k]+gradient[1]*stencil[k+1])/out.field;
+            };
+            out.derivative[1] = qfWeight * projected(g.fullStencil,0);
+            out.derivative[2] = qfWeight * projected(g.fullStencil,2);
+            out.derivative[0] = -out.derivative[1] - out.derivative[2];
+            out.electricDerivative[1] = -electricWeight * projected(g.insulatorTangentStencil,0);
+            out.electricDerivative[2] = -electricWeight * projected(g.insulatorTangentStencil,2);
+            out.electricDerivative[0] = -out.electricDerivative[1] - out.electricDerivative[2];
+            out.logDensityDerivative = qfWeight * electricWeight *
+                (gradient[0]*(q[0]+e[0])+gradient[1]*(q[1]+e[1])) / out.field;
+        }
+        return out;
+    }
     const auto& s = interfaceParallel ? g.interfaceStencil : g.stencil;
     const auto [gx, gy] = tri3Gradient(std::array<Real, 3>{z(i), z(j), z(k)}, s);
     ElementHighFieldDrive out;out.electric=useElectric;out.field=std::hypot(gx,gy);

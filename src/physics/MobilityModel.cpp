@@ -616,6 +616,39 @@ bool validLombardiParameters(const LombardiParameters& params, Real temperature)
         !std::isfinite(temperature));
 }
 
+void parseLombardi(const nlohmann::json& values, LombardiParameters& parameters)
+{
+    if (!values.is_object())
+        throw std::invalid_argument("Lombardi mobility coefficients must be an object.");
+    parameters.B = values.value("B", parameters.B);
+    parameters.C = values.value("C", parameters.C);
+    parameters.N0 = values.value("N0", parameters.N0);
+    parameters.N1 = values.value("N1", parameters.N1);
+    parameters.N2 = values.value("N2", parameters.N2);
+    parameters.lambda = values.value("lambda", parameters.lambda);
+    parameters.k = values.value("k", parameters.k);
+    parameters.delta = values.value("delta", parameters.delta);
+    parameters.A = values.value("A", parameters.A);
+    parameters.aOther = values.value("a_other", parameters.aOther);
+    parameters.nu = values.value("nu", parameters.nu);
+    parameters.eta = values.value("eta", parameters.eta);
+    parameters.criticalLength = values.value("critical_length_m", parameters.criticalLength);
+    if (values.contains("alpha_par")) {
+        const Real alphaPar = values.at("alpha_par").get<Real>();
+        // PAR uses n and N in cm^-3 in alpha*n/(N+N1)^nu.
+        parameters.alpha = alphaPar == 0.0 ? 0.0 : alphaPar * std::pow(1.0e6, parameters.nu - 1.0);
+    }
+    for (const Real coefficient : {parameters.B, parameters.C, parameters.N0, parameters.N1,
+                                  parameters.N2, parameters.lambda, parameters.k, parameters.delta,
+                                  parameters.A, parameters.alpha, parameters.aOther, parameters.nu,
+                                  parameters.eta, parameters.criticalLength}) {
+        if (!std::isfinite(coefficient))
+            throw std::invalid_argument("Lombardi mobility coefficients must be finite.");
+    }
+    if (!validLombardiParameters(parameters, 300.0))
+        throw std::invalid_argument("Invalid Lombardi mobility coefficients.");
+}
+
 Real lombardiDamping(Real distance, Real criticalLength)
 {
     // A critical length greater than 100 cm disables distance damping.
@@ -882,6 +915,11 @@ MobilityModelConfig mobilityModelConfigFromJson(
                 surface.at("interface").get<std::vector<std::string>>();
     }
 
+    if (value.contains("electron_lombardi"))
+        parseLombardi(value.at("electron_lombardi"), config.electronLombardi);
+    if (value.contains("hole_lombardi"))
+        parseLombardi(value.at("hole_lombardi"), config.holeLombardi);
+
     if (config.model == "ialmob") {
         if (config.carrierCurrentDiscretization != "scharfetter_gummel_edge" ||
             config.highFieldDrivingForce != "quasi_fermi_gradient")
@@ -901,6 +939,21 @@ MobilityModelConfig mobilityModelConfigFromJson(
                            config.carrierCurrentDiscretization != "scharfetter_gummel_edge")))
         throw std::invalid_argument("element_box_vertex requires Masetti field mobility, element_box, SG edge currents and full GradQF derivatives.");
     const bool hfs=config.highFieldGradientDiscretization=="element_vertex_partial_layer";
+    const auto interfaceRefDensity = [&](const char* authoredKey, const char* canonicalKey) {
+        // Version 2 canonicalization renames the key and preserves its TCAD value.
+        const Real density = scaling.isDeckFormatVersion2()
+            ? value.value(canonicalKey, 0.0)
+            : scaling.unitSystem().m3ToInternalConcentration(value.value(authoredKey, 0.0) * 1.0e6);
+        if (!std::isfinite(density) || density < 0.0)
+            throw std::invalid_argument("Interface HFS reference density must be finite and nonnegative.");
+        return density;
+    };
+    config.electronInterfaceHfsRefDensity = interfaceRefDensity(
+        "electron_interface_hfs_ref_density_cm3", "electron_interface_hfs_ref_density_m3");
+    config.holeInterfaceHfsRefDensity = interfaceRefDensity(
+        "hole_interface_hfs_ref_density_cm3", "hole_interface_hfs_ref_density_m3");
+    if (config.usesInterfaceHfsInterpolation() && !hfs)
+        throw std::invalid_argument("Interface HFS reference density requires the PhuMob element HFS profile.");
     const bool phuMobElement = config.model == "phumob_field_lombardi" &&
         config.edgeAveraging == "element_box_phumob";
     if (hfs != phuMobElement ||

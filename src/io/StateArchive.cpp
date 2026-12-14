@@ -285,7 +285,16 @@ StateArchive readStateArchive(const std::filesystem::path& path, std::uint64_t e
 namespace {
 
 constexpr const char* extendedSchema = "vela.population-state/extended80/1";
+constexpr const char* extendedMetalSchema = "vela.population-state/extended80/2";
+constexpr const char* extendedQuantumSchema = "vela.population-state/extended80/3";
 constexpr std::uint64_t maxExtendedNodes = (maxBytes / 16 - 6) / 3;
+
+const char* extendedStateSchema(bool withMetal, bool withQuantum)
+{
+    if (withQuantum)
+        return extendedQuantumSchema;
+    return withMetal ? extendedMetalSchema : extendedSchema;
+}
 
 const char* extendedRole(ExtendedPopulationArchiveRole role) {
     switch (role) {
@@ -304,6 +313,14 @@ void validateExtendedState(const ExtendedPopulationState& state) {
     const auto count = state.coordinates.size();
     if (count <= 0 || count % 3 != 0 || static_cast<std::uint64_t>(count / 3) > maxExtendedNodes)
         bad("invalid extended80 population dimensions");
+    if (static_cast<std::uint64_t>(state.metalFermiDrop_V.size()) > maxBytes / 16 - 6 - count ||
+        !state.metalFermiDrop_V.allFinite())
+        bad("invalid extended80 metal dimensions or values");
+    const auto quantum = state.quantumPotential_V.size();
+    if ((quantum && quantum != 2 * (count / 3)) ||
+        static_cast<std::uint64_t>(quantum) > maxBytes / 16 - 6 - count - state.metalFermiDrop_V.size() ||
+        !state.quantumPotential_V.allFinite())
+        bad("invalid extended80 quantum dimensions or values");
     if (!state.coordinates.allFinite() || (state.coordinates.tail(2 * (count / 3)).array() < 0).any() ||
         !std::isfinite(state.potentialScale_V) || state.potentialScale_V <= 0 ||
         !std::isfinite(state.concentrationScale_m3) || state.concentrationScale_m3 <= 0 ||
@@ -316,7 +333,7 @@ std::vector<std::uint64_t> extendedStateWords(const ExtendedPopulationState& sta
 {
     const auto size = static_cast<std::size_t>(state.coordinates.size());
     std::vector<std::uint64_t> words;
-    words.reserve(2 * (size + 6));
+    words.reserve(2 * (size + 6 + state.metalFermiDrop_V.size() + state.quantumPotential_V.size()));
     const auto append = [&](long double value) {
         const auto pair = encodeExtended80(value);
         words.insert(words.end(), pair.begin(), pair.end());
@@ -325,6 +342,8 @@ std::vector<std::uint64_t> extendedStateWords(const ExtendedPopulationState& sta
                             state.deviceBias_V, state.supplyBias_V, state.drainCurrent_A_per_um})
         append(value);
     for (Eigen::Index i = 0; i < state.coordinates.size(); ++i) append(state.coordinates[i]);
+    for (Eigen::Index i = 0; i < state.metalFermiDrop_V.size(); ++i) append(state.metalFermiDrop_V[i]);
+    for (Eigen::Index i = 0; i < state.quantumPotential_V.size(); ++i) append(state.quantumPotential_V[i]);
     return words;
 }
 
@@ -338,9 +357,12 @@ void writeExtendedPopulationArchive(const std::filesystem::path& path,
     validateExtendedState(state);
     requireExtendedIdentity(identity);
     const auto size = static_cast<std::size_t>(state.coordinates.size());
+    const auto metalSize = static_cast<std::size_t>(state.metalFermiDrop_V.size());
+    const bool withQuantum = state.quantumPotential_V.size() != 0;
     const auto words = extendedStateWords(state);
+    const auto rows = words.size() / 2;
     const auto write = [&](HighFive::File& file) {
-        file.createAttribute("schema", std::string(extendedSchema));
+        file.createAttribute("schema", std::string(extendedStateSchema(metalSize != 0, withQuantum)));
         file.createAttribute("mesh_sha256", identity.meshSha256);
         file.createAttribute("input_sha256", identity.inputSha256);
         file.createAttribute("role", std::string(extendedRole(identity.role)));
@@ -349,16 +371,16 @@ void writeExtendedPopulationArchive(const std::filesystem::path& path,
             H5Tequal(diskType.getId(), H5T_STD_U64LE) <= 0)
             bad("uint64 representation unavailable");
         HighFive::DataSetCreateProps properties;
-        properties.add(HighFive::Chunking(std::min(size + 6, std::size_t{1024}), std::size_t{2}));
+        properties.add(HighFive::Chunking(std::min(rows, std::size_t{1024}), std::size_t{2}));
         if (H5Pset_fletcher32(properties.getId()) < 0)
             bad("cannot enable extended80 state checksum");
-        auto data = file.createDataSet("state_words", HighFive::DataSpace({size + 6, 2}),
+        auto data = file.createDataSet("state_words", HighFive::DataSpace({rows, 2}),
                                        diskType, properties);
         data.write_raw(words.data());
     };
     if (identity.role == ExtendedPopulationArchiveRole::Accepted) {
         writeCheckpoint(path, write, [&](const std::filesystem::path& pending) {
-            const auto recovered = readExtendedPopulationArchive(pending, size / 3, identity);
+            const auto recovered = readExtendedPopulationArchive(pending, size / 3, identity, metalSize, withQuantum);
             if (extendedStateWords(recovered) != words)
                 bad("accepted extended80 state failed exact readback");
         });
@@ -369,24 +391,32 @@ void writeExtendedPopulationArchive(const std::filesystem::path& path,
 
 ExtendedPopulationState readExtendedPopulationArchive(const std::filesystem::path& path,
                                                       std::uint64_t expectedNodes,
-                                                      const ExtendedPopulationArchiveIdentity& expectedIdentity) {
+                                                      const ExtendedPopulationArchiveIdentity& expectedIdentity,
+                                                      std::uint64_t expectedMetalNodes,
+                                                      bool expectQuantumFields) {
     requireExtended80Format();
     checkPath(path);
     requireExtendedIdentity(expectedIdentity);
     if (!expectedNodes || expectedNodes > maxExtendedNodes) bad("invalid expected node count");
+    const auto count = static_cast<std::size_t>(3 * expectedNodes);
+    if (expectedMetalNodes > maxBytes / 16 - 6 - count) bad("invalid expected metal node count");
+    const auto quantumCount = expectQuantumFields ? static_cast<std::size_t>(2 * expectedNodes) : 0U;
+    if (quantumCount > maxBytes / 16 - 6 - count - expectedMetalNodes)
+        bad("invalid expected quantum field sizes");
     if (std::filesystem::file_size(path) > maxBytes + maxBytes / 16)
         bad("file exceeds size limit");
     HighFive::File file(path.string(), HighFive::File::ReadOnly);
-    if (textAttribute(file, "schema") != extendedSchema) bad("unsupported extended80 population schema");
+    if (textAttribute(file, "schema") != extendedStateSchema(expectedMetalNodes != 0, expectQuantumFields))
+        bad("unsupported extended80 population schema for expected fields");
     if (textAttribute(file, "mesh_sha256") != expectedIdentity.meshSha256) bad("mesh identity mismatch");
     if (textAttribute(file, "input_sha256") != expectedIdentity.inputSha256) bad("solver input identity mismatch");
     if (textAttribute(file, "role") != extendedRole(expectedIdentity.role)) bad("state role mismatch");
     auto data = file.getDataSet("state_words");
-    const auto count = static_cast<std::size_t>(3 * expectedNodes);
-    if (data.getDimensions() != std::vector<std::size_t>{count + 6, 2} ||
+    const auto rows = count + 6 + static_cast<std::size_t>(expectedMetalNodes) + quantumCount;
+    if (data.getDimensions() != std::vector<std::size_t>{rows, 2} ||
         H5Tequal(data.getDataType().getId(), H5T_STD_U64LE) <= 0)
         bad("extended80 population type or dimensions mismatch");
-    std::vector<std::uint64_t> words(2 * (count + 6));
+    std::vector<std::uint64_t> words(2 * rows);
     data.read_raw(words.data());
     std::size_t i = 0;
     const auto next = [&]() {
@@ -404,6 +434,12 @@ ExtendedPopulationState readExtendedPopulationArchive(const std::filesystem::pat
     state.coordinates.resize(count);
     for (Eigen::Index k = 0; k < state.coordinates.size(); ++k)
         state.coordinates[k] = next();
+    state.metalFermiDrop_V.resize(expectedMetalNodes);
+    for (Eigen::Index k = 0; k < state.metalFermiDrop_V.size(); ++k)
+        state.metalFermiDrop_V[k] = next();
+    state.quantumPotential_V.resize(quantumCount);
+    for (Eigen::Index k = 0; k < state.quantumPotential_V.size(); ++k)
+        state.quantumPotential_V[k] = next();
     validateExtendedState(state);
     return state;
 }

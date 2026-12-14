@@ -34,6 +34,7 @@ struct ExtendedFixedBiasUpdateObservation {
     std::size_t protectedElectrons, protectedHoles;
     long double alpha, updateError, scaledResidualBefore, scaledResidualAfter;
     const ExtendedVector& residual;
+    long double current_A_per_um, loadResidual_V;
 };
 
 struct ExtendedFixedBiasNewtonConfig {
@@ -54,6 +55,17 @@ struct ExtendedFixedBiasNewtonConfig {
     // an accepted local_nonpositive rewrite. The original residual is retained.
     std::function<ExtendedSparseMatrix(const ExtendedPopulationState&)> afterLocalProtectionJacobian = {};
     std::function<void(const ExtendedPopulationState&, const ExtendedFixedBiasUpdateObservation&)> observeAcceptedUpdate = {};
+    /// Additional physical acceptance on the same assembled trial frame.
+    std::function<bool(const ExtendedPopulationDeviceSystem&)> physicalAcceptance = {};
+    /// Reconstruct analytically eliminated populations in a fixed-Fermi equilibrium trial.
+    std::function<void(ExtendedPopulationState&)> projectEquilibriumPopulations = {};
+    /// Certify an exact-equilibrium seed against the ordinary assembled equations.
+    /// When set, the same row-scaled residual limit also applies after an update.
+    std::optional<long double> scaledResidualTolerance = std::nullopt;
+    ExtendedBorderedFactorCache* linearFactorCache = nullptr;
+    /// Cap only the line-search weight of depleted carrier rows using the
+    /// physical update references. The original residual still certifies a step.
+    bool lineSearchUsesDensityReferences = false;
 };
 
 struct ExtendedFixedBiasNewtonResult {
@@ -63,11 +75,14 @@ struct ExtendedFixedBiasNewtonResult {
     Eigen::Index factoredDimension = 0;
     long double scaledResidual = 0;
     long double linearBackwardError = 0;
+    Eigen::Index worstLinearBackwardRow = -1;
     long double scaledLinearDefect = 0;
     long double acceptedAlpha = 0;
+    bool certifiedSeed = false;
     bool converged = false;
     std::string failure;
     std::optional<ExtendedRhsGrowthReport> rhsGrowth;
+    long double rawScaledLinearDefect = 0;
 };
 
 using ExtendedFixedBiasAssembly =
@@ -92,10 +107,18 @@ struct ExtendedSeriesResistorNewtonConfig {
     bool eliminateContactPotentials = false;
 };
 
+struct ExtendedConservativePort {
+    ExtendedVector derivative;
+    long double current_A_per_um;
+};
+
 struct ExtendedSeriesResistorFrame {
     ExtendedPopulationDeviceSystem device;
     ExtendedVector portDerivative;
     long double current_A_per_um;
+    // A row-equivalent form of the pad current after adding conductor KCL.
+    // Acceptance and reporting still use the actual pad reaction.
+    std::optional<ExtendedConservativePort> conservativePort;
 };
 
 using ExtendedSeriesResistorAssembly =

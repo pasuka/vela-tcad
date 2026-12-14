@@ -350,6 +350,10 @@ std::string bvProcessConfigurationFingerprint(
         canonical << ";element_box=" << mobility.edgeAveraging
                   << ";surface_discretization=" << mobility.surface.discretization
                   << ";hfs_discretization=" << mobility.highFieldGradientDiscretization;
+        if (mobility.usesInterfaceHfsInterpolation())
+            canonical << ";interface_hfs_ref_density_m3="
+                      << mobility.electronInterfaceHfsRefDensity * mobility.internalConcentrationToM3 << ':'
+                      << mobility.holeInterfaceHfsRefDensity * mobility.internalConcentrationToM3;
         for(const auto& material:mobility.constantMaterials)
             canonical << ";constant_material=" << material;
     }
@@ -448,7 +452,9 @@ BVProcessProbeResult evaluateBVProcessProbe(
             const auto evaluated=detail::phumobElementAvalancheSourceIntegralsLocal(
                 impactConfig,mobilityConfig,mesh,doping,cellMaterials,cell.id,psi,fn,fp,n,p,&diagnostic,false,
                 normalizedPopulation ? &normalizedN : nullptr, normalizedPopulation ? &normalizedP : nullptr);
-            const auto measures=detail::cellBoxNodeMeasures(mesh,cell.id);
+            const auto measures=impactConfig.sourceVolumePolicy=="clipped_element_voronoi"
+                ? BoxGeometryBuilder::clippedVoronoiVertexVolumes(mesh,cell)
+                : detail::cellBoxNodeMeasures(mesh,cell.id);
             for(int carrier=0;carrier<2;++carrier) for(int k=0;k<3;++k) {
                 const bool electron=carrier==0;
                 BVProcessProbeRecord record;
@@ -461,7 +467,7 @@ BVProcessProbeResult evaluateBVProcessProbe(
                 record.finalMobility=electron?diagnostic.electronMobility[k]:diagnostic.holeMobility[k];
                 record.lowFieldMobility=electron?diagnostic.electronLowFieldMobility[k]:diagnostic.holeLowFieldMobility[k];
                 record.impactField=electron?diagnostic.electronDrive:diagnostic.holeDrive;
-                record.highFieldDrive=electron?diagnostic.electronHighFieldDrive:diagnostic.holeHighFieldDrive;
+                record.highFieldDrive=electron?diagnostic.electronHighFieldDrive[k]:diagnostic.holeHighFieldDrive[k];
                 record.alpha=electron?diagnostic.electronAlpha:diagnostic.holeAlpha;
                 record.currentVector=-record.midpointDensity*record.finalMobility*record.quasiFermiGradientVector;
                 record.currentVectorProvenance="vertex_density_phumob_gradqf";

@@ -27,6 +27,7 @@ struct IalElementAvalancheOptions {
     std::size_t mobilityVertex = 3; ///< Unset; evaluation rejects until supplied.
     /// Explicit source shares, distinct from transport/mobility box measures.
     std::array<Real,3> sourceMeasure_m2{};
+    bool clippedSourceMeasures = false; ///< Require source shares from a clipped geometry export.
     ElementIonizationCurve electron{7.03e7,1.231e8,7.03e7,1.231e8};
     ElementIonizationCurve hole{1.582e8,2.036e8,6.71e7,1.693e8};
     Real minimumField_V_per_m = 100.;

@@ -11,6 +11,7 @@
 #include <numeric>
 #include <sstream>
 #include <iomanip>
+#include <tuple>
 
 namespace vela {
 namespace {
@@ -28,9 +29,15 @@ template<class Scalar, class Segment>
 auto buildSurfaceGeometry(const DeviceMesh& mesh, const std::vector<std::array<Scalar,2>>& xy,
                           const std::map<Pair,std::vector<Index>>& adjacent,
                           const std::set<Pair>& contactEdges,
-                          const std::array<Scalar,3>& crystalX, const std::array<Scalar,3>& crystalY)
+                          const std::array<Scalar,3>& crystalX, const std::array<Scalar,3>& crystalY,
+                          bool stiPartialLayer)
 {
-    std::vector<Segment> segments;std::map<Index,std::array<Scalar,2>> tangents;
+    using Tangent = std::array<Scalar,2>;
+    struct Face { Tangent tangent; bool material, oxide; };
+    std::vector<Segment> segments;
+    std::map<Index,std::vector<Face>> faces;
+    std::map<Index,Tangent> tangents;
+    std::set<Index> oxideSupport, zeroDistance;
     std::map<Index,bool> tangentIsMaterialInterface;
     for (const auto& [edge,cells]:adjacent) {
         bool si=false,oxide=false,other=false;Index siCell=0;
@@ -49,6 +56,10 @@ auto buildSurfaceGeometry(const DeviceMesh& mesh, const std::vector<std::array<S
         }
         if (other||(cells.size()==1&&!contactEdges.count(edge)))
             for (Index id:cells) if (silicon(mesh,mesh.getCell(id))) {
+                if (stiPartialLayer) {
+                    faces[id].push_back({{dx/length, dy/length}, other, oxide});
+                    continue;
+                }
                 // At an interface termination, use the material interface for
                 // ParallelToInterface, ahead of an ordinary exterior face.
                 // Multiple nonparallel faces of equal priority remain unsupported.
@@ -65,7 +76,32 @@ auto buildSurfaceGeometry(const DeviceMesh& mesh, const std::vector<std::array<S
                 tangents[id]={dx/length,dy/length};tangentIsMaterialInterface[id]=other;
             }
     }
-    return std::pair{buildIalInterfaceGeometry(xy, segments, crystalX, crystalY), std::move(tangents)};
+    auto nodes = buildIalInterfaceGeometry(xy, segments, crystalX, crystalY);
+    if (stiPartialLayer) {
+        for (const auto& cell : mesh.cells()) {
+            if (silicon(mesh, cell) &&
+                std::ranges::all_of(cell.node_ids, [&](Index id) { return nodes[id].distance_m == 0; }))
+                zeroDistance.insert(cell.id);
+        }
+        for (const auto& [id, cellFaces] : faces) {
+            const auto priority = [](const Face& face) { return face.oxide ? 2 : face.material ? 1 : 0; };
+            const auto& selected = *std::ranges::max_element(cellFaces, {}, priority);
+            if (selected.oxide) oxideSupport.insert(id);
+            if (zeroDistance.contains(id)) continue;
+            bool transverseExterior = false;
+            for (const auto& face : cellFaces) {
+                const auto& a = selected.tangent;
+                const auto& b = face.tangent;
+                if (std::abs(a[0]*b[1]-a[1]*b[0]) <= 1e-12) continue;
+                if (priority(selected) == priority(face))
+                    throw std::invalid_argument("IALMob PartialLayer cell " + std::to_string(id) +
+                                                " has ambiguous nonzero-distance interfaces");
+                if (selected.oxide && !face.material) transverseExterior = true;
+            }
+            if (!transverseExterior) tangents.emplace(id, selected.tangent);
+        }
+    }
+    return std::tuple{std::move(nodes), std::move(tangents), std::move(oxideSupport), std::move(zeroDistance)};
 }
 std::shared_ptr<const IalTransportGeometry> geometry(const MobilityModelConfig& config,const DeviceMesh& mesh) {
     ScopedPerformanceTimer timer("ialmob.geometry");
@@ -73,7 +109,10 @@ std::shared_ptr<const IalTransportGeometry> geometry(const MobilityModelConfig& 
     std::ifstream stream(options.geometryFile);
     if (!stream) throw std::invalid_argument("Cannot read IALMob transport geometry: "+options.geometryFile);
     const json input=json::parse(stream);
-    keys(input,{"schema","node_count","cell_count","cells"});
+    keys(input,{"schema","node_count","cell_count","cells","surface_rule"});
+    const auto surfaceRule = input.value("surface_rule", std::string{});
+    if (!surfaceRule.empty() && surfaceRule != "sti_partial_layer")
+        throw std::invalid_argument("Unsupported IALMob surface rule");
     if (input.at("schema")!="vela.ialmob.transport_geometry.v1"||
         input.at("node_count").get<Index>()!=mesh.numNodes()||
         input.at("cell_count").get<Index>()!=mesh.numCells())
@@ -104,7 +143,9 @@ std::shared_ptr<const IalTransportGeometry> geometry(const MobilityModelConfig& 
     }
     for (const auto& name:options.effectiveElectrodes)
         if (!foundContacts.count(name)) throw std::invalid_argument("Unknown IALMob effective electrode: "+name);
-    const auto [nodes,tangents]=buildSurfaceGeometry<Real,IalInterfaceSegment>(mesh,xy,adjacent,contactEdges,options.crystalX,options.crystalY);
+    result->stiPartialLayer = surfaceRule == "sti_partial_layer";
+    const auto [nodes,tangents,oxideSupport,zeroDistance] = buildSurfaceGeometry<Real,IalInterfaceSegment>(
+        mesh, xy, adjacent, contactEdges, options.crystalX, options.crystalY, result->stiPartialLayer);
     std::set<Index> seenCells;
     std::vector<Real> coefficientSum(mesh.numEdges(),0.);
     for (const auto& row:input.at("cells")) {
@@ -125,6 +166,8 @@ std::shared_ptr<const IalTransportGeometry> geometry(const MobilityModelConfig& 
             options.electrons.at(support.family[k]);options.holes.at(support.family[k]);
         }
         support.geometry.touchesEffectiveElectrode=detail::cellTouchesContact(c,effectiveNodes);
+        support.geometry.interfaceTakesPrecedence = oxideSupport.contains(id);
+        support.geometry.useVertexOppositeEdgeNormals = zeroDistance.contains(id);
         support.geometry.partialBoundaryLayer=tangents.count(id)!=0;
         if (support.geometry.partialBoundaryLayer) support.geometry.boundaryTangent=tangents.at(id);
         const auto coeff=row.at("edge_coefficients").get<std::array<Real,3>>();
@@ -142,7 +185,12 @@ std::shared_ptr<const IalTransportGeometry> geometry(const MobilityModelConfig& 
         std::ifstream sourceStream(options.avalancheGeometryFile);
         if (!sourceStream) throw std::invalid_argument("Cannot read IALMob avalanche geometry");
         const json source=json::parse(sourceStream);
-        keys(source,{"schema","scope","node_count","cell_count","cells"});
+        keys(source,{"schema","scope","node_count","cell_count","cells","source_volume_policy"});
+        if (source.contains("source_volume_policy")) {
+            if (source.at("source_volume_policy")!="clipped_element_voronoi")
+                throw std::invalid_argument("Unsupported IALMob avalanche geometry volume policy");
+            result->clippedAvalancheMeasures = true;
+        }
         const auto indexValue=[](const json& value) -> Index {
             if (!value.is_number_integer() || value.get<long double>()<0 ||
                 value.get<long double>()>std::numeric_limits<Index>::max())
@@ -194,6 +242,8 @@ std::shared_ptr<const IalTransportGeometry> geometry(const MobilityModelConfig& 
             // The relative allowance covers coordinate/export roundoff only.
             if (total>area*(1.+1e-10))
                 throw std::invalid_argument("IALMob avalanche source shares exceed cell area");
+            if (result->clippedAvalancheMeasures && total<area*(1.-1e-10))
+                throw std::invalid_argument("Clipped IALMob avalanche source shares must close to the triangle area");
             support.avalanche=selected;
         }
         if (sourceSeen!=seenCells) throw std::invalid_argument("Missing IALMob avalanche Si cell");
@@ -309,6 +359,47 @@ void prepareIalTransportGeometry(MobilityModelConfig& config,const DeviceMesh& m
     if (!config.ialmobGeometry) config.ialmobGeometry=geometry(config,mesh);
 }
 
+detail::NativeElectrodeAdjacency detail::nativeElectrodeAdjacency(
+    const DeviceMesh& mesh, std::span<const std::array<Index, 2>> metalInterfaceEdges)
+{
+    std::set<Pair> metalEdges, electrodeEdges;
+    for (const auto& edge : metalInterfaceEdges)
+        metalEdges.insert(pair(edge[0], edge[1]));
+
+    std::vector<std::optional<Index>> implicitElectrode(mesh.numNodes());
+    for (const auto& contact : mesh.contacts()) {
+        for (const auto& edge : contact.edge_node_ids)
+            electrodeEdges.insert(pair(edge[0], edge[1]));
+        if (contact.edge_node_ids.empty())
+            for (const auto node : contact.node_ids)
+                implicitElectrode.at(node) = contact.id;
+    }
+
+    NativeElectrodeAdjacency result{std::vector<bool>(mesh.numCells()), std::vector<bool>(mesh.numCells())};
+    std::vector<bool> electrodeVertices(mesh.numNodes());
+    for (const auto& edge : mesh.edges()) {
+        const auto& adjacent = mesh.edgeCells().at(edge.id);
+        const auto nodes = pair(edge.n0, edge.n1);
+        if (adjacent.size() != 1 || metalEdges.contains(nodes))
+            continue;
+        const auto owner = implicitElectrode[edge.n0];
+        if (electrodeEdges.contains(nodes) || (owner && owner == implicitElectrode[edge.n1])) {
+            result.edgeCells[adjacent.front()] = true;
+            electrodeVertices[edge.n0] = true;
+            electrodeVertices[edge.n1] = true;
+        }
+    }
+    for (const auto& cell : mesh.cells())
+        result.vertexCells[cell.id] = cellTouchesContact(cell, electrodeVertices);
+    return result;
+}
+
+std::vector<bool> detail::cellsOnNativeExternalElectrodes(
+    const DeviceMesh& mesh, std::span<const std::array<Index, 2>> metalInterfaceEdges)
+{
+    return nativeElectrodeAdjacency(mesh, metalInterfaceEdges).edgeCells;
+}
+
 ExtendedIalTransportMeasures readExtendedIalTransportMeasures(
     const MobilityModelConfig& config, const DeviceMesh& mesh,
     std::optional<long double> lengthScale_m,
@@ -326,9 +417,18 @@ ExtendedIalTransportMeasures readExtendedIalTransportMeasures(
         return WideJson::parse(input);
     };
     const auto matches = [](const auto& exact, const auto& compatibility) {
-        for (std::size_t i = 0; i < exact.size(); ++i)
-            if (!std::isfinite(exact[i]) || exact[i] < 0 || static_cast<Real>(exact[i]) != compatibility[i])
+        for (std::size_t i = 0; i < exact.size(); ++i) {
+            const auto value = exact[i];
+            const Real view = compatibility[i];
+            const Real rounded = static_cast<Real>(value);
+            // Parsing a decimal in extended80 can land exactly halfway
+            // between adjacent binary64 numbers. Then rounding twice can
+            // differ from the original direct binary64 parse.
+            const bool midpoint = rounded != view && std::nextafter(view, rounded) == rounded &&
+                value == std::midpoint(static_cast<long double>(view), static_cast<long double>(rounded));
+            if (!std::isfinite(value) || value < 0 || (rounded != view && !midpoint))
                 throw std::invalid_argument("Extended IALMob measures disagree with validated geometry");
+        }
     };
     const auto cellMatches = [&](const auto& row, Index id) {
         return row.at("cell_id") == id &&
@@ -424,15 +524,20 @@ ExtendedIalTransportMeasures readExtendedIalTransportMeasures(
         std::array<long double,3> crystalX, crystalY;
         std::ranges::copy(config.ialmob->crystalX, crystalX.begin());
         std::ranges::copy(config.ialmob->crystalY, crystalY.begin());
-        const auto [nodes, tangents] = buildSurfaceGeometry<long double,ExtendedIalInterfaceSegment>(
-            mesh, xy, adjacent, contactEdges, crystalX, crystalY);
+        const auto [nodes, tangents, oxideSupport, zeroDistance] =
+            buildSurfaceGeometry<long double,ExtendedIalInterfaceSegment>(
+                mesh, xy, adjacent, contactEdges, crystalX, crystalY, geometry.stiPartialLayer);
         out.surface.resize(geometry.cells.size());
         for (std::size_t i = 0; i < geometry.cells.size(); ++i) {
             const auto cellId = geometry.cells[i].cellId;
             const auto& c = mesh.getCell(cellId);
             auto& support = out.surface[i];
-            if (const auto tangent = tangents.find(cellId); tangent != tangents.end())
+            if (const auto tangent = tangents.find(cellId); tangent != tangents.end()) {
                 support.tangent = tangent->second;
+                support.partialBoundaryLayer = true;
+            }
+            support.interfaceTakesPrecedence = oxideSupport.contains(cellId);
+            support.useVertexOppositeEdgeNormals = zeroDistance.contains(cellId);
             for (int k = 0; k < 3; ++k) {
                 const auto& node = nodes.at(c.node_ids[k]);
                 support.distances[k] = node.distance_m;
@@ -502,6 +607,8 @@ IalElementAvalancheResult evaluateIalTransportAvalancheCell(
     const auto& support=config.ialmobGeometry->cells.at(index);
     if (!support.avalanche)
         throw std::invalid_argument("Element density-gradient source requires observed avalanche geometry");
+    if (options.clippedSourceMeasures && !config.ialmobGeometry->clippedAvalancheMeasures)
+        throw std::invalid_argument("ElementVolumeAvalanche requires explicit clipped IALMob source geometry");
     if (config.ialmob->element.referenceDensity_m3!=0.)
         throw std::invalid_argument("Element density-gradient source requires zero HFS reference density");
     const Real velocityFactor=config.internalMobilityToM2PerVS*config.internalFieldToVPerM;
@@ -546,9 +653,11 @@ ExtendedIalTransportCell evaluateExtendedIalTransportCell(
         throw std::invalid_argument("Extended IALMob cell uses the isothermal reference kernel");
     const auto fields = detail::buildIalPopulationFields(state, potentialScale_V, thermalVoltage_V);
     BasicIalElementGeometry<ArithmeticReal> geometry;
-    geometry.partialBoundaryLayer = support.geometry.partialBoundaryLayer;
-    geometry.touchesEffectiveElectrode = support.geometry.touchesEffectiveElectrode;
     const auto* surface = measures && !measures->surface.empty() ? &measures->surface.at(supportIndex) : nullptr;
+    geometry.partialBoundaryLayer = surface ? surface->partialBoundaryLayer : support.geometry.partialBoundaryLayer;
+    geometry.touchesEffectiveElectrode = support.geometry.touchesEffectiveElectrode;
+    geometry.interfaceTakesPrecedence = surface ? surface->interfaceTakesPrecedence : support.geometry.interfaceTakesPrecedence;
+    geometry.useVertexOppositeEdgeNormals = surface ? surface->useVertexOppositeEdgeNormals : support.geometry.useVertexOppositeEdgeNormals;
     if (surface)
         std::ranges::copy(surface->tangent, geometry.boundaryTangent.begin());
     else
@@ -591,9 +700,14 @@ ExtendedIalTransportCell evaluateExtendedIalTransportCell(
     if (avalanche) {
         if (!support.avalanche || referenceDensity != 0 || temperature_K != 300.L)
             throw std::invalid_argument("Extended SLOT avalanche requires bound shares, zero HFS reference density and 300 K");
+        if (avalanche->clippedSourceMeasures && !config.ialmobGeometry->clippedAvalancheMeasures)
+            throw std::invalid_argument("ElementVolumeAvalanche requires explicit clipped IALMob source geometry");
         const auto chosen = support.avalanche->mobilityVertex;
         avalanche->sourceMeasure_m2 = support.avalanche->sourceMeasure_m2;
-        out.avalanche = evaluateIalPopulationAvalancheFromMobility(geometry, state,
+        auto avalancheGeometry = geometry;
+        if (measures && !measures->avalancheExternalElectrodeCells.empty())
+            avalancheGeometry.touchesEffectiveElectrode = measures->avalancheExternalElectrodeCells.at(cellId);
+        out.avalanche = evaluateIalPopulationAvalancheFromMobility(avalancheGeometry, state,
             potentialScale_V, thermalVoltage_V, {mobility.electron.at(chosen), mobility.hole.at(chosen)}, *avalanche,
             measures ? &measures->avalanche.at(supportIndex) : nullptr,
             measures && measures->ionization ? &*measures->ionization : nullptr);

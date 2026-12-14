@@ -240,7 +240,10 @@ inline Real elementBoxCellMobility(const DeviceMesh& mesh,const DopingModel& dop
                 material.temperature_K.value_or(300.),carrier==CarrierType::Electron?config->electronLombardi:config->holeLombardi,*config).mobility;
         }
         if(config && usesElementHighField(*config)) {
-            const auto drive=elementHighFieldDrive(*config,mesh,cid,*psi,carrier==CarrierType::Electron?populations->phin:populations->phip);
+            const bool electron = carrier == CarrierType::Electron;
+            const auto* density = electron ? populations->electrons : populations->holes;
+            const auto drive=elementHighFieldDrive(*config,mesh,cid,*psi,
+                electron?populations->phin:populations->phip,(*density)(node),config->interfaceHfsRefDensity(carrier));
             mu=evaluateElementCanali(mu,drive.field,carrier==CarrierType::Electron?config->electronField:config->holeField,100./config->internalFieldToVPerM).mobility;
         }
         return mu;
@@ -346,12 +349,18 @@ inline std::vector<ElementBoxPhuMobDerivative> elementBoxPhuMobDerivatives(
                 const auto correction=evaluateElementLombardi(mu,field,config.surface.nodeDistances[node],doping.totalImpurity(node),mat.temperature_K.value_or(300.),carrier==CarrierType::Electron?config.electronLombardi:config.holeLombardi,config);
                 ElementCanaliValue hfs{correction.mobility,1.,0.};
                 if(usesElementHighField(config)) {
-                    const auto drive=elementHighFieldDrive(config,mesh,cid,*psi,carrier==CarrierType::Electron?phin:phip);
+                    const bool electron = carrier == CarrierType::Electron;
+                    const auto drive=elementHighFieldDrive(config,mesh,cid,*psi,electron?phin:phip,
+                        electron?n(node):p(node),config.interfaceHfsRefDensity(carrier));
                     hfs=evaluateElementCanali(correction.mobility,drive.field,carrier==CarrierType::Electron?config.electronField:config.holeField,100./config.internalFieldToVPerM);
                     for(int z=0;z<3;++z) {
                         const Real d=static_cast<Real>(weight*hfs.fieldDerivative*drive.derivative[z]);
-                        result.push_back({cell.node_ids[z],0.,0.,drive.electric?d:0.,drive.electric?0.:d});
+                        const Real electric = static_cast<Real>(weight*hfs.fieldDerivative*drive.electricDerivative[z]);
+                        result.push_back({cell.node_ids[z],0.,0.,electric+(drive.electric?d:0.),drive.electric?0.:d});
                     }
+                    const Real densityTerm = static_cast<Real>(weight*hfs.fieldDerivative*drive.logDensityDerivative);
+                    if (densityTerm != 0.0)
+                        result.push_back({node,electron?densityTerm:0.,electron?0.:densityTerm});
                 }
                 derivative.electrons*=correction.bulkDerivative*hfs.lowDerivative;derivative.holes*=correction.bulkDerivative*hfs.lowDerivative;
                 const auto& p0=mesh.getNode(cell.node_ids[0]);const auto& p1=mesh.getNode(cell.node_ids[1]);const auto& p2=mesh.getNode(cell.node_ids[2]);

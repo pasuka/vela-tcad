@@ -155,6 +155,15 @@ _SI_FACTORS: Dict[Tuple[str, str], Tuple[str, str, float]] = {
                     "f_e", "f_h", "alpha1_g_k")},
     ("HighFieldDependence", "beta0"): ("1", "1", 1.0),
     ("HighFieldDependence", "vsat0"): ("cm/s", "m/s", 1.0e-2),
+    ("EnormalDependence", "B"): ("cm/s", "m/s", 1.0e-2),
+    ("EnormalDependence", "C"): ("cm^(5/3)/(V^(2/3)*s)", "m^(5/3)/(V^(2/3)*s)", 4.641588833612778e-4),
+    **{("EnormalDependence", name): ("cm^-3", "m^-3", 1.0e6) for name in ("N0", "N1", "N2")},
+    ("EnormalDependence", "alpha"): ("PAR exponent coefficient", "PAR exponent coefficient", 1.0),
+    ("EnormalDependence", "delta"): ("V/s", "V/s", 1.0e-4),
+    ("EnormalDependence", "eta"): ("V^2/(cm*s)", "V^2/(m*s)", 1.0e2),
+    ("EnormalDependence", "l_crit"): ("cm", "m", 1.0e-2),
+    **{("EnormalDependence", name): ("1", "1", 1.0)
+       for name in ("lambda", "k", "A", "aother", "nu")},
     ("Scharfetter", "taumin"): ("s", "s", 1.0),
     ("Scharfetter", "taumax"): ("s", "s", 1.0),
     ("Scharfetter", "Nref"): ("cm^-3", "m^-3", 1.0e6),
@@ -176,6 +185,8 @@ _SI_FACTORS: Dict[Tuple[str, str], Tuple[str, str, float]] = {
     ("vanOverstraetendeMan", "hbarOmega"): ("eV", "eV", 1.0),
     ("QuantumPotentialParameters", "theta"): ("1", "1", 1.0),
 }
+_POSITIVE_ENORMAL_COEFFICIENTS = {"B", "N0", "N1", "delta", "eta", "l_crit", "nu"}
+_NONNEGATIVE_ENORMAL_COEFFICIENTS = {"C", "N2"}
 _REFERENCE_T = 300.0
 _T_TOL = 1.0e-9
 
@@ -616,6 +627,8 @@ def emit_materials(par_path: Path, *, active_models: Sequence[str], temperature_
         arithmetic_sections = {}
         relevant_sections = set(MATERIAL_SECTIONS)
         if role == ROLE_TRANSPORT:
+            if "Enormal" in model_set and "EnormalDependence" in merged:
+                relevant_sections.add("EnormalDependence")
             for model, section in MODEL_SECTIONS.items():
                 if model in model_set:
                     if section in merged:
@@ -729,6 +742,13 @@ def _route_solver_parameter(report: dict, material: str, section: str, param: _P
                              model=pmap.SECTION_MODELS.get(section, section), status="unit_unmapped")
     unit_par, unit_si, factor = units
     values = _numbers(param.values)
+    if section == "EnormalDependence":
+        positive = param.base_name in _POSITIVE_ENORMAL_COEFFICIENTS
+        nonnegative = param.base_name in _NONNEGATIVE_ENORMAL_COEFFICIENTS
+        if len(values) != 2 or any(not math.isfinite(value) or (positive and value <= 0)
+                                   or (nonnegative and value < 0) for value in values):
+            raise MaterialsError("E404", path=f"{material}.{section}.{param.raw_name}",
+                                 model="Enormal", status="invalid_carrier_pair")
     if section == "Auger" and param.base_name in ("H", "N0"):
         if len(values) != 2 or any(not math.isfinite(value) or value < 0
                                    or (param.base_name == "N0" and value == 0) for value in values):

@@ -85,7 +85,8 @@ nlohmann::json verifyExtended80StageState(std::istream& request)
         contract.at("input_sha256").get<std::string>(),
         vela::ExtendedPopulationArchiveRole::Accepted};
     const auto state = vela::readExtendedPopulationArchive(
-        contract.at("archive").get<std::string>(), nodes.get<std::uint64_t>(), identity);
+        contract.at("archive").get<std::string>(), nodes.get<std::uint64_t>(), identity,
+        contract.value("metal_node_count", std::uint64_t{0}), contract.value("quantum_fields", false));
     const auto exact = [&](const char* key) {
         return vela::parseArithmeticDecimal<long double>(contract.at(key).get<std::string>());
     };

@@ -23,7 +23,8 @@ from .strategies import THERMIONIC, select_voltage_strategies
 from .common import DeckEmitError, StageControls, _decimal, _decision, _finite
 from .math_controls import (apply_population_linear_defect, apply_precision, apply_stage_math,
                             emit_decimal_controls, mixed_population_policy, record_math_decisions)
-from .coefficients import v2_key
+from decimal import Decimal, localcontext
+from .coefficients import v2_key, _set, slot_idvd_coefficients
 from .physics import apply_interface_transport, emit_physics
 from .profiles import (AVALANCHE_PROFILES, PN2D_OBTUSE_PROFILE, apply_two_terminal_population,
                        apply_sidecar, apply_voltage_profile)
@@ -62,6 +63,7 @@ class EmitOptions:
     compensated_population: bool = False
     diagnostics: tuple[str, ...] = ()
     pn2d_obtuse_qualification: str | None = None
+    equilibrium_seed: str | None = None
     population_linear_defect: str | None = None
     two_terminal_population: bool = False
     allow_mixed_extended80: bool = False
@@ -78,6 +80,21 @@ class StagePlanResult:
 
 
 _SLOT_IDVD_PROFILE = "slot_population_phumob_fixed_bias_v1"
+_STI_BV_PROFILE = "sti_population_bv_v1"
+
+
+def _sti_bv_coefficients(report, temperature):
+    result = slot_idvd_coefficients(report, temperature)
+    with localcontext() as context:
+        context.prec = 50
+        factors = {"B": Decimal("0.01"), "C": Decimal("0.01") ** (Decimal(5) / 3),
+                   "N0": Decimal("1e6"), "N1": Decimal("1e6"), "N2": Decimal("1e6"),
+                   "delta": Decimal("1e-4"), "eta": Decimal("100"), "l_crit": Decimal("0.01")}
+        for row in report["solver_parameters"]:
+            if row["section"] == "EnormalDependence":
+                key = v2_key(row["target"]).removeprefix("solver.")
+                result[key] = str(Decimal(row["decimal_par"]) * factors.get(row["parameter"], 1))
+    return result
 
 
 def _basename(value: str, label: str) -> str:
@@ -222,11 +239,12 @@ def _validate_result(result: StagePlanResult) -> None:
 def emit_stage_plan(ir: dict, *, mesh_qualification: dict, materials_report: dict,
                     work_dir: str, cmd_basename: str, cmd_sha256: str,
                     options: EmitOptions | None = None, sidecar: dict | None = None,
-                    slot_context: dict | None = None) -> StagePlanResult:
+                    slot_context: dict | None = None, metal_reduction: dict | None = None) -> StagePlanResult:
     """Generate a deterministic C4 plan and runner decks without mutating inputs."""
     try:
         return _emit(ir, mesh_qualification, materials_report, work_dir, cmd_basename,
-                     cmd_sha256, options or EmitOptions(), sidecar, {}, slot_context=slot_context)
+                     cmd_sha256, options or EmitOptions(), sidecar, {}, slot_context=slot_context,
+                     metal_reduction=metal_reduction)
     except DeckEmitError:
         raise
     except (KeyError, TypeError, IndexError, ValueError, OverflowError) as error:
@@ -236,10 +254,11 @@ def emit_stage_plan(ir: dict, *, mesh_qualification: dict, materials_report: dic
 def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha: str,
           options: EmitOptions, sidecar: dict | None, rebases: dict,
           current_starts: dict | None = None, saved_voltages: dict | None = None,
-          slot_context: dict | None = None) -> StagePlanResult:
+          slot_context: dict | None = None, metal_reduction: dict | None = None) -> StagePlanResult:
     current_starts = current_starts or {}
     saved_voltages = saved_voltages or {}
     slot_idvd_population = report.get("slot_idvd_population_coordinates", False)
+    sti_binding = report.get("sti_ialmob")
     slot_profile = (slot_context.get("stage_profile", "slot_population_bvds_v1") if slot_context
                     else _SLOT_IDVD_PROFILE if slot_idvd_population else None)
     fixed_slot_bias = slot_profile in ("slot_population_fixed_bias_v1", _SLOT_IDVD_PROFILE)
@@ -301,6 +320,22 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         solver.pop("require_end_to_end_precision", None)
     else:
         solver = emit_physics(ir, report, decisions)
+    if sti_binding:
+        if metal_reduction is None or slot_context:
+            raise DeckEmitError("E407", detail="STI IALMob requires its own projected metal mesh")
+        solver.update(mobility=deepcopy(sti_binding["mobility"]), state_variables="potential_density",
+                      primary_variable_coordinates="unit", coupled_operator="legacy",
+                      quasi_fermi_reference="none", quasi_fermi_update_limit_V=0.,
+                      population_update={"protection": "local_nonpositive"},
+                      normalization={"reference_concentration_cm3": "auto"},
+                      continuity_row_scaling={"enabled": False}, recombination_materials=["Si"])
+        solver["impact_ionization"].update(
+            current_approximation="ialmob_element_density_grad_qf",
+            quasi_fermi_gradient_discretization="cell_gradient",
+            source_mapping_mode="element_vertex_box_measure", source_jacobian="local_ad",
+            ialmob_boundary_field_projection=True,
+            contact_electric_field_fallback_scope="contact_node_cell",
+            contact_electric_field_fallback_mode="cell_gradient_magnitude")
     if "grad_qf_contact_field" in ir["math"]:
         solver["grad_qf_contact_field"] = ir["math"]["grad_qf_contact_field"]
     solver_overrides = (sidecar or {}).get("solver", {})
@@ -319,7 +354,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     reserved_sidecar_keys = {
         "schema", "description", "apply_to", "stage_newton_reltol", "stage_vtk_bias_points",
         "avalanche_current_support_profile", "high_field_gradient_discretization",
-        "bvmethods_operator_profile", "sentaurus_step_control",
+        "bvmethods_operator_profile", "sentaurus_step_control", "sti_ialmob",
     }
     dg_controls = solver_overrides.get("electron_quantum_potential")
     srh_quantum_band_edge = solver_overrides.get("srh_density_coupling") == "quantum_band_edge"
@@ -345,6 +380,22 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                   False, "Explicit mixed linear solver and state path with extended arithmetic")
     interface_parallel_hfs = apply_interface_transport(solver, ir["math"], mesh, decisions)
     contacts, electrodes = _contacts(ir, mesh, report, decisions)
+    if metal_reduction is not None:
+        owners = set(metal_reduction["terminals"])
+        original = {c["name"]: c for c in contacts}
+        if any(name not in original or original[name]["type"] != "ohmic" for name in owners):
+            raise DeckEmitError("E407", detail="equipotential metal requires explicitly declared Ohmic terminals")
+        if any("current_A_per_um" in (s.get("goal") or {}) for s in ir["stages"]):
+            raise DeckEmitError("E407", detail="equipotential metal is limited to voltage-driven stages")
+        for row in metal_reduction["blocking_contacts"]:
+            terminal = row["terminal"]
+            contacts.append({"name": row["name"], "type": "metal_gate", "bias_from": terminal,
+                             "work_function_eV": row["work_function_eV"] - _reference_phi(report)})
+        _decision(decisions, "--ideal-metal", True, "contacts", metal_reduction,
+                  "Use Ohmic Si boundaries and work-function-shifted blocking dielectric boundaries")
+        solver["contact_boundary_reconstruction"] = "legacy_node_local"
+        _decision(decisions, "--ideal-metal", True, "solver.contact_boundary_reconstruction",
+                  "legacy_node_local", "Preserve local doping polarity at shorted Ohmic interfaces")
     if mesh["angles"]["obtuse_element_count"]:
         _decision(decisions, "mesh.angles", mesh["angles"], "mesh_geometry.node_volume_policy",
                   "barycentric", "Imported obtuse elements retained with barycentric volumes")
@@ -404,6 +455,68 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     if igbt_breakdown:
         solver["impact_ionization"].update(sg_bernoulli_reference_density_cm3="material_ni",
                                           sg_vertex_reference_length_um=1.0)
+    interface_ref = math_cfg.get("interface_hfs_ref_density_cm3", {})
+    clipped_avalanche = math_cfg.get("element_volume_avalanche", False)
+    avalanche = solver["impact_ionization"]
+    density_grad_qf = math_cfg.get("avalanche_density_grad_qf")
+    ialmob_source = bool((slot_context or sti_binding) and avalanche.get("current_approximation") == "ialmob_element_density_grad_qf")
+    if density_grad_qf is not None and avalanche["model"] != "none":
+        if density_grad_qf != ialmob_source:
+            raise DeckEmitError("E407", detail="AvalDensGradQF requires a bound IALMob density-gradient "
+                                "avalanche source; -AvalDensGradQF requires a different source")
+        _decision(decisions, "AvalDensGradQF", density_grad_qf,
+                  "solver.impact_ionization.current_approximation", avalanche.get("current_approximation"),
+                  "Preserve the requested avalanche current construction")
+    if ialmob_source:
+        clipped_geometry = bool(sti_binding) or slot_context.get("avalanche_volume_policy") == "clipped_element_voronoi"
+        requested = math_cfg.get("element_volume_avalanche")
+        if requested is not None and requested != clipped_geometry:
+            raise DeckEmitError("E407", detail="ElementVolumeAvalanche disagrees with the bound IALMob source geometry")
+        if clipped_geometry:
+            avalanche["source_volume_policy"] = "clipped_element_voronoi"
+            _decision(decisions, "ElementVolumeAvalanche", requested,
+                      "solver.impact_ionization.source_volume_policy", avalanche["source_volume_policy"],
+                      "Use independently exported clipped IALMob source shares")
+    element_transport = any(interface_ref.values()) or (
+        clipped_avalanche and avalanche["model"] != "none" and not ialmob_source)
+    sti_bv = bool(sti_binding) or (metal_reduction is not None and solver.get("arithmetic_precision") == "extended80"
+              and clipped_avalanche and all(interface_ref.get(carrier, 0) > 0 for carrier in ("electron", "hole"))
+              and solver_overrides.get("state_variables") == "potential_density"
+              and solver_overrides.get("primary_variable_coordinates") == "unit")
+    if sti_bv:
+        slot_profile = _STI_BV_PROFILE
+        fixed_slot_bias = True
+        solver.update(population_stopping_rule="native_approx")
+    if element_transport:
+        mobility = solver["mobility"]
+        if (slot_context or slot_idvd_population or options.pn2d_population
+                or (sidecar or {}).get("bvmethods_operator_profile")
+                or mobility["model"] != "phumob_field_lombardi"
+                or mobility["high_field_driving_force"] != "quasi_fermi_gradient"
+                or solver["temperature_K"] != 300.0):
+            raise DeckEmitError("E407", detail="Element avalanche volume and interface HFS require the "
+                                "300 K classical PhuMob/Enormal/GradQF element transport profile")
+        mobility.update(edge_averaging="element_box_phumob",
+                        high_field_gradient_discretization="element_vertex_partial_layer",
+                        jacobian_field_derivatives=True)
+        mobility.setdefault("surface", {})["discretization"] = "element_distance_gradient"
+        for carrier, density in interface_ref.items():
+            target = f"solver.mobility.{carrier}_interface_hfs_ref_density_cm3"
+            mobility[f"{carrier}_interface_hfs_ref_density_cm3"] = density
+            _decision(decisions, f"RefDens_{carrier[0]}GradQuasiFermi_EparallelToInterface_HFS",
+                      density, target, density, "Use the density-weighted vector drive on Si/insulator elements")
+        solver.setdefault("region_resolved_interface_assembly", {})["transport_edge_geometry"] = "element_box"
+        if avalanche["model"] != "none":
+            if avalanche["model"] != "van_overstraeten" or avalanche["driving_force"] != "quasi_fermi_gradient":
+                raise DeckEmitError("E407", detail="PhuMob element avalanche requires Van Overstraeten and GradQF")
+            avalanche.update(current_approximation="phumob_element_sg_best_vertex",
+                             quasi_fermi_gradient_discretization="cell_gradient",
+                             source_mapping_mode="element_vertex_box_measure", source_jacobian="local_ad")
+            if clipped_avalanche:
+                avalanche["source_volume_policy"] = "clipped_element_voronoi"
+                _decision(decisions, "ElementVolumeAvalanche", True,
+                          "solver.impact_ionization.source_volume_policy", "clipped_element_voronoi",
+                          "Integrate the SG element source over triangle-clipped Voronoi vertex volumes")
     record_math_decisions(math_cfg, source_stages, strategies, decisions,
                           two_terminal=two_terminal,
                           slot_idvd_population=slot_idvd_population,
@@ -429,7 +542,17 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     if slot_idvd_population or interface_parallel_hfs:
         base["mesh_geometry"].update(cell_box_policy="average_intersection",
                                      poisson_permittivity_policy="cell_material")
+    if slot_idvd_population:
+        # The SOA Poisson charge row uses only the semiconductor share of
+        # a vertex volume at Si/dielectric interfaces.
         base["discretization"] = {"poisson_charge_volume_policy": "material_local_box"}
+    if element_transport:
+        base["mesh_geometry"].update(cell_box_policy="average_intersection",
+                                     poisson_permittivity_policy="cell_material",
+                                     edge_coupling_policy="assembled_delaunay_fallback")
+    if sti_binding:
+        base["mesh_geometry"].update(sti_binding["geometry"], cell_box_policy="average_intersection",
+                                     poisson_permittivity_policy="cell_material")
     if report.get("physical_constants_profile", "codata2018") != "codata2018":
         base["physical_constants_profile"] = report["physical_constants_profile"]
     if (not slot_context and solver.get("arithmetic_precision") == "extended80"
@@ -451,6 +574,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         raise DeckEmitError("E407", detail="Bound SLOT and qualified obtuse runs cannot override the linear defect")
     defect_applied = False
     decks, snapshots = [], {}
+    voltage_plot_indices = {}
     current_targets = {}
     statements = ir["solve"]["statements"]
     previous_statement_index = -1
@@ -477,6 +601,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             prefix = statement["file_prefix"]
             state = _basename(prefix + ("" if "." in prefix else "_des.sav"), "Save")
             state = str(Path(state).with_suffix(".h5"))
+            if state == options.equilibrium_seed:
+                raise DeckEmitError("E407", detail="Save would overwrite the equilibrium seed")
             previous = plan["stages"][-1]
             if previous["output_state"] in [v[0] for v in snapshots.values()]:
                 raise DeckEmitError("E407", detail="multiple Save aliases of one stage cannot be emitted")
@@ -495,7 +621,12 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             if set(rebases[index]) - set(voltages):
                 raise DeckEmitError("E407", detail="rebase contains an unknown electrode")
             voltages.update({k: _finite(v, k) for k, v in rebases[index].items()})
-        input_state = plan["stages"][-1]["output_state"] if decks else None
+        input_state = plan["stages"][-1]["output_state"] if decks else options.equilibrium_seed
+        seeded_equilibrium = not decks and input_state is not None
+        if seeded_equilibrium:
+            _basename(input_state, "equilibrium seed")
+            if kind != "initial" or set(source["equations"]) != {"Poisson", "Electron", "Hole"}:
+                raise DeckEmitError("E407", detail="equilibrium seed requires an initial coupled Poisson/Electron/Hole stage")
         load_contact = None
         if kind == "load":
             prefix = ir["solve"]["statements"][source["statement_index"]]["file_prefix"]
@@ -543,7 +674,22 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         times = []
         for member in group:
             for plot in member["outputs"]["plot_files"]:
-                if plot["time"] is None:
+                if condition := plot.get("when"):
+                    if kind != "sweep" or current or not has_voltage_span or condition["contact"] != contact:
+                        raise DeckEmitError("E407", detail="Plot when requires the contact of a voltage sweep")
+                    if options.plot_final_only:
+                        continue
+                    _finite(condition["voltage_V"], "Plot when Voltage")
+                    _basename(plot["file_prefix"], "Plot when FilePrefix")
+                    name = plot["vela_pattern"]
+                    if plot["no_overwrite"]:
+                        number = voltage_plot_indices.get(name, 0)
+                        voltage_plot_indices[name] = number + 1
+                        name = name.replace("NNNN", f"{number:04d}")
+                    entry["vtu_write"].setdefault("voltage_events", []).append({
+                        **condition, "ascending": v1 > v0, "file": name,
+                    })
+                elif plot["time"] is None:
                     entry["vtu_write"]["after_stage"].append(plot["vela_pattern"])
                 else:
                     t = expand_times(plot["time"], wide=wide_checkpoints)
@@ -558,8 +704,9 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         entry["required_t"] = _ordered_times(times, wide_checkpoints)
         deck = deepcopy(base)
         deck["output_csv"] = entry["csv"]
-        deck["contacts"] = [dict(c, bias=start[c["name"]]) for c in contacts]
-        use_newton = regional or slot_context or slot_idvd_population or any(c["type"] == "schottky" for c in contacts)
+        deck["contacts"] = [dict(c, bias=start[c.get("bias_from", c["name"])]) for c in contacts]
+        use_newton = (regional or slot_context or slot_idvd_population or element_transport or metal_reduction is not None
+                      or any(c["type"] == "schottky" for c in contacts))
         method = "newton" if use_newton else "gummel_newton"
         if kind == "load":
             method = "frozen_state"
@@ -573,7 +720,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                               cmd_iterations, line_damping, not_damped)
         if slot_idvd_population:
             apply_idvd_controls(stage, solver["impact_ionization"]["model"])
-        if input_state and not slot_context and not slot_idvd_population and method in ("gummel_newton", "newton"):
+        if input_state and not slot_context and not sti_binding and not slot_idvd_population and method in ("gummel_newton", "newton"):
             # Coupled continuation must preserve the accepted state. A fresh
             # Gummel pass can destroy a good high-injection Newton predictor.
             deck["solver"].update(method="newton", warm_start=True,
@@ -591,6 +738,14 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                 global_continuity_closure={"mode": "enforce", "tolerance": 0.01, "source_floor": 1e-14})
             _decision(decisions, "Coupled", source["equations"], "solver.method", "newton",
                       "Continue the accepted state with referenced quasi-Fermi coordinates", stage=index)
+        if sti_bv:
+            deck["solver"]["line_search"] = False
+        if sti_bv and (not input_state or sti_binding) and method == "newton":
+            deck["solver"].update(
+                carrier_row_convergence={"mode": "enforce", "eps_row": 0.001,
+                    "scale_floor": 1e-30, "min_source_scale_fraction": 0.0,
+                    "min_source_scale": 1e-18, "min_newton_max_iter": deck["solver"]["max_iter"]},
+                global_continuity_closure={"mode": "enforce", "tolerance": 0.01, "source_floor": 1e-14})
         _decision(decisions, "Iterations", source["iterations"] or math_cfg["iterations"],
                   "solver.max_iter", deck["solver"]["max_iter"], "Stage value takes precedence", "W201", index)
         sweep = {"mode": "iv", "contact": contact, "current_contact": contact,
@@ -605,6 +760,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             if not slot_load_line:
                 predictor = "linear" if extrapolate else "none"
                 sweep["continuation"] = {"predictor": {"mode": predictor}}
+                if extrapolate and element_transport:
+                    sweep["continuation"]["predictor"]["retry_from_accepted_on_failure"] = True
                 _decision(decisions, "Extrapolate", extrapolate,
                           "sweep.continuation.predictor.mode", predictor,
                           "Use the Quasistationary setting when present, otherwise inherit Math", stage=index)
@@ -691,7 +848,29 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             if resistance:
                 if current:
                     raise DeckEmitError("E407", detail="current control and series resistance are mutually exclusive")
-                if slot_context:
+                if sti_binding:
+                    deck["solver"]["population_derivative_recovery"] = "after_protection"
+                    sweep.pop("continuation", None)
+                    sweep["external_circuit"] = {
+                        "mode": "series_resistor", "resistance_ohm_um": resistance,
+                        "solver": "coupled_newton", "coupled_linear_solver": "direct_bordered",
+                        "coupled_line_search_mode": "full_step", "coupled_step_control": "quasistationary",
+                        "coupled_state_predictor": "linear" if extrapolate else "constant",
+                        "physical_acceptance_mode": "report",
+                        "load_line_convergence_mode": "enforce", "residual_tolerance_V": 1e-7,
+                        "max_iterations": cmd_iterations,
+                        "coupled_update_convergence": {
+                            **deck["solver"]["population_update_convergence"], "contact_reference_V": 1.0},
+                    }
+                    metric = sweep["external_circuit"]["coupled_update_convergence"]
+                    metric.setdefault("potential_reference_V", 1.)
+                    metric.setdefault("electron_reference_cm3", 1e10)
+                    metric.setdefault("hole_reference_cm3", 1e10)
+                    _decision(decisions, "Extrapolate", extrapolate,
+                              "sweep.external_circuit.coupled_state_predictor",
+                              sweep["external_circuit"]["coupled_state_predictor"],
+                              "Use the bound STI load-line predictor", stage=index)
+                elif slot_context:
                     bind_load_line(stage, sweep, reference, resistance,
                                    slot_load_line=slot_load_line, extrapolate=extrapolate if slot_load_line else None)
                 else:
@@ -716,6 +895,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             igbt_breakdown=igbt_breakdown, bank_rose_threshold=bank_rose_threshold)
         if use_sidecar:
             apply_sidecar(stage, sidecar, reserved_sidecar_keys, stage_reltol)
+            if entry["kind"] == "equilibrium":
+                sweep.pop("continuation", None)
         explicit_bvmethods = use_sidecar and sidecar.get("bvmethods_operator_profile")
         if explicit_bvmethods or bvmethods_strategy:
             try:
@@ -737,13 +918,25 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         if apply_population_linear_defect(stage, options.population_linear_defect):
             defect_applied = True
         solver = deck["solver"]
+        predictor = sweep.get("continuation", {}).get("predictor", {}).get("mode")
+        if predictor == "boltzmann_log_secant" and (
+                solver["method"] != "newton" or solver.get("state_variables") == "potential_density"
+                or solver.get("carrier_statistics", {}).get("model", "boltzmann") != "boltzmann"
+                or solver.get("bandgap_narrowing", {}).get("model", "none") != "none"
+                or solver.get("electron_quantum_potential", {}).get("enabled", False)
+                or solver.get("split_dd_state") or solver.get("coupled_operator", "legacy") != "legacy"
+                or any(key in sweep for key in ("external_circuit", "voltage_to_current", "fixed_contact_current"))
+                or wide_stage_controls):
+            raise DeckEmitError("E409", file="sidecar",
+                                detail="boltzmann_log_secant requires binary64 classical Boltzmann quasi-Fermi "
+                                       "Newton with fixed contact voltages and no bandgap narrowing")
         if solver.get("state_variables") == "potential_density":
             solver.setdefault("coupled_operator", "legacy")
             solver.setdefault("carrier_statistics", {"model": "boltzmann"})
         circuit = sweep.get("external_circuit")
         if circuit and not slot_context and circuit.get("solver", "nested_scalar") == "nested_scalar":
             sweep.setdefault("boundary_control", {})["adaptive_outer_continuation"] = True
-        sentaurus_steps = (two_terminal or population_strategy or igbt_voltage_stage
+        sentaurus_steps = (sti_binding or two_terminal or population_strategy or igbt_voltage_stage
                            or (use_sidecar and sidecar.get("sentaurus_step_control")))
         if sentaurus_steps and entry.get("sweep", {}).get("mode") == "voltage":
             # Use the CMD Goal and requested output biases as the only
@@ -771,6 +964,9 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                 if target is None:
                     raise DeckEmitError("E409", file="sidecar", detail=f"Stage {index} has no voltage target {bias:g} V")
                 selected.append(target)
+            if entry["vtu_write"].get("voltage_events"):
+                raise DeckEmitError("E409", file="sidecar",
+                                    detail="stage_vtk_bias_points cannot be used with Plot when")
             sweep.update(write_vtk=False, vtk_bias_points=selected)
             if required:
                 sweep["required_bias_points"] = required
@@ -834,6 +1030,20 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                 stage, ir["physics"].get("temperature_K"), slot_profile=slot_profile,
                 fixed_slot_bias=fixed_slot_bias, slot_context=slot_context,
                 slot_idvd_population=slot_idvd_population, report=report)
+            if sti_bv:
+                controls = deck["decimal_stage_controls"]
+                coefficients = _sti_bv_coefficients(report, SourceNumber(controls["solver"]["temperature_K"]))
+                if not sti_binding:
+                    for carrier in ("electron", "hole"):
+                        key = f"{carrier}_interface_hfs_ref_density_cm3"
+                        coefficients[f"mobility.{key}"] = str(_decimal(interface_ref[carrier]))
+                for key, literal in coefficients.items():
+                    if not sti_binding or not key.startswith("mobility."):
+                        _set(deck, "solver." + key, SourceNumber(literal))
+                controls["solver"]["slot_source_coefficients"] = coefficients
+                deck["solver"]["extended80_stage_profile"] = slot_profile
+                controls["metal_work_functions_eV"] = {
+                    row["name"]: row["decimal_work_function_eV"] for row in metal_reduction["blocking_contacts"]}
         plan["stages"].append(entry)
         decks.append(deck)
     if not decks:
@@ -849,7 +1059,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     result = StagePlanResult(plan, decks, decisions, deepcopy({"ir": ir, "mesh": mesh, "report": report,
         "work_dir": work_dir, "cmd_name": cmd_name, "sha": sha, "options": options,
         "sidecar": sidecar, "rebases": rebases, "current_starts": current_starts,
-        "saved_voltages": saved_voltages, "slot_context": slot_context}))
+        "saved_voltages": saved_voltages, "slot_context": slot_context, "metal_reduction": metal_reduction}))
     try:
         _validate_result(result)
     except DeckEmitError as error:

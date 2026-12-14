@@ -24,6 +24,8 @@ void writeExtendedPopulationArchive(const std::filesystem::path& path,
                                     const ExtendedPopulationArchiveIdentity& identity);
 ExtendedPopulationState readExtendedPopulationArchive(const std::filesystem::path& path,
                                                       std::uint64_t expectedNodes,
-                                                      const ExtendedPopulationArchiveIdentity& expectedIdentity);
+                                                      const ExtendedPopulationArchiveIdentity& expectedIdentity,
+                                                      std::uint64_t expectedMetalNodes = 0,
+                                                      bool expectQuantumFields = false);
 
 } // namespace vela

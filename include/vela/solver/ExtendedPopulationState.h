@@ -14,6 +14,11 @@ struct ExtendedPopulationState {
     long double deviceBias_V = 0;
     long double supplyBias_V = 0;
     long double drainCurrent_A_per_um = 0;
+    // Optional metal block in V, relative to each component's pad.
+    ExtendedVector metalFermiDrop_V;
+    // Optional electron and hole quantum fields in V, each in device mesh order.
+    // The Newton frame is [population, quantum, metal, circuit].
+    ExtendedVector quantumPotential_V;
 };
 
 } // namespace vela
