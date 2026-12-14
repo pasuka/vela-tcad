@@ -144,6 +144,16 @@
             "properties": {
               "name": {"type": "string", "minLength": 1},
               "recombination": {"type": "array", "uniqueItems": true, "items": {"enum": ["srh", "auger"]}},
+              "impact_ionization": {
+                "type": "object", "minProperties": 1, "additionalProperties": false,
+                "properties": {"model": {"enum": ["none", "van_overstraeten"]}},
+                "patternProperties": {
+                  "^(electron|hole)_a_(low|high)_(cm|m)_inv$": {"type": "number", "minimum": 0},
+                  "^((electron|hole)_b_(low|high)|switch_field)_V_(per_cm|m)$": {"type": "number", "exclusiveMinimum": 0}
+                },
+                "if": {"required": ["model"], "properties": {"model": {"const": "none"}}},
+                "then": {"maxProperties": 1}
+              },
               "mobility": {"type": "object", "minProperties": 1,
                 "properties": {"model": {"enum": ["constant", "constant_field", "masetti", "masetti_field"]}},
                 "additionalProperties": {"type": "number", "minimum": 0}},

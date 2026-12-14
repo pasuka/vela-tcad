@@ -1,4 +1,5 @@
 #include "vela/solver/NewtonSolver.h"
+#include "vela/equation/AvalancheGeometry.h"
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
@@ -301,4 +302,117 @@ TEST_CASE("Regional model selection bypasses saturation and doping only on the r
     dx[4] = h;
     const VectorXd fd = (dd.residual(x+dx, {}) - dd.residual(x-dx, {})) / (2*h);
     CHECK(jacobian.coeff(5, 4) == Catch::Approx(fd[5]).epsilon(2.e-6));
+}
+
+namespace {
+
+nlohmann::json regionalAvalanche()
+{
+    auto solver = localSolver();
+    // Lower the critical fields for a well-resolved signal on this micron mesh.
+    solver["impact_ionization"] = {
+        {"model", "van_overstraeten"}, {"generation", "current_density"},
+        {"current_approximation", "density_gradient"}, {"driving_force", "electric_field"},
+        {"electron_b_low_V_m", 1.e4}, {"hole_b_low_V_m", 1.5e4}};
+    solver["region_physics"][0]["impact_ionization"] = {
+        {"electron_a_low_m_inv", 1.e6}, {"hole_a_low_m_inv", 2.e6}};
+    solver["region_physics"][1]["impact_ionization"] = {{"model", "none"}};
+    return solver;
+}
+
+} // namespace
+
+TEST_CASE("Regional avalanche partitions SG edge and nodal support by cell area", "[region_physics]")
+{
+    const auto mesh = twoRegions();
+    const auto cfg = newtonConfigFromJson(regionalAvalanche());
+    const auto& av = cfg.impactIonization;
+    const auto parent = makeImpactIonizationModel(av);
+    const auto nodes = detail::buildNodeCellMap(mesh);
+    const auto& edges = detail::buildEdgeCellMap(mesh);
+    const Real field = 1.e4;
+    for (bool electron : {true, false}) {
+        const Real alpha = electron ? 1.e6 * std::exp(-1.) : 2.e6 * std::exp(-1.5);
+        auto atNode = [&](Index i) {
+            return detail::nodeIonizationCoefficient(av, *parent, nodes, mesh, i, field, electron);
+        };
+        CHECK(atNode(2) == Catch::Approx(alpha));
+        CHECK(atNode(3) == 0);
+        CHECK(atNode(0) == Catch::Approx(alpha / 4));
+        bool shared = false;
+        for (Index e = 0; e < mesh.numEdges(); ++e) {
+            if (edges[e].size() != 2) continue;
+            shared = true;
+            CHECK(detail::edgeIonizationCoefficient(av, *parent, edges, mesh, e, field, electron)
+                  == Catch::Approx(alpha / 4));
+        }
+        REQUIRE(shared);
+    }
+}
+
+TEST_CASE("Regional avalanche Jacobian differentiates the active SG source only", "[region_physics]")
+{
+    const auto mesh = twoRegions();
+    const MaterialDatabase materials;
+    const DopingModel doping(mesh.numNodes());
+    auto solver = regionalAvalanche();
+    SECTION("quasi-Fermi drive") { solver["impact_ionization"]["driving_force"] = "quasi_fermi_gradient"; }
+    SECTION("electric field drive") {}
+    const auto cfg = newtonConfigFromJson(solver);
+    const Real vt = constants::kb * 300 / constants::q;
+    CoupledDDAssembler on(mesh, materials, doping, vt, cfg.mobility, cfg.sourceConfig(), {}, cfg.impactIonization);
+    CoupledDDAssembler off(mesh, materials, doping, vt, cfg.mobility, cfg.sourceConfig());
+    VectorXd x(12);
+    x << .01,.02,.03,.04, -.35,-.34,-.32,-.33, .31,.32,.33,.30;
+    const VectorXd source = on.impactIonizationSourceResidual(x, {});
+    REQUIRE(source.norm() > 0);
+    CHECK(source[6] < 0);
+    CHECK(source[7] == 0);
+    CHECK((source.segment(4,4) - source.segment(8,4)).norm() == 0);
+    CHECK((on.residual(x,{}) - off.residual(x,{}) - source).norm() < source.norm()*1.e-10);
+    const SparseMatrixd tangent = on.assembleJacobian(x, {}, false) - off.assembleJacobian(x, {}, false);
+    constexpr Real step = 2.e-7;
+    for (int col = 0; col < 12; ++col) {
+        CAPTURE(col);
+        const VectorXd delta = step * VectorXd::Unit(12, col);
+        const VectorXd fd = (on.impactIonizationSourceResidual(x+delta,{}) -
+                             on.impactIonizationSourceResidual(x-delta,{})) / (2*step);
+        const VectorXd jac = tangent.col(col);
+        CHECK((fd-jac).norm() <= 1.e-5*fd.norm() + 1.e-8*source.norm());
+    }
+}
+
+TEST_CASE("Regional impact ionization normalizes carrier coefficients once", "[region_physics]")
+{
+    const auto deck = nlohmann::json::parse(R"({
+        "format_version":2, "solver":{
+          "impact_ionization":{"model":"van_overstraeten","generation":"current_density",
+             "current_approximation":"density_gradient","electron_b_high_V_per_cm":6e5},
+          "region_physics":[{"name":"left","impact_ionization":{
+             "switch_field_V_per_cm":2e5,"electron_a_high_cm_inv":9e5,
+             "electron_a_low_cm_inv":0,"hole_b_low_V_per_cm":1e5}}]
+        }
+    })");
+    const auto cfg = newtonConfigFromJson(canonicalizeDeck(deck).at("solver"), parseUnitScalingConfig(deck));
+    const auto& law = *cfg.impactIonization.regionalModels.at("left");
+    CHECK(law.electronCoefficient(1.e5) == 0);
+    CHECK(law.electronCoefficient(3.e5) == Catch::Approx(9.e5*std::exp(-2.)));
+    CHECK(law.holeCoefficient(1.e5) == Catch::Approx(1.582e6*std::exp(-1.)));
+}
+
+TEST_CASE("Regional avalanche rejects unsupported operators and invalid coefficients", "[region_physics]")
+{
+    auto solver = regionalAvalanche();
+    auto& parent = solver["impact_ionization"];
+    auto& local = solver["region_physics"][0]["impact_ionization"];
+    SECTION("missing parent") { solver.erase("impact_ionization"); }
+    SECTION("unavailable model") { local["model"] = "selberherr"; }
+    SECTION("inactive local law") { local["model"] = "none"; }
+    SECTION("negative prefactor") { local["electron_a_low_m_inv"] = -1; }
+    SECTION("zero field") { local["hole_b_high_V_m"] = 0; }
+    SECTION("switch field") { local["switch_field_V_m"] = -1; }
+    SECTION("unknown operand") { local["scale"] = 2; }
+    SECTION("different support") { parent["source_volume_policy"] = "edge_box"; }
+    SECTION("element operator") { parent["current_approximation"] = "cell_reconstructed"; }
+    REQUIRE_THROWS_AS(newtonConfigFromJson(solver), std::invalid_argument);
 }

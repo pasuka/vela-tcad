@@ -1636,8 +1636,10 @@ void writeDDSolutionVTK(const std::string& filename,
             impactIonizationConfig, holeDrivingField_V_m[i], electricField_V_m[i], p);
         electronImpactIonizationDrive[i] = std::abs(electronImpactField);
         holeImpactIonizationDrive[i] = std::abs(holeImpactField);
-        electronAlphaAvalanche[i] = impact->electronCoefficient(electronImpactField);
-        holeAlphaAvalanche[i] = impact->holeCoefficient(holeImpactField);
+        electronAlphaAvalanche[i] = detail::nodeIonizationCoefficient(
+            impactIonizationConfig, *impact, nodeCells, mesh, i, electronImpactField, true);
+        holeAlphaAvalanche[i] = detail::nodeIonizationCoefficient(
+            impactIonizationConfig, *impact, nodeCells, mesh, i, holeImpactField, false);
         const Real electronMobilityField = electronMobilityDrive_V_m[i];
         const Real holeMobilityField = holeMobilityDrive_V_m[i];
         electronHighFieldDrive_V_cm[i] = electronMobilityField * scaleToVcm;

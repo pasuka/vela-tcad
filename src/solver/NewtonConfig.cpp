@@ -348,14 +348,75 @@ static SRHDopingDependenceConfig regionalLifetime(const nlohmann::json& row,
     return result;
 }
 
+// Both scopes arrive in SI after format-2 deck normalization.
+static void applyIonizationCoefficients(ImpactIonizationModelConfig& law,
+    const nlohmann::json& block, UnitScalingConfig scaling, bool regional)
+{
+    using Law = ImpactIonizationModelConfig;
+    struct Term { const char* key; Real Law::*member; bool inverseLength; };
+    static constexpr Term terms[] = {
+        {"electron_a_low_m_inv", &Law::electronALow, true},
+        {"electron_a_high_m_inv", &Law::electronAHigh, true},
+        {"hole_a_low_m_inv", &Law::holeALow, true},
+        {"hole_a_high_m_inv", &Law::holeAHigh, true},
+        {"electron_b_low_V_m", &Law::electronBLow, false},
+        {"electron_b_high_V_m", &Law::electronBHigh, false},
+        {"hole_b_low_V_m", &Law::holeBLow, false},
+        {"hole_b_high_V_m", &Law::holeBHigh, false},
+        {"switch_field_V_m", &Law::switchField, false},
+    };
+    std::size_t recognized = block.contains("model") ? 1 : 0;
+    for (const auto& term : terms) {
+        if (!block.contains(term.key)) continue;
+        const auto& value = block.at(term.key);
+        if (regional) requireRegionNumber(value, term.key, term.inverseLength);
+        law.*(term.member) = term.inverseLength
+            ? scaling.inverseLengthToInternal(value.get<Real>())
+            : scaling.electricFieldToInternal(value.get<Real>());
+        ++recognized;
+    }
+    if (regional && recognized != block.size())
+        throw std::invalid_argument("Unknown regional impact_ionization coefficient or discretization");
+}
+
+static void parseRegionalIonization(const nlohmann::json& local, const std::string& name,
+    const ImpactIonizationModelConfig& parent, NewtonConfig& cfg, UnitScalingConfig scaling)
+{
+    if (parent.model != "van_overstraeten" || !local.is_object() || local.empty())
+        throw std::invalid_argument("Regional impact_ionization requires active Van Overstraeten");
+    auto law = parent;
+    law.model = local.value("model", parent.model);
+    if (law.model == "none") {
+        if (local.size() != 1)
+            throw std::invalid_argument("Disabled regional avalanche cannot have coefficients");
+    } else if (law.model == parent.model) {
+        applyIonizationCoefficients(law, local, scaling, true);
+    } else {
+        throw std::invalid_argument("Unsupported regional impact_ionization model");
+    }
+    cfg.impactIonization.regionalModels.emplace(name, makeImpactIonizationModel(law));
+}
+
 static void parseRegionPhysics(const nlohmann::json& parent, NewtonConfig& cfg, UnitScalingConfig scaling)
 {
     const auto& rows = parent.at("region_physics");
     if (!rows.is_array() || rows.empty())
         throw std::invalid_argument("region_physics must be a nonempty array");
+    // Keep the parent free of previously resolved regional overrides.
+    const auto impact = cfg.impactIonization;
+    if (impact.model != "none" &&
+        (impact.model != "van_overstraeten" || impact.parameterSet != "default" ||
+         impact.generation != "current_density" || impact.currentApproximation != "density_gradient" ||
+         impact.currentMagnitudeMode != "edge_scalar_abs" ||
+         (impact.drivingForce != "electric_field" && impact.drivingForce != "quasi_fermi_gradient") ||
+         impact.quasiFermiGradientDiscretization != "edge_difference" ||
+         impact.sourceVolumePolicy != "genius_truncated" || impact.sourceVolumeFactor != 0 ||
+         impact.sourceMappingMode != "node_F_node_alpha_node_G" ||
+         (impact.sourceJacobianMode != "finite_difference" && impact.sourceJacobianMode != "frozen")))
+        throw std::invalid_argument("Regional avalanche requires Van Overstraeten with density_gradient edge support");
     if (cfg.stateVariables != "potential_quasi_fermi" || cfg.coupledOperator != "legacy" ||
         cfg.splitDDState || cfg.electronQuantumPotential.enabled || usesFermiDirac(cfg.carrierStatistics) ||
-        cfg.impactIonization.model != "none" || !cfg.mobility.supportsRegionalMobility() ||
+        !cfg.mobility.supportsRegionalMobility() ||
         cfg.temperature_K != 300 || cfg.carrierDiagonalFloor.enabled ||
         cfg.recombinationVolumePolicy != "legacy_node" ||
         cfg.bandToBand.model != "none" || !cfg.recombinationMaterials.empty())
@@ -370,6 +431,10 @@ static void parseRegionPhysics(const nlohmann::json& parent, NewtonConfig& cfg, 
             const auto& key = it.key();
             if (key == "mobility") {
                 parseRegionalTransport(parent, it.value(), name, cfg, scaling);
+                continue;
+            }
+            if (key == "impact_ionization") {
+                parseRegionalIonization(it.value(), name, impact, cfg, scaling);
                 continue;
             }
             if (key == "srh_doping_dependence") continue;
@@ -1467,42 +1532,7 @@ NewtonConfig newtonConfigFromJson(const nlohmann::json& json, UnitScalingConfig 
                 cfg.impactIonization.holeB = scaling.electricFieldToInternal(
                     value.at("hole_B_V_m").get<Real>());
             }
-            if (value.contains("electron_a_low_m_inv")) {
-                cfg.impactIonization.electronALow = scaling.inverseLengthToInternal(
-                    value.at("electron_a_low_m_inv").get<Real>());
-            }
-            if (value.contains("electron_a_high_m_inv")) {
-                cfg.impactIonization.electronAHigh = scaling.inverseLengthToInternal(
-                    value.at("electron_a_high_m_inv").get<Real>());
-            }
-            if (value.contains("electron_b_low_V_m")) {
-                cfg.impactIonization.electronBLow = scaling.electricFieldToInternal(
-                    value.at("electron_b_low_V_m").get<Real>());
-            }
-            if (value.contains("electron_b_high_V_m")) {
-                cfg.impactIonization.electronBHigh = scaling.electricFieldToInternal(
-                    value.at("electron_b_high_V_m").get<Real>());
-            }
-            if (value.contains("hole_a_low_m_inv")) {
-                cfg.impactIonization.holeALow = scaling.inverseLengthToInternal(
-                    value.at("hole_a_low_m_inv").get<Real>());
-            }
-            if (value.contains("hole_a_high_m_inv")) {
-                cfg.impactIonization.holeAHigh = scaling.inverseLengthToInternal(
-                    value.at("hole_a_high_m_inv").get<Real>());
-            }
-            if (value.contains("hole_b_low_V_m")) {
-                cfg.impactIonization.holeBLow = scaling.electricFieldToInternal(
-                    value.at("hole_b_low_V_m").get<Real>());
-            }
-            if (value.contains("hole_b_high_V_m")) {
-                cfg.impactIonization.holeBHigh = scaling.electricFieldToInternal(
-                    value.at("hole_b_high_V_m").get<Real>());
-            }
-            if (value.contains("switch_field_V_m")) {
-                cfg.impactIonization.switchField = scaling.electricFieldToInternal(
-                    value.at("switch_field_V_m").get<Real>());
-            }
+            applyIonizationCoefficients(cfg.impactIonization, value, scaling, false);
             cfg.impactIonization.phononEnergy = value.value(
                 "phonon_energy_eV", cfg.impactIonization.phononEnergy);
             cfg.impactIonization.referenceTemperature_K = value.value(

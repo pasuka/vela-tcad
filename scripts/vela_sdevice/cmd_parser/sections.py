@@ -641,7 +641,9 @@ def combine_physics(scopes: List[PhysicsScope], ctx: ParseContext) -> dict:
         effective = dict(first)
         local_keys = {"Recombination.SRH": "srh", "Recombination.Auger": "auger"}
         transport = {"Mobility.ConstantMobility", "Mobility.DopingDependence", "Mobility.HighFieldSaturation"}
-        allowed = set(local_keys) | transport if all(s.scope == "Region" for s, _ in effective_sets) else set()
+        avalanche = "Recombination.Avalanche"
+        allowed = (set(local_keys) | transport | {avalanche}
+                   if all(s.scope == "Region" for s, _ in effective_sets) else set())
         srh = "Recombination.SRH"
 
         def doping_srh(models):
@@ -668,6 +670,7 @@ def combine_physics(scopes: List[PhysicsScope], ctx: ParseContext) -> dict:
                                  + ", ".join(sorted(differing)))
             for key in allowed.intersection(other):
                 effective.setdefault(key, other[key])
+        mixed_avalanche = len({avalanche in m for _, m in effective_sets}) > 1
         mixed_mobility = len({mobility(m) for _, m in effective_sets}) > 1
         mixed_srh = len({doping_srh(m) for _, m in effective_sets if srh in m}) > 1
         if mixed_mobility and allowed:
@@ -681,6 +684,7 @@ def combine_physics(scopes: List[PhysicsScope], ctx: ParseContext) -> dict:
                 effective.pop("Mobility.ConstantMobility", None)
         if mixed_srh or mixed_mobility or any(set(models) != set(effective) for _, models in effective_sets):
             regional = [{"name": scope.target, "mechanisms": [v for k, v in local_keys.items() if k in models],
+                         **({"avalanche": avalanche in models} if mixed_avalanche else {}),
                          **({"mobility_model": mobility(models)} if mixed_mobility else {}),
                          **({"srh_doping": doping_srh(models)} if mixed_srh else {})}
                         for scope, models in effective_sets]

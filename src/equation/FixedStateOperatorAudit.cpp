@@ -344,7 +344,8 @@ FixedStateOperatorAuditResult evaluateFixedStateOperators(
                 : detail::electronAvalancheDrivingField(
                       config.impactIonization, electronCoefficientField,
                       electricField, 0.5 * (state.n(i) + state.n(j)));
-            electronAlpha = impact->electronCoefficient(electronImpactField);
+            electronAlpha = detail::edgeIonizationCoefficient(
+                config.impactIonization, *impact, edgeCells, mesh, edgeId, electronImpactField, true);
         }
         if (holeMobility > 0.0) {
             holeImpactField = currentAlignedImpact
@@ -353,7 +354,8 @@ FixedStateOperatorAuditResult evaluateFixedStateOperators(
                 : detail::holeAvalancheDrivingField(
                       config.impactIonization, holeCoefficientField,
                       electricField, 0.5 * (state.p(i) + state.p(j)));
-            holeAlpha = impact->holeCoefficient(holeImpactField);
+            holeAlpha = detail::edgeIonizationCoefficient(
+                config.impactIonization, *impact, edgeCells, mesh, edgeId, holeImpactField, false);
         }
 
         result.edges.push_back(FixedStateEdgeRecord{

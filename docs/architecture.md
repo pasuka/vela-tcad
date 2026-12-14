@@ -90,6 +90,12 @@ currents. For regional high-field transport the cache pairs each carrier's
 low-field samples with their Canali parameters or an explicit inactive
 entry. The flux and its quasi-Fermi derivative use the same ordering.
 Regional lifetime parameters are resolved before node evaluation.
+For [regional impact ionization](config_schema.md#regional-impact-ionization),
+Newton configuration constructs immutable carrier laws. The
+[avalanche geometry helpers](../include/vela/equation/AvalancheGeometry.h)
+combine them on the same truncated edge support in source records,
+finite-difference perturbations and fixed-state audits. Nodal coefficient
+plots instead use the incident triangles' barycentric volume shares.
 For a scoped example and limits see the [configuration schema](config_schema.md#bulk-physics-and-regional-par-inputs).
 
 [Transport controls](../scripts/vela_sdevice/transport_controls.py) check

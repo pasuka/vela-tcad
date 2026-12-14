@@ -5894,7 +5894,7 @@ Region = "right" {
 - The supported path uses a silicon-only Tri3 mesh with barycentric volumes,
   300 K, double precision, Boltzmann statistics, edge SG mobility and
   coupled Newton in quasi-Fermi coordinates. Poisson initialization is
-  supported. Avalanche, tunneling, quantum corrections, surface mobility,
+  supported. Tunneling, quantum corrections, surface mobility,
   population operators, sidecars and special device profiles are excluded.
   Uniform decks retain the existing strategy selection.
 - Inspect `simulation_stageNN.json` for `solver.region_physics`. Each row
@@ -5984,3 +5984,53 @@ three vertex samples to the edge. Apply the cell's saturation law before
 averaging. The Jacobian differentiates those same samples. At a shared
 node each cell contributes its own SRH rate and derivative with the
 same barycentric volume as in the constant case.
+
+#### Regional impact ionization
+
+The same silicon Newton path supports Van Overstraeten–de Man avalanche
+generation. For example, use this CMD to enable ionization in the left
+region only. Keep its declaration out of the global and material scopes
+when only one region should generate carriers. A global declaration is
+inherited by both regions.
+
+```text
+Physics(Region="left")  { Recombination(SRH Avalanche(GradQuasiFermi)) }
+Physics(Region="right") { Recombination(SRH) }
+Plot { AvalancheGeneration eAlphaAvalanche hAlphaAvalanche }
+```
+
+The optional PAR block below changes the left region's electron and hole
+coefficients. It does not enable the model. Both regions can also share
+a global Avalanche declaration and have different PAR values.
+
+```text
+Region = "left" {
+  vanOverstraetendeMan {
+    a(low) = 6e5, 8e5
+    a(high) = 6e5, 7e5
+    b(low) = 1e6, 2e6
+    b(high) = 1.1e6, 1.2e6
+    E0 = 3e5, 3e5
+  }
+}
+```
+
+The prefactors a are nonnegative in cm⁻¹. Critical fields b and the
+switching field E0 are positive in V/cm. Both entries of E0 must agree
+within a region. Unspecified coefficients inherit the parent values.
+In format 2, use `solver.region_physics[].impact_ionization` with optional
+`model` (`van_overstraeten` or `none`), carrier keys such as
+`electron_a_low_cm_inv` and `hole_b_high_V_per_cm`, and
+`switch_field_V_per_cm`. A disabled row accepts no coefficients.
+
+The parent law uses `current_density` with `density_gradient` SG currents,
+`genius_truncated` edge volumes and a common electric-field or quasi-Fermi
+gradient drive. For each carrier the edge source multiplies the SG flux
+magnitude by the sum of each incident triangle's partial volume times
+its own ionization coefficient at that drive. A disabled region contributes
+zero without changing the other region's support. A shared node can
+receive generation from either side. Nodal alpha plots use barycentric
+area weights and nodal fields. The default finite-difference source
+Jacobian and frozen option retain their existing meanings. Regional
+switches and coefficients exclude path tracing, Eparallel, fitted
+parameter sets and specialized avalanche profiles, including PN2D BV.

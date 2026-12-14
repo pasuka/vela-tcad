@@ -1421,7 +1421,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 electronImpactField,
                 electricField,
                 conservedTotalFluxMagnitude);
-            const Real alphaN = impactIonization_->electronCoefficient(electronImpactField);
+            const Real alphaN = detail::edgeIonizationCoefficient(
+                impactIonizationConfig_, *impactIonization_, edgeCells_, mesh_, e, electronImpactField, true);
             electronSource = alphaN * fluxN * edgeArea;
         }
 
@@ -1458,7 +1459,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 holeImpactField,
                 electricField,
                 conservedTotalFluxMagnitude);
-            const Real alphaP = impactIonization_->holeCoefficient(holeImpactField);
+            const Real alphaP = detail::edgeIonizationCoefficient(
+                impactIonizationConfig_, *impactIonization_, edgeCells_, mesh_, e, holeImpactField, false);
             holeSource = alphaP * fluxP * edgeArea;
         }
 

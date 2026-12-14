@@ -210,9 +210,9 @@ C3 的单位由自身 schema 与 `unit_system` 定义；装载到 `format_versio
   `include/vela/core/PhysicalConstants.h` 一致）；`ni = sqrt(Nc Nv) exp(−(Eg(T)+dEg0)/2kT)`，`dEg0(OldSlotboom)`
   只在 OldSlotboom 激活时折入 `ni`，不进入 `bandgap_eV`；`mun/mup` 取 `ConstantMobility.mumax`。
 - 绝缘体只需 `Epsilon`（可带 `Bandgap`）。通用 PAR 导入按区域、材料、用户全局、默认材料库的顺序逐参数查找。
-  `Region=` 的活动参数须能在网格上唯一定位。300 K 纯硅三角网格的经典 Newton 路径支持分区设置常数或 Masetti 迁移率、Canali 高场饱和、普通或掺杂依赖的 SRH 寿命及 Auger 系数。
+  `Region=` 的活动参数须能在网格上唯一定位。300 K 纯硅三角网格的经典 Newton 路径支持分区设置常数或 Masetti 迁移率、Canali 高场饱和、普通或掺杂依赖的 SRH 寿命、Auger 系数及 vanOverstraetendeMan 的 a(low/high)、b(low/high) 和 E0。每区 E0 的电子、空穴值须相同。
   其他活动参数在同一材料内须一致。区域不明、未支持的参数差异或活动接口参数均报 E404。
-  CMD 的区域模型须覆盖全部硅输运区域，可按区选择迁移率、掺杂依赖 SRH 和 Auger。高场驱动力须一致。见[作用域示例和适用范围](config_schema.md#independent-silicon-regions)。
+  CMD 的区域模型须覆盖全部硅输运区域，可按区选择迁移率、掺杂依赖 SRH、Auger 和 [Avalanche](config_schema.md#regional-impact-ionization)。启用雪崩的各区须共用 GradQuasiFermi 或 ElectricField 驱动方式。见[作用域示例和适用范围](config_schema.md#independent-silicon-regions)。
 - `approximated` 需 `--allow-lossy`；`unsupported_*`/`unmapped` 致命。发射器对以下矩阵行做有据可查的“无效果”
   降级并写入 `inert[]`：`Bandgap.alpha2=0`、`beta2`（alpha2=0）、`EgMin=0`、`dEgMin`（EgMin=0）、
   `Bgn2Chi`（无带边敏感接触/异质界面时；`--band-edge-sensitive` 保持有损）、`ConstantMobility.mutunnel`

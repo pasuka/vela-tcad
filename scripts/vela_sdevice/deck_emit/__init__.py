@@ -380,8 +380,11 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         or igbt_breakdown or electron_initialization or sidecar)
     population_strategy = None if regional else strategies.population
     if regional:
+        if solver["impact_ionization"]["model"] != "none" and (
+                math_cfg.get("compute_ionization_integrals") or math_cfg.get("break_at_ion_integral")):
+            raise DeckEmitError("E407", detail="regional Physics does not support ionization path tracing")
         _decision(decisions, "Regional Physics", solver["region_physics"], "solver.region_physics",
-                  solver["region_physics"], "Bind local recombination and mobility to named silicon cells")
+                  solver["region_physics"], "Bind local recombination, mobility and avalanche to named silicon cells")
     if (electron_initialization is not None and not split_electron_initialization
             and active_bank_rose_threshold(electron_initialization, math_cfg) is not None):
         raise DeckEmitError("E120", detail="The independent Poisson+Electron initialization requires "
