@@ -5902,7 +5902,7 @@ Region = "body" {
 
 This example selects SRH on the left and Auger on the right. A global or
 silicon declaration is inherited by both regions. An empty regional block
-adds no local source. Other bulk models and options must agree.
+adds no local source. Regional transport and lifetime choices are detailed below.
 
 ```text
 Physics(Region="left")  { Recombination(SRH) }
@@ -5934,9 +5934,9 @@ Region = "right" {
 ```
 
 - The supported path uses a silicon-only Tri3 mesh with barycentric volumes,
-  300 K, double precision, Boltzmann statistics, constant SG mobility and
+  300 K, double precision, Boltzmann statistics, edge SG mobility and
   coupled Newton in quasi-Fermi coordinates. Poisson initialization is
-  supported. Doping-dependent SRH, avalanche, tunneling, quantum corrections,
+  supported. Avalanche, tunneling, quantum corrections, surface mobility,
   population operators, sidecars and special device profiles are excluded.
   Uniform decks retain the existing strategy selection.
 - Inspect `simulation_stageNN.json` for `solver.region_physics`. Each row
@@ -5958,3 +5958,71 @@ Region = "right" {
   one section gives a small-signal current ratio of 2/3. The
   [assembly tests](../tests/test_region_physics.cpp) additionally cover
   unequal cell areas, region selection and Jacobian consistency.
+
+#### Nonlinear silicon transport and lifetimes
+
+A common Physics block can activate the same models everywhere with different
+PAR coefficients. Alternatively select the laws by region. This example
+uses Masetti, Canali and impurity-dependent SRH on the left, and constant
+mobility and ordinary SRH on the right.
+
+```text
+Physics(Region="left") {
+  Mobility(DopingDep HighFieldSaturation(GradQuasiFermi))
+  Recombination(SRH(DopingDep))
+}
+Physics(Region="right") {
+  Mobility(ConstantMobility)
+  Recombination(SRH)
+}
+```
+
+In the PAR file specify only the pairs that differ from the inherited
+material values. Parameters alone do not activate a model.
+
+```text
+Region = "left" {
+  DopingDependence {
+    Cr = 2e16, 4e16
+  }
+  HighFieldDependence {
+    vsat0 = 5e6, 4e6
+    beta0 = 2, 2
+  }
+  Scharfetter {
+    taumin = 0, 0
+    taumax = 1e-8, 1e-8
+    Nref = 2e16, 3e16
+    gamma = 2, 1.5
+  }
+}
+```
+
+| PAR section | Regional carrier pairs | Units |
+| --- | --- | --- |
+| ConstantMobility | mumax | cm²/(V s), also the Masetti lattice value |
+| DopingDependence (Formula 1) | mumin1, mumin2, mu1, Pc, Cr, Cs, alpha, beta | mobilities in cm²/(V s), concentrations in cm⁻³, dimensionless exponents |
+| HighFieldDependence | vsat0, beta0 | cm/s, dimensionless exponent |
+| Scharfetter | taumin, taumax, Nref, gamma | seconds, reference concentration in cm⁻³, dimensionless exponent |
+
+In format 2, each `solver.region_physics` row can supply `mobility.model`
+(`constant`, `masetti`, `constant_field` or `masetti_field`) and individual
+coefficients such as `mobility.electron_cr_cm3`, `mobility.hole_field_beta`
+and `mobility.electron_saturation_velocity_cm_s`. The parent solver selects
+the union of active models. A region can omit a global mechanism or change
+a coefficient. The edge driving force (electric field or quasi-Fermi
+gradient) must agree wherever saturation is active. Element-box and
+carrier-specific regional high-field switches are outside this contract.
+
+When `srh_doping_dependence.enabled` is active, use its `electron` and
+`hole` objects with `tau_min_s`, `tau_max_s`, `reference_doping_cm3` and
+`gamma`. Each lifetime varies from its positive maximum at zero doping
+toward its nonnegative minimum. The effective minimum must not exceed
+the maximum. A local `enabled: false` selects ordinary SRH and its
+`tau_n_s` and `tau_p_s`. When SRH is absent its rate is zero.
+
+For automatic Masetti sampling each triangular cell contributes its
+three vertex samples to the edge. Apply the cell's saturation law before
+averaging. The Jacobian differentiates those same samples. At a shared
+node each cell contributes its own SRH rate and derivative with the
+same barycentric volume as in the constant case.

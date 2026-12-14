@@ -432,9 +432,14 @@ CoupledDDAssembler::CoupledDDAssembler(
         mobilityDopingBasis_ =
             MobilityDopingBasis::CellReconstructedTotalImpurity;
     }
-    if (!mobilityConfig_.regionMobility.empty()) {
-        if (mobilityConfig_.model != "constant" || mobilityConfig_.carrierCurrentDiscretization != "scharfetter_gummel_edge")
-            throw std::invalid_argument("Regional mobility requires constant SG transport");
+    if (mobilityConfig_.hasRegionalMobility()) {
+        if (!mobilityConfig_.supportsRegionalMobility())
+            throw std::invalid_argument("Regional mobility requires constant or Masetti SG transport");
+        for (const auto& [name, law] : mobilityConfig_.regionTransport) {
+            if (std::count_if(mesh_.regions().begin(), mesh_.regions().end(),
+                    [&](const Region& r) { return r.name == name && r.material == "Si"; }) != 1)
+                throw std::invalid_argument("Invalid regional transport target: " + name);
+        }
         for (const auto& [name, pair] : mobilityConfig_.regionMobility) {
             const auto count = std::count_if(mesh_.regions().begin(), mesh_.regions().end(),
                 [&](const Region& r) { return r.name == name && r.material == "Si"; });

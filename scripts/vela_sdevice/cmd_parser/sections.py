@@ -641,10 +641,26 @@ def combine_physics(scopes: List[PhysicsScope], ctx: ParseContext) -> dict:
         first_scope, first = effective_sets[0]
         effective = dict(first)
         local_keys = {"Recombination.SRH": "srh", "Recombination.Auger": "auger"}
-        allowed = set(local_keys) if all(s.scope == "Region" for s, _ in effective_sets) else set()
+        transport = {"Mobility.ConstantMobility", "Mobility.DopingDependence", "Mobility.HighFieldSaturation"}
+        allowed = set(local_keys) | transport if all(s.scope == "Region" for s, _ in effective_sets) else set()
+        srh = "Recombination.SRH"
+
+        def doping_srh(models):
+            return models.get(srh, {}).get("parameters", {}).get("doping_dependence", False)
+
+        def mobility(models):
+            low = "masetti" if "Mobility.DopingDependence" in models else "constant"
+            return low + ("_field" if "Mobility.HighFieldSaturation" in models else "")
+
         for scope, other in effective_sets[1:]:
             differing = (set(first) ^ set(other)) - allowed
             for key in effective.keys() & other.keys():
+                if (key == srh and key in allowed
+                        and effective[key]["status"] == other[key]["status"] == "supported"
+                        and all(set(m[key]["parameters"]) <= {"doping_dependence"} for m in (effective, other))):
+                    if doping_srh(other):
+                        effective[key] = other[key]
+                    continue
                 if any(effective[key][k] != other[key][k] for k in ("parameters", "status")):
                     differing.add(key)
             if differing:
@@ -653,8 +669,21 @@ def combine_physics(scopes: List[PhysicsScope], ctx: ParseContext) -> dict:
                                  + ", ".join(sorted(differing)))
             for key in allowed.intersection(other):
                 effective.setdefault(key, other[key])
-        if any(set(models) != set(effective) for _, models in effective_sets):
-            regional = [{"name": scope.target, "mechanisms": [v for k, v in local_keys.items() if k in models]}
+        mixed_mobility = len({mobility(m) for _, m in effective_sets}) > 1
+        mixed_srh = len({doping_srh(m) for _, m in effective_sets if srh in m}) > 1
+        if mixed_mobility and allowed:
+            for scope, models in effective_sets:
+                if ({"Mobility.ConstantMobility", "Mobility.DopingDependence"} <= models.keys()
+                        or any(k.startswith("Mobility.") and k not in transport for k in models)):
+                    ctx.error("E113", scope.line, section, ctx.source.line_text(scope.line),
+                              detail="regional mobility requires a single constant or Masetti law per region")
+            # The shared solver needs the superset of active laws.
+            if "Mobility.DopingDependence" in effective:
+                effective.pop("Mobility.ConstantMobility", None)
+        if mixed_srh or mixed_mobility or any(set(models) != set(effective) for _, models in effective_sets):
+            regional = [{"name": scope.target, "mechanisms": [v for k, v in local_keys.items() if k in models],
+                         **({"mobility_model": mobility(models)} if mixed_mobility else {}),
+                         **({"srh_doping": doping_srh(models)} if mixed_srh else {})}
                         for scope, models in effective_sets]
     if "Mobility.PhuMob" in effective and (
             "Mobility.DopingDependence" in effective or "Mobility.ConstantMobility" in effective):

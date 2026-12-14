@@ -92,6 +92,7 @@ struct RegionRecombinationConfig {
     std::vector<std::string> mechanisms;
     Real taun, taup;       ///< Seconds
     Real augerCn, augerCp; ///< Active internal units
+    SRHDopingDependenceConfig srhDopingDependence;
 };
 
 using RegionRecombinationMap = std::map<std::string, RegionRecombinationConfig>;

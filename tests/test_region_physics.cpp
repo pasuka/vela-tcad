@@ -173,3 +173,132 @@ TEST_CASE("Local SRH lifetime scaling partitions the integrated loss by area", "
     CHECK(local.localRate(3, global, point) == Catch::Approx(leftRate / 4));
     CHECK(local.localRate(0, global, point) == Catch::Approx(leftRate * 7 / 16));
 }
+
+namespace {
+
+nlohmann::json nonlinearSolver()
+{
+    return nlohmann::json::parse(R"({
+        "recombination":["srh"],
+        "srh_doping_dependence":{"enabled":true,"concentration_basis":"total_impurity",
+            "electron":{"tau_min_s":0,"tau_max_s":1e-8,"reference_doping_m3":1e22,"gamma":1},
+            "hole":{"tau_min_s":0,"tau_max_s":1e-8,"reference_doping_m3":1e22,"gamma":1}},
+        "mobility":{"model":"masetti_field","high_field_driving_force":"quasi_fermi_gradient",
+            "doping_concentration_basis":"total_impurity","electron_mu_const_m2_V_s":0.12,
+            "electron_mumin1_m2_V_s":0,"electron_mumin2_m2_V_s":0,"electron_mu1_m2_V_s":0,
+            "electron_cr_m3":1e22,"electron_masetti_alpha":1,"electron_saturation_velocity_m_s":600,
+            "electron_field_beta":1},
+        "region_physics":[
+            {"name":"left","mobility":{"hole_saturation_velocity_m_s":1500}},
+            {"name":"right","mobility":{"electron_cr_m3":3e22,"electron_saturation_velocity_m_s":1800},
+             "srh_doping_dependence":{"electron":{"reference_doping_m3":3e22},
+                                     "hole":{"reference_doping_m3":3e22}}}
+        ]
+    })");
+}
+
+} // namespace
+
+TEST_CASE("Regional SRH uses local doping laws including on the shared boundary", "[region_physics]")
+{
+    const auto mesh = twoRegions();
+    const auto rc = newtonConfigFromJson(nonlinearSolver()).sourceConfig();
+    const detail::RegionalRecombination local(mesh, rc);
+    const RecombinationModel global(rc);
+    const RecombinationPoint point{1.e22, 1.e22, 1.e22, 1.e16, 3.e25, 1.e25,
+        0.02585 * std::log(1.e12), 0.02585, CarrierStatisticsModel::Boltzmann, 0., 8.e21, 2.e21};
+    CHECK(local.model(0).electronLifetime(0) == Catch::Approx(1.e-8));
+    CHECK(local.model(1).holeLifetime(1.e22) == Catch::Approx(7.5e-9));
+    const Real rate = local.localRate(2, global, point);
+    REQUIRE(rate > 0.);
+    CHECK(local.localRate(3, global, point) == Catch::Approx(rate * 2 / 3));
+    CHECK(local.localRate(0, global, point) == Catch::Approx(rate * 0.75));
+}
+
+TEST_CASE("Regional Masetti and Canali samples preserve edge flux and Jacobian", "[region_physics]")
+{
+    auto json = nonlinearSolver();
+    SECTION("quasi-Fermi drive") {}
+    SECTION("electrostatic drive") { json["mobility"]["high_field_driving_force"] = "electric_field"; }
+    const auto mesh = twoRegions();
+    MaterialDatabase materials;
+    DopingModel doping(mesh.numNodes());
+    for (Index i = 0; i < mesh.numNodes(); ++i) doping.setNodeDoping(i, 8.e21, 2.e21);
+    const auto cfg = newtonConfigFromJson(json);
+    const Real vt = constants::kb * 300 / constants::q;
+    CoupledDDAssembler dd(mesh, materials, doping, vt, cfg.mobility, cfg.sourceConfig());
+    VectorXd x(12);
+    x << .01,.02,.03,.04, -.35,-.34,-.32,-.33, .31,.32,.33,.30;
+    bool found = false;
+    for (const auto& edge : dd.sgEdgeFluxDiagnostics(x, {})) {
+        if (std::max(edge.node0, edge.node1) != 1) continue;
+        // At 10 kV/m, low-field mobilities 0.06 and 0.09 become
+        // 0.03 and 0.06. Averaging before saturation would be wrong.
+        CHECK(edge.electronMobility_m2_V_s == Catch::Approx(.045));
+        found = true;
+    }
+    REQUIRE(found);
+    const auto jacobian = dd.assembleJacobian(x, {}, false);
+    const Real h = 1.e-4 * vt;
+    for (int k = 0; k < x.size(); ++k) {
+        VectorXd dx = VectorXd::Zero(x.size());
+        dx[k] = h;
+        const VectorXd fd = (dd.residual(x+dx, {}) - dd.residual(x-dx, {})) / (2*h);
+        const VectorXd analytic = jacobian.col(k);
+        for (int offset : {4, 8}) {
+            CAPTURE(k, offset);
+            CHECK((fd-analytic).segment(offset,4).norm() <= 2.e-6 * fd.segment(offset,4).norm());
+        }
+    }
+}
+
+TEST_CASE("Regional nonlinear coefficients reject inactive or invalid laws", "[region_physics]")
+{
+    auto json = nonlinearSolver();
+    auto& row = json["region_physics"][1];
+    SECTION("wrong model") { json["mobility"]["model"] = "constant"; }
+    SECTION("negative velocity") { row["mobility"]["hole_saturation_velocity_m_s"] = -1; }
+    SECTION("unknown mobility key") { row["mobility"]["electron_cr"] = 1; }
+    SECTION("nonpositive exponent") { row["mobility"]["electron_masetti_beta"] = 0; }
+    SECTION("thermal lifetime with inactive law") { json["srh_doping_dependence"]["enabled"] = false; }
+    SECTION("lifetime bounds") { row["srh_doping_dependence"]["hole"]["tau_min_s"] = 1.e-5; }
+    SECTION("ambiguous lifetime") { row["tau_n_s"] = 1.e-6; }
+    REQUIRE_THROWS_AS(newtonConfigFromJson(json), std::invalid_argument);
+}
+
+TEST_CASE("Regional model selection bypasses saturation and doping only on the requested side", "[region_physics]")
+{
+    const auto mesh = twoRegions();
+    auto json = nonlinearSolver();
+    auto& left = json["region_physics"][0];
+    left["mobility"] = {{"model", "constant"}};
+    left["mun"] = 0.12;
+    left["mup"] = 0.04;
+    left["srh_doping_dependence"] = {{"enabled", false}};
+    left["tau_n_s"] = 2.e-8;
+    const auto cfg = newtonConfigFromJson(json);
+    const detail::RegionalRecombination local(mesh, cfg.sourceConfig());
+    CHECK(local.model(0).electronLifetime(1.e22) == Catch::Approx(2.e-8));
+    CHECK(local.model(1).electronLifetime(1.e22) == Catch::Approx(7.5e-9));
+
+    MaterialDatabase materials;
+    DopingModel doping(mesh.numNodes());
+    for (Index i = 0; i < mesh.numNodes(); ++i) doping.setNodeDoping(i, 1.e22, 0.);
+    const Real vt = constants::kb * 300 / constants::q;
+    CoupledDDAssembler dd(mesh, materials, doping, vt, cfg.mobility, cfg.sourceConfig());
+    VectorXd x(12);
+    x << .01,.02,.03,.04, -.35,-.34,-.32,-.33, .31,.32,.33,.30;
+    bool shared = false;
+    for (const auto& edge : dd.sgEdgeFluxDiagnostics(x, {})) {
+        if (std::max(edge.node0, edge.node1) != 1) continue;
+        CHECK(edge.electronMobility_m2_V_s == Catch::Approx((.12 + .06) / 2));
+        shared = true;
+    }
+    REQUIRE(shared);
+    const auto jacobian = dd.assembleJacobian(x, {}, false);
+    const Real h = 1.e-4 * vt;
+    VectorXd dx = VectorXd::Zero(x.size());
+    dx[4] = h;
+    const VectorXd fd = (dd.residual(x+dx, {}) - dd.residual(x-dx, {})) / (2*h);
+    CHECK(jacobian.coeff(5, 4) == Catch::Approx(fd[5]).epsilon(2.e-6));
+}

@@ -83,6 +83,8 @@ Real CoupledDDAssembler::poissonConductance(Index edgeId) const
 void CoupledDDAssembler::buildEdgeAssemblyKernels()
 {
     edgeAssemblyKernels_.resize(mesh_.numEdges());
+    if (highFieldMobilityEnabled_ && !mobilityConfig_.regionTransport.empty())
+        regionalEdgeFields_.resize(mesh_.numEdges());
     prepareBoxMasettiCells();
     const bool cacheMobility = !surfaceMobilityEnabled_ &&
         !isPhuMobModel(mobilityConfig_) && mobilityConfig_.model != "ialmob";
@@ -182,8 +184,9 @@ void CoupledDDAssembler::buildEdgeAssemblyKernels()
             if (!cacheMobility)
                 continue;
             const auto evaluateLowField = [&](Real doping) -> LowFieldMobilities {
-                if (!mobilityConfig_.regionMobility.empty())
-                    return detail::regionalMobility(mesh_, cell, material, mobilityConfig_);
+                if (mobilityConfig_.hasRegionalMobility())
+                    return {detail::regionalLowField(mesh_, cell, material, mobilityConfig_, doping, true),
+                            detail::regionalLowField(mesh_, cell, material, mobilityConfig_, doping, false)};
                 auto& previous = regionMobilitySamples[cell.region_id];
                 if (doping != previous.doping || std::signbit(doping) != std::signbit(previous.doping)) {
                     previous.values = {
@@ -195,10 +198,14 @@ void CoupledDDAssembler::buildEdgeAssemblyKernels()
                 return previous.values;
             };
             const auto appendLowField = [&](const LowFieldMobilities& values) {
-                if (values[0] > 0.0)
-                    kernel.electronLowFieldMobilities.push_back(values[0]);
-                if (values[1] > 0.0)
-                    kernel.holeLowFieldMobilities.push_back(values[1]);
+                for (int k = 0; k < 2; ++k) {
+                    if (!(values[k] > 0.0)) continue;
+                    auto& samples = k == 0 ? kernel.electronLowFieldMobilities : kernel.holeLowFieldMobilities;
+                    samples.push_back(values[k]);
+                    if (!regionalEdgeFields_.empty())
+                        regionalEdgeFields_[edgeId][k].push_back(detail::regionalField(
+                            mesh_, cell.region_id, mobilityConfig_, k == 0));
+                }
             };
             if (vertexMasetti && cell.type == CellType::Tri3) {
                 // All three edges of a cell use the same vertex samples.
@@ -358,15 +365,12 @@ Real CoupledDDAssembler::cachedEdgeMobility(
     if (lowFieldMobilities.empty())
         return 0.0;
 
-    const FieldMobilityParameters& fieldParameters =
-        carrier == CarrierType::Electron
-        ? mobilityConfig_.electronField
-        : mobilityConfig_.holeField;
     Real sum = 0.0;
-    for (Real lowField : lowFieldMobilities) {
-        sum += highFieldMobilityEnabled_
-            ? applyFieldMobilityLimit(lowField, drivingField, fieldParameters)
-            : lowField;
+    for (std::size_t k = 0; k < lowFieldMobilities.size(); ++k) {
+        const Real lowField = lowFieldMobilities[k];
+        const auto* field = highFieldMobilityEnabled_
+            ? sampleField(edgeId, carrier == CarrierType::Electron, k) : nullptr;
+        sum += field ? applyFieldMobilityLimit(lowField, drivingField, *field) : lowField;
     }
     return sum / static_cast<Real>(lowFieldMobilities.size());
 }

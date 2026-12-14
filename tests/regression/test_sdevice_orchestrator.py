@@ -55,25 +55,62 @@ def inputs(root, *, multistage=False, fixture=False):
     return cmd
 
 
+def write_two_regions(root, nodes, triangles, contacts, pairs):
+    grid = dfise_writers.render_dfise_grid(nodes, triangles, contacts)
+    grid = grid.replace('"Anode"', '"anode"').replace('"Cathode"', '"cathode"')
+    grid = grid.replace("nb_regions = 3", "nb_regions = 4").replace('[ "R.Si"', '[ "left" "right"')
+    grid = grid.replace("[ Silicon Contact", "[ Silicon Silicon Contact")
+    half = len(triangles) // 2
+    left = " ".join(map(str, range(half)))
+    right = " ".join(map(str, range(half, len(triangles))))
+    blocks = "".join(f'  Region ("{name}") {{\n    material = Silicon\n    Elements ({half}) {{\n {ids}\n    }}\n  }}\n'
+                     for name, ids in (("left", left), ("right", right)))
+    grid = grid[:grid.index('  Region ("R.Si")')] + blocks + grid[grid.index('  Region ("cathode")'):]
+    (root / "mesh.grd").write_text(grid)
+    doping = root / "doping_source.csv"
+    doping.write_text("node_id,donors_cm3,acceptors_cm3\n" + "".join(f"{i},{nd},{na}\n" for i, (nd, na) in enumerate(pairs)))
+    dat = dfise_writers.render_dfise_doping(nodes, triangles, contacts, doping)
+    (root / "mesh.dat").write_text(dat.replace("nb_regions = 3", "nb_regions = 4")
+                                  .replace('    validity = [ "R.Si" ]\n', ''))
+
+
+def nonlinear_junction(root, lifetime="1e-8"):
+    """2 um by 1 um silicon PN junction. The central column is compensated."""
+    cmd = inputs(root)
+    nodes = {2*x+y: (x / 20, float(y)) for x in range(41) for y in range(2)}
+    triangles = [tri for i in range(0, 80, 2) for tri in ((i, i+2, i+3), (i, i+3, i+1))]
+    contacts = {"anode": [0, 1], "cathode": [80, 81]}
+    doping = [(1e16 if x > 1 else 0, 1e16 if x < 1 else 0) if x != 1 else (5e15, 5e15)
+              for x, _ in nodes.values()]
+    write_two_regions(root, nodes, triangles, contacts, doping)
+    (root / "models.par").write_text(f'''Region = "left" {{
+DopingDependence {{
+ Cr = 2e16, 4e16
+}}
+Scharfetter {{
+ taumin = 0, 0
+ taumax = {lifetime}, {lifetime}
+ Nref = 2e16, 3e16
+ gamma = 2, 1.5
+}}
+HighFieldDependence {{
+ vsat0 = 5e6, 4e6
+ beta0 = 2, 2
+}}
+}}
+''')
+    cmd.write_text('Physics { Mobility(DopingDep HighFieldSaturation(GradQuasiFermi)) '
+                   'Recombination(SRH(DopingDep)) }\n' + cmd.read_text().replace("Voltage=1", "Voltage=0.2"))
+    return cmd
+
+
 def silicon_slab(root, right_mu=500):
     """Two equal-length silicon resistors with a shared vertical mesh edge."""
     cmd = inputs(root)
     nodes = {2*x+y: (float(x), float(y)) for x in range(3) for y in range(2)}
     triangles = [(0, 2, 3), (0, 3, 1), (2, 4, 5), (2, 5, 3)]
     contacts = {"anode": [0, 1], "cathode": [4, 5]}
-    grid = dfise_writers.render_dfise_grid(nodes, triangles, contacts)
-    grid = grid.replace('"Anode"', '"anode"').replace('"Cathode"', '"cathode"')
-    grid = grid.replace("nb_regions = 3", "nb_regions = 4").replace('[ "R.Si"', '[ "left" "right"')
-    grid = grid.replace("[ Silicon Contact", "[ Silicon Silicon Contact")
-    blocks = "".join(f'  Region ("{name}") {{\n    material = Silicon\n    Elements (2) {{\n {ids}\n    }}\n  }}\n'
-                     for name, ids in (("left", "0 1"), ("right", "2 3")))
-    grid = grid[:grid.index('  Region ("R.Si")')] + blocks + grid[grid.index('  Region ("cathode")'):]
-    (root / "mesh.grd").write_text(grid)
-    doping = root / "doping_source.csv"
-    doping.write_text("node_id,donors_cm3,acceptors_cm3\n" + "".join(f"{i},1e15,0\n" for i in nodes))
-    dat = dfise_writers.render_dfise_doping(nodes, triangles, contacts, doping)
-    (root / "mesh.dat").write_text(dat.replace("nb_regions = 3", "nb_regions = 4")
-                                  .replace('    validity = [ "R.Si" ]\n', ''))
+    write_two_regions(root, nodes, triangles, contacts, [(1e15, 0)] * len(nodes))
     (root / "models.par").write_text(f'''Material = "Silicon" {{
 ConstantMobility {{
  mumax = 1000, 400
@@ -311,6 +348,63 @@ class OrchestratorTests(unittest.TestCase):
         failed = self.call(str(cmd), "--check")
         self.assert_exit(4, failed)
         self.assertIn("E404", failed.stderr)
+
+    def test_nonlinear_region_projection_and_invalid_lifetimes(self):
+        cmd = nonlinear_junction(self.root)
+        self.assert_exit(0, self.call(str(cmd), "--check"))
+        solver = json.loads((self.work / "simulation_stage01.json").read_text())["solver"]
+        self.assertEqual(solver["method"], "newton")
+        self.assertEqual(solver["mobility"]["model"], "masetti_field")
+        left, right = solver["region_physics"]
+        self.assertEqual(left["mobility"]["electron_cr_cm3"], 2e16)
+        self.assertEqual(right["mobility"]["electron_cr_cm3"], 9.68e16)
+        self.assertEqual(left["mobility"]["hole_saturation_velocity_cm_s"], 4e6)
+        self.assertEqual(right["mobility"]["electron_field_beta"], 1.109)
+        self.assertEqual(left["srh_doping_dependence"]["hole"]["gamma"], 1.5)
+        self.assertEqual(right["srh_doping_dependence"]["electron"]["tau_max_s"], 1e-5)
+        par = self.root / "models.par"
+        original = par.read_text()
+        for source, replacement, error in (("5e6, 4e6", "0, 4e6", "E404"),
+                                            ("taumin = 0", "taumin = 1e-6", "E407"),
+                                            ("Cr = 2e16", "Cr = -1", "E404")):
+            par.write_text(original.replace(source, replacement))
+            failed = self.call(str(cmd), "--check")
+            self.assert_exit(4, failed)
+            self.assertIn(error, failed.stderr)
+
+    def test_region_model_selection_independent_of_declaration_order(self):
+        cmd = nonlinear_junction(self.root)
+        rest = cmd.read_text().split("\n", 1)[1]
+        blocks = ['Physics(Region="left") { Mobility(DopingDep HighFieldSaturation(GradQuasiFermi)) '
+                  'Recombination(SRH(DopingDep)) }',
+                  'Physics(Region="right") { Mobility(ConstantMobility) Recombination(SRH) }']
+        configs = []
+        for order in (blocks, list(reversed(blocks))):
+            cmd.write_text("\n".join(order + [rest]))
+            self.assert_exit(0, self.call(str(cmd), "--check"))
+            solver = json.loads((self.work / "simulation_stage01.json").read_text())["solver"]
+            left, right = solver["region_physics"]
+            self.assertEqual(left["mobility"]["model"], "masetti_field")
+            self.assertEqual(right["mobility"], {"model": "constant"})
+            self.assertEqual(right["srh_doping_dependence"], {"enabled": False})
+            self.assertEqual(right["tau_n_s"], 1e-5)
+            configs.append(solver)
+        self.assertEqual(*configs)
+
+    def test_regional_pn_forward_recombination(self):
+        runner = os.environ.get("VELA_EXAMPLE_RUNNER")
+        if not runner or not Path(runner).is_file():
+            self.skipTest("VELA_EXAMPLE_RUNNER unavailable")
+        currents = []
+        for lifetime in ("1e-8", "1e-10"):
+            cmd = nonlinear_junction(self.root, lifetime)
+            self.assert_exit(0, self.call(str(cmd), env={"VELA_EXAMPLE_RUNNER": runner}))
+            _, rows = read_plt_document((self.root / "current_des.plt").read_text())
+            a, b = (rows[-1][name]["total_current_A_per_um"] for name in ("anode", "cathode"))
+            self.assertGreater(a, 0)
+            self.assertAlmostEqual(b / a, -1., delta=1.e-4)
+            currents.append(a)
+        self.assertGreater(currents[1], 2 * currents[0])
 
     def test_two_region_series_conductance(self):
         runner = os.environ.get("VELA_EXAMPLE_RUNNER")

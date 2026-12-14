@@ -191,7 +191,24 @@ struct LombardiParameters {
     Real roughnessFactor = 1.0;
 };
 
+struct RegionMobilityParameters {
+    bool dopingDependent = false;
+    bool highField = false;
+    std::array<MasettiParameters, 2> masetti;
+    std::array<FieldMobilityParameters, 2> field;
+};
+
 struct MobilityModelConfig {
+    std::map<std::string, RegionMobilityParameters> regionTransport;
+    bool hasRegionalMobility() const { return !regionTransport.empty() || !regionMobility.empty(); }
+    bool supportsRegionalMobility() const {
+        return (model == "constant" || model == "constant_field" ||
+                model == "masetti" || model == "masetti_field") &&
+            carrierCurrentDiscretization == "scharfetter_gummel_edge" &&
+            highFieldGradientDiscretization == "edge_projection" &&
+            (highFieldDrivingForce == "electric_field" || highFieldDrivingForce == "quasi_fermi_gradient") &&
+            (edgeAveraging == "auto" || edgeAveraging == "legacy") && !contactElectricFieldFallback;
+    }
     std::shared_ptr<const IalTransportOptions> ialmob;
     std::shared_ptr<const IalTransportGeometry> ialmobGeometry;
     std::shared_ptr<const IalTransportState> ialmobState;
@@ -425,12 +442,13 @@ public:
         Real surfaceNormalField = 0.0,
         Real surfaceDistance = 0.0) const override;
 
+    static Real masetti(Real netDoping,
+                        const MasettiParameters& params);
+
 private:
     static Real caugheyThomas(Real muMax,
                               Real netDoping,
                               const CaugheyThomasParameters& params);
-    static Real masetti(Real netDoping,
-                        const MasettiParameters& params);
     static Real fieldLimit(Real lowFieldMobility,
                            Real electricField,
                            const FieldMobilityParameters& params);
