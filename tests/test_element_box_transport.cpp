@@ -274,8 +274,11 @@ TEST_CASE("Interface-parallel HFS projects the electric field and its Jacobian",
     detail::PhuMobElementAvalancheDiagnostics diagnostics;
     detail::phumobElementAvalancheSourceIntegralsLocal(
         impact, cfg, mesh, doping, materials, 0, psi, fn, fn, density, density, &diagnostics);
-    REQUIRE(diagnostics.electronHighFieldDrive == Catch::Approx(tangentField));
-    REQUIRE(diagnostics.holeHighFieldDrive == Catch::Approx(tangentField));
+    for (std::size_t k = 0; k < 3; ++k) {
+        CAPTURE(k);
+        REQUIRE(diagnostics.electronHighFieldDrive[k] == Catch::Approx(tangentField));
+        REQUIRE(diagnostics.holeHighFieldDrive[k] == Catch::Approx(tangentField));
+    }
     REQUIRE(diagnostics.electronDrive == Catch::Approx(normalField));
 
     auto populationScaling = scaling();
