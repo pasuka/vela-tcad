@@ -542,9 +542,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     if slot_idvd_population or interface_parallel_hfs:
         base["mesh_geometry"].update(cell_box_policy="average_intersection",
                                      poisson_permittivity_policy="cell_material")
-    if slot_idvd_population:
-        # The SOA Poisson charge row uses only the semiconductor share of
-        # a vertex volume at Si/dielectric interfaces.
+        # Both profiles integrate mobile and dopant charge over only the
+        # semiconductor share of each Si/dielectric interface box.
         base["discretization"] = {"poisson_charge_volume_policy": "material_local_box"}
     if element_transport:
         base["mesh_geometry"].update(cell_box_policy="average_intersection",

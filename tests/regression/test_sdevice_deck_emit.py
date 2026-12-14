@@ -536,6 +536,7 @@ class DeckEmitterTests(unittest.TestCase):
         for stage in result.decks:
             solver, controls = stage["solver"], stage["decimal_stage_controls"]
             self.assertEqual(solver["extended80_stage_profile"], "sti_population_bv_v1")
+            self.assertNotIn("poisson_charge_volume_policy", stage.get("discretization", {}))
             self.assertEqual(solver["carrier_statistics"]["model"], "boltzmann")
             self.assertEqual(solver["global_continuity_closure"]["mode"], "enforce")
             self.assertEqual(solver["carrier_row_convergence"]["mode"], "enforce")
@@ -885,6 +886,7 @@ Material="Silicon" {
         self.assertEqual(solver["region_resolved_interface_assembly"]["transport_edge_geometry"],
                          "element_box")
         self.assertEqual(deck["mesh_geometry"]["cell_box_policy"], "average_intersection")
+        self.assertEqual(deck["discretization"]["poisson_charge_volume_policy"], "material_local_box")
         self.assertEqual(solver["impact_ionization"]["driving_force"], "quasi_fermi_gradient")
 
     def test_igbt_bank_rose_has_an_independent_electron_initialization(self):
@@ -935,6 +937,8 @@ Material="Silicon" {
                                     allow_lossy=True, effective_models=ir["physics"]["effective"]).report
         result = emit(ir, mesh_qualification=qualification(ir, ("Si", "SiO2")), materials_report=report)
         poisson, reduced, full, restored, sweep = result.decks
+        for deck in result.decks:
+            self.assertEqual(deck["discretization"]["poisson_charge_volume_policy"], "material_local_box")
         self.assertEqual(poisson["solver"]["method"], "poisson_only")
         self.assertEqual(poisson["sweep"]["initialization"],
                          {"mode": "poisson_block", "poisson_max_iter": 12})
