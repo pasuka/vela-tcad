@@ -1,5 +1,7 @@
 #include "vela/solver/NewtonSolver.h"
 #include "vela/equation/AvalancheGeometry.h"
+#include "vela/post/PathIonizationIntegral.h"
+#include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
@@ -415,4 +417,31 @@ TEST_CASE("Regional avalanche rejects unsupported operators and invalid coeffici
     SECTION("different support") { parent["source_volume_policy"] = "edge_box"; }
     SECTION("element operator") { parent["current_approximation"] = "cell_reconstructed"; }
     REQUIRE_THROWS_AS(newtonConfigFromJson(solver), std::invalid_argument);
+}
+
+TEST_CASE("A path crossing a disabled region accumulates only the active length", "[region_physics]")
+{
+    const auto mesh = twoRegions();
+    auto solver = regionalAvalanche();
+    // Equal alpha_n and alpha_p make the coupled path integral exactly alpha * L.
+    solver["impact_ionization"]["hole_b_low_V_m"] = 1.e4;
+    solver["region_physics"][0]["impact_ionization"]["hole_a_low_m_inv"] = 1.e6;
+    const auto cfg = newtonConfigFromJson(solver);
+    const auto& av = cfg.impactIonization;
+    const auto parent = makeImpactIonizationModel(av);
+    std::vector<PathIonizationSegment> path(2);
+    for (Index i = 0; i < path.size(); ++i) {
+        const auto& law = detail::cellIonizationLaw(av, *parent, mesh, mesh.getCell(i));
+        path[i].length = (i == 0 ? 1.e-6 : 3.e-6);
+        path[i].electronAlpha = law.electronCoefficient(1.e4);
+        path[i].holeAlpha = law.holeCoefficient(1.e4);
+    }
+    CHECK(path[1].electronAlpha == 0.);
+    CHECK(path[1].holeAlpha == 0.);
+    for (int order = 0; order < 2; ++order) {
+        const auto integral = integrateIonizationPath(path);
+        CHECK(integral.electron == Catch::Approx(std::exp(-1.)));
+        CHECK(integral.hole == Catch::Approx(std::exp(-1.)));
+        std::reverse(path.begin(), path.end());
+    }
 }

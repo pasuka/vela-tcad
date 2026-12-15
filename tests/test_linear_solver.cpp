@@ -34,6 +34,9 @@ TEST_CASE("Selected backend handles a scalar left by exact constraint substituti
 #include <limits>
 #include <vector>
 #include <cstdlib>
+#include <fstream>
+#include <chrono>
+#include "vela/solver/LinearSystemSample.h"
 
 using namespace vela;
 
@@ -1126,4 +1129,38 @@ TEST_CASE("Retained independent contact rows restore the exact correction",
     CHECK(direction[2] == original[2]);
     CHECK(matrix.rows() == 3);
     CHECK(linear_refinement::computeHighPrecisionDefect(matrix, residual, direction).backwardMax == 0.L);
+}
+
+TEST_CASE("Matrix sample records the solved coordinates without changing the next solve", "[linear_sample]")
+{
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() /
+        ("vela-linear-sample-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    SparseMatrixd a(2,2);
+    a.insert(0,0)=2; a.insert(0,1)=-1;
+    a.insert(1,0)=-1; a.insert(1,1)=2;
+    VectorXd b(2);
+    b << 0., 3.;
+    LinearSolver solver("sparselu");
+    {
+        LinearSystemSample skip(dir, 3);
+        CHECK((a*solver.solve(a,b)-b).norm() < 1.e-12);
+        CHECK_FALSE(fs::exists(dir));
+    }
+    {
+        LinearSystemSample capture(dir, 2);
+        CHECK_THROWS_AS(solver.solve(a,b), LinearSystemSample::Complete);
+    }
+    std::ifstream metadata(dir/"sample.json");
+    const auto sample = nlohmann::json::parse(metadata);
+    metadata.close();
+    CHECK(sample.at("rows") == 2);
+    CHECK(sample.at("nnz") == 4);
+    CHECK(sample.at("backend") == "sparselu");
+    CHECK(fs::file_size(dir/"matrix.mtx") > 0);
+    CHECK(fs::file_size(dir/"vectors.csv") > 0);
+    CHECK_THROWS_AS(LinearSystemSample(dir, 2), std::invalid_argument);
+    CHECK((a*solver.solve(a,b)-b).norm() < 1.e-12);
+    for (auto name : {"matrix.mtx", "vectors.csv", "sample.json"}) fs::remove(dir/name);
+    fs::remove(dir);
 }

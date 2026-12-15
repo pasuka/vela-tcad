@@ -244,7 +244,18 @@ inline Point2 gssLauxTri3CurrentVector(
         mesh, cell, signedEdgeCurrent, tri3ElementEdgeBoxPartialVolumes(mesh, cell));
 }
 
-// A shared Sgit -c core.fsmonitor=false -c core.safecrlf=false --no-pager flux has a single driving field for each carrier. Integrate
+// A continuous trajectory belongs to a single triangle, even if its
+// driving field is reconstructed at a vertex shared by several regions.
+inline const ImpactIonizationModel& cellIonizationLaw(
+    const ImpactIonizationModelConfig& config, const ImpactIonizationModel& parent,
+    const DeviceMesh& mesh, const Cell& cell)
+{
+    if (config.regionalModels.empty()) return parent;
+    const auto it = config.regionalModels.find(mesh.getRegion(cell.region_id).name);
+    return it == config.regionalModels.end() ? parent : *it->second;
+}
+
+// A shared SG flux has a single driving field for each carrier. Integrate
 // alpha(F) on each side of the edge, using the same support as the source.
 // For nodal Plot data the support is the barycentric node control volume.
 template<class Measure>
@@ -259,9 +270,8 @@ inline Real regionalIonizationCoefficient(
     Real weighted = 0, total = 0;
     for (Index id : cells) {
         const auto& cell = mesh.getCell(id);
-        const auto it = config.regionalModels.find(mesh.getRegion(cell.region_id).name);
         const Real weight = measure(cell);
-        weighted += weight * evaluate(it == config.regionalModels.end() ? parent : *it->second);
+        weighted += weight * evaluate(cellIonizationLaw(config, parent, mesh, cell));
         total += weight;
     }
     return total > 0 ? weighted / total : 0;

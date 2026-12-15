@@ -1,11 +1,122 @@
 """Project named Si region inputs into the classic Newton drift-diffusion solver."""
 from __future__ import annotations
 
+from copy import deepcopy
+from functools import lru_cache
+import json
 from math import isfinite
 
 from ..materials.parameters import valid_regional_pair
+from ..resources import resource_root
 from .coefficients import _set, v2_key
 from .common import DeckEmitError
+
+
+@lru_cache(maxsize=1)
+def _capabilities():
+    path = resource_root() / "configs/schema/regional-physics.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _check_values(group, values):
+    # Use the emitted values where present. The native parser checks all
+    # resolved defaults independently against this same packaged table.
+    for key, allowed in _capabilities()[group].items():
+        if key in values and values[key] not in allowed:
+            raise DeckEmitError("E407", detail=f"regional Physics requires {group}.{key} in {allowed}")
+
+
+def validate_regional_stage(solver, sweep):
+    """Check the final deck, after Math and all stage-specific strategy changes."""
+    def require(ok, reason):
+        if not ok:
+            raise DeckEmitError("E407", detail=f"regional Physics requires {reason}")
+
+    require(solver.get("method") in ("poisson_only", "newton"), "Poisson or coupled Newton")
+    _check_values("transport", solver)
+    require(solver.get("arithmetic_precision", "double") == "double", "double precision")
+    require(solver.get("carrier_statistics", {}).get("model", "boltzmann") == "boltzmann",
+            "Boltzmann statistics")
+    require(not solver.get("electron_quantum_potential", {}).get("enabled"), "classical transport")
+    require(solver["mobility"]["model"] in ("constant", "constant_field", "masetti", "masetti_field"),
+            "constant or Masetti mobility")
+    require(not set(solver.get("recombination", [])) - {"srh", "auger"}
+            and solver.get("band_to_band", {}).get("model", "none") == "none",
+            "SRH/Auger without tunneling")
+    impact = solver["impact_ionization"]
+    tracing = sweep.get("diagnostics", {}).get("path_ionization_integrals", {}).get("enabled")
+    if impact["model"] == "none":
+        require(not tracing, "active avalanche for ionization integrals")
+        return
+    require(all(key in impact for key in ("generation", "current_approximation", "driving_force")),
+            "explicit avalanche generation, current and driving force")
+    _check_values("impact_ionization", impact)
+
+
+def effective_region(solver, row):
+    """Project inherited solver values for diagnostics without mutating the sparse deck."""
+    def overlay(base, local):
+        result = deepcopy(base)
+        for key, value in local.items():
+            result[key] = overlay(result.get(key, {}), value) if isinstance(value, dict) else deepcopy(value)
+        return result
+
+    fields = ("temperature_K", "mobility", "mun_cm2_V_s", "mup_cm2_V_s", "recombination",
+              "srh_doping_dependence", "tau_n_s", "tau_p_s", "auger_cn_cm6_per_s",
+              "auger_cp_cm6_per_s", "impact_ionization", "carrier_statistics", "bandgap_narrowing")
+    result = overlay({k: solver[k] for k in fields if k in solver}, row)
+    mobility = result["mobility"]
+    doped = mobility["model"].startswith("masetti")
+    high_field = mobility["model"].endswith("_field")
+    for key in list(mobility):
+        if key.startswith(("electron_", "hole_")):
+            saturation = key.endswith(("_saturation_velocity_cm_s", "_field_beta"))
+            if not (high_field if saturation else doped):
+                del mobility[key]
+    if not high_field:
+        mobility.pop("high_field_driving_force", None)
+    if doped:
+        result.pop("mun_cm2_V_s", None)
+        result.pop("mup_cm2_V_s", None)
+    if result["impact_ionization"]["model"] == "none":
+        result["impact_ionization"] = {"model": "none"}
+    if "srh" not in result.get("recombination", ()):
+        for key in ("tau_n_s", "tau_p_s", "srh_doping_dependence"):
+            result.pop(key, None)
+    elif not result.get("srh_doping_dependence", {}).get("enabled"):
+        result.pop("srh_doping_dependence", None)
+    else:
+        result.pop("tau_n_s", None)
+        result.pop("tau_p_s", None)
+    if "auger" not in result.get("recombination", ()):
+        for key in ("auger_cn_cm6_per_s", "auger_cp_cm6_per_s"):
+            result.pop(key, None)
+    return result
+
+
+def regional_report(physics, report, solver, bindings):
+    """Keep PAR operands distinct from the activated laws and converted solver values."""
+    sources = {(s["region"], p["section"], p["parameter"]): s
+               for p in report.get("region_parameters", ()) for s in p["sources"]}
+    result = []
+    for row in sorted(solver["region_physics"], key=lambda r: r["name"]):
+        name = row["name"]
+        operands = []
+        for p in report.get("solver_parameters", ()):
+            if p["material"] != "Si":
+                continue
+            source = sources.get((name, p["section"], p["parameter"]), p)
+            values = source.get("values")
+            value = p.get("value_par")
+            if values and p.get("carrier") in ("electron", "hole"):
+                value = values[int(p["carrier"] == "hole")]
+            operands.append(dict(section=p["section"], parameter=p["parameter"], carrier=p.get("carrier"),
+                                 value=value, unit=p.get("unit_par"), origin=source.get("origin"),
+                                 source=source.get("source")))
+        result.append(dict(name=name, material="Si", effective=effective_region(solver, row),
+                           global_models=physics.get("global", []),
+                           scopes=[b for b in bindings if name in b["regions"]], par_inputs=operands))
+    return result
 
 
 def apply_regional_physics(physics, mesh, report, solver, *, special_profile):
@@ -14,22 +125,11 @@ def apply_regional_physics(physics, mesh, report, solver, *, special_profile):
     if not selections and not inputs:
         return False
     impact = solver["impact_ionization"]
-    if impact["model"] != "none" and (
-            impact["model"] != "van_overstraeten" or impact.get("generation") != "current_density"
-            or impact.get("current_approximation") != "density_gradient"
-            or impact.get("driving_force") not in ("electric_field", "quasi_fermi_gradient")):
-        raise DeckEmitError("E407", detail="regional avalanche requires Van Overstraeten with edge SG currents")
     mechanisms = solver.get("recombination", [])
     mobility = solver["mobility"]["model"]
     doping_srh = solver.get("srh_doping_dependence", {}).get("enabled", False)
-    if (special_profile or any(r["material"] != "Si" for r in mesh["regions"])
-            or solver.get("temperature_K") != 300 or solver.get("arithmetic_precision", "double") != "double"
-            or solver.get("carrier_statistics", {}).get("model", "boltzmann") != "boltzmann"
-            or solver.get("electron_quantum_potential", {}).get("enabled")
-            or mobility not in ("constant", "constant_field", "masetti", "masetti_field")
-            or set(mechanisms) - {"srh", "auger"}):
-        raise DeckEmitError("E407", detail="regional Physics requires classical 300 K silicon, constant or Masetti "
-                            "mobility and double-precision Newton without special profiles")
+    if special_profile or any(r["material"] != "Si" for r in mesh["regions"]):
+        raise DeckEmitError("E407", detail="regional Physics requires silicon without special profiles")
     rows = {r["name"]: {"name": r["name"]} for r in mesh["regions"]}
     if len(rows) != len(mesh["regions"]):
         raise DeckEmitError("E407", detail="ambiguous regional Physics mesh")

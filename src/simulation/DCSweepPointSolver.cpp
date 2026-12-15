@@ -5,6 +5,7 @@
 #include "vela/boundary/BoundaryCondition.h"
 #include "vela/core/PerformanceProfiler.h"
 #include "vela/solver/SolutionValidation.h"
+#include "vela/solver/LinearSystemSample.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -330,6 +331,9 @@ SolvePointAttempt SweepPointSolver::solveDevicePoint(
         std::throw_with_nested(std::runtime_error(
             "DCSweep: solver threw at voltage " + formatReal(voltage) +
             " V: " + ex.what()));
+    } catch (const LinearSystemSample::Complete&) {
+        // A diagnostic stage replay deliberately stops before a Newton update.
+        throw;
     } catch (...) {
         std::throw_with_nested(std::runtime_error(
             "DCSweep: solver threw an unknown exception at voltage " +

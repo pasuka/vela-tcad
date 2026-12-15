@@ -392,6 +392,126 @@ class OrchestratorTests(unittest.TestCase):
             configs.append(solver)
         self.assertEqual(*configs)
 
+    def test_regional_effective_values_filter_inactive_models(self):
+        from vela_sdevice.deck_emit.regional import effective_region
+        solver = {"mobility": {"model": "masetti_field", "electron_cr_cm3": 4e16,
+                               "electron_field_beta": 1.1, "high_field_driving_force": "electric_field"},
+                  "recombination": ["srh", "auger"], "tau_n_s": 1.e-6, "auger_cn_cm6_per_s": 1.e-31,
+                  "impact_ionization": {"model": "van_overstraeten", "electron_a_low_cm_inv": 1.e5}}
+        local = {"name": "right", "recombination": ["srh"], "mobility": {"model": "constant"},
+                 "impact_ionization": {"model": "none"}}
+        result = effective_region(solver, local)
+        self.assertEqual(result["mobility"], {"model": "constant"})
+        self.assertEqual(result["impact_ionization"], {"model": "none"})
+        self.assertNotIn("auger_cn_cm6_per_s", result)
+        self.assertEqual(result["tau_n_s"], 1.e-6)
+        self.assertEqual(effective_region(solver, {"name": "left"})["mobility"]["electron_cr_cm3"], 4.e16)
+
+    def test_regional_capability_matrix(self):
+        from copy import deepcopy
+        from vela_sdevice.deck_emit.regional import validate_regional_stage
+        from vela_sdevice.deck_emit.common import DeckEmitError
+        model = {"method": "newton", "temperature_K": 300, "mobility": {"model": "constant"},
+                 "impact_ionization": {"model": "van_overstraeten", "generation": "current_density",
+                                       "current_approximation": "density_gradient", "driving_force": "electric_field"}}
+        diagnostics = {"diagnostics": {"path_ionization_integrals": {"enabled": True}}}
+        for mobility in ("constant", "constant_field", "masetti", "masetti_field"):
+            for drive in ("electric_field", "quasi_fermi_gradient"):
+                with self.subTest(mobility=mobility, drive=drive):
+                    solver = deepcopy(model)
+                    solver["mobility"]["model"] = mobility
+                    solver["impact_ionization"]["driving_force"] = drive
+                    validate_regional_stage(solver, diagnostics)
+        for field, value in (("method", "gummel"), ("temperature_K", 350),
+                             ("state_variables", "potential_density"), ("split_dd_state", True),
+                             ("arithmetic_precision", "extended80"), ("carrier_statistics", {"model": "fermi"}),
+                             ("electron_quantum_potential", {"enabled": True}),
+                             ("coupled_operator", "bvmethods_tri3_qf"), ("mobility", {"model": "phumob"}),
+                             ("band_to_band", {"model": "hurkx"}), ("recombination", ["other"]),
+                             ("impact_ionization", {"model": "none"})):
+            with self.subTest(field=field), self.assertRaisesRegex(DeckEmitError, "regional Physics"):
+                validate_regional_stage({**model, field: value}, diagnostics)
+        for field, value in (("model", "other"), ("driving_force", "eparallel"), ("parameter_set", "fit"),
+                             ("source_jacobian", "analytic"), ("source_volume_policy", "mixed_voronoi"),
+                             ("source_mapping_mode", "nodal_eparallel_p1"), ("source_volume_factor", 2),
+                             ("current_magnitude_mode", "vector"), ("quasi_fermi_gradient_discretization", "cell")):
+            solver = deepcopy(model)
+            solver["impact_ionization"][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(DeckEmitError, "regional Physics"):
+                validate_regional_stage(solver, diagnostics)
+
+    def test_regional_integral_plan_and_provenance(self):
+        cmd = nonlinear_junction(self.root)
+        rest = cmd.read_text().split("\n", 1)[1]
+        common = 'Physics { Mobility(DopingDep) Recombination(SRH(DopingDep)) }\n'
+        blocks = ['Physics(Region="left") { Recombination(Avalanche(ElectricField)) }',
+                  'Physics(Region="right") { }']
+        snapshots = []
+        for order in (blocks, blocks[::-1]):
+            cmd.write_text(common + "\n".join(order) +
+                           "\nMath { ComputeIonizationIntegrals BreakAtIonIntegral(1 0.9) }\n" + rest)
+            self.assert_exit(0, self.call(str(cmd), "--check"))
+            deck = json.loads((self.work / "simulation_stage01.json").read_text())
+            self.assertEqual(deck["sweep"]["diagnostics"]["path_ionization_integrals"],
+                             {"enabled": True, "break_rank": 1, "break_value": 0.9})
+            decisions = json.loads((self.work / "decisions.json").read_text())
+            left, right = next(d["vela_value"] for d in decisions
+                               if d["keyword"] == "Effective regional Physics" and d["stage"] == 1)
+            self.assertEqual(left["name"], "left")
+            self.assertEqual(left["effective"]["impact_ionization"]["model"], "van_overstraeten")
+            self.assertEqual(right["effective"]["impact_ionization"], {"model": "none"})
+            for row, origin in ((left, "user_region"), (right, "vela_default")):
+                cr = next(p for p in row["par_inputs"] if p["section"] == "DopingDependence"
+                          and p["parameter"] == "Cr" and p["carrier"] == "electron")
+                self.assertEqual(cr["origin"], origin)
+                self.assertTrue(cr["unit"] and cr["source"]["line"])
+                self.assertEqual(cr["value"], row["effective"]["mobility"]["electron_cr_cm3"])
+            snapshots.append([r["effective"] for r in (left, right)])
+        self.assertEqual(*snapshots)
+        cmd.write_text(cmd.read_text().replace("ComputeIonizationIntegrals ", ""))
+        self.assert_exit(4, self.call(str(cmd), "--check"))
+
+    def test_regional_path_integrals_use_the_active_side(self):
+        import csv
+        runner = os.environ.get("VELA_EXAMPLE_RUNNER")
+        if not runner or not Path(runner).is_file():
+            self.skipTest("VELA_EXAMPLE_RUNNER unavailable")
+        for drive in ("ElectricField", "GradQuasiFermi"):
+            cmd = nonlinear_junction(self.root)
+            rest = cmd.read_text().split("\n", 1)[1].replace("Voltage=0.2", "Voltage=-3")
+            cmd.write_text('Physics { Mobility(DopingDep) Recombination(SRH(DopingDep)) }\n'
+                           f'Physics(Region="left") {{ Recombination(Avalanche({drive})) }}\n'
+                           'Physics(Region="right") { }\nMath { ComputeIonizationIntegrals }\n' + rest)
+            self.assert_exit(0, self.call(str(cmd), "--keep-intermediate", env={"VELA_EXAMPLE_RUNNER": runner}))
+            deck = json.loads((self.work / "simulation_stage01.json").read_text())
+            for mode in ("edge_graph", "continuous_cell"):
+                with self.subTest(drive=drive, mode=mode):
+                    if mode == "continuous_cell":
+                        deck["sweep"]["diagnostics"]["path_ionization_integrals"].update(
+                            tracing_mode=mode, segments_csv_file="continuous.csv")
+                        (self.work / "trace.json").write_text(json.dumps(deck))
+                        done = subprocess.run([runner, "--config", "trace.json"], cwd=self.work,
+                                              text=True, capture_output=True, timeout=30)
+                        self.assert_exit(0, done)
+                        path = self.work / "continuous.csv"
+                    else:
+                        path = self.work / "stage01_path_ionization_integrals_segments.csv"
+                    with path.open(encoding="utf-8-sig", newline="") as stream:
+                        rows = [r for r in csv.DictReader(stream) if abs(float(r["bias_V"]) + 3.) < 1.e-8]
+                    self.assertTrue(rows)
+                    left, right = [], []
+                    for r in rows:
+                        if mode == "edge_graph":
+                            x = (float(r["x0_um"]) + float(r["x1_um"])) / 2
+                        else:
+                            x = 0 if int(r["cell_id"]) < 40 else 2
+                        if abs(x - 1.) > 1.e-8:
+                            (left if x < 1. else right).extend(
+                                float(r[k]) for k in ("electron_alpha_m_inv", "hole_alpha_m_inv"))
+                    self.assertTrue(left and right)
+                    self.assertGreater(max(left), 0)
+                    self.assertTrue(all(v == 0 for v in right))
+
     def test_regional_avalanche_projection_and_rejections(self):
         cmd = nonlinear_junction(self.root)
         rest = cmd.read_text().split("\n", 1)[1]

@@ -16,7 +16,7 @@ from .. import schema_validator as sv
 from ..cmd_parser.solve import active_bank_rose_threshold
 from ..cmd_parser.syntax import SourceNumber
 from ..physics_selection import bind_physics
-from .regional import apply_regional_physics
+from .regional import apply_regional_physics, regional_report, validate_regional_stage
 from ..resources import resource_root
 from .bvmethods import apply_bvmethods_profile
 from .strategies import THERMIONIC, select_voltage_strategies
@@ -431,9 +431,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         or igbt_breakdown or electron_initialization or sidecar)
     population_strategy = None if regional else strategies.population
     if regional:
-        if solver["impact_ionization"]["model"] != "none" and (
-                math_cfg.get("compute_ionization_integrals") or math_cfg.get("break_at_ion_integral")):
-            raise DeckEmitError("E407", detail="regional Physics does not support ionization path tracing")
+        if math_cfg.get("break_at_ion_integral") and not math_cfg.get("compute_ionization_integrals"):
+            raise DeckEmitError("E407", detail="BreakAtIonIntegral requires ComputeIonizationIntegrals")
         _decision(decisions, "Regional Physics", solver["region_physics"], "solver.region_physics",
                   solver["region_physics"], "Bind local recombination, mobility and avalanche to named silicon cells")
     if (electron_initialization is not None and not split_electron_initialization
@@ -1015,9 +1014,11 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                       "Use Vela Algorithm Global after the effective CMD threshold", stage=index)
         if any(c["type"] == "schottky" for c in contacts) and deck["solver"]["method"] not in ("newton", "frozen_state"):
             raise DeckEmitError("E407", detail="thermionic Schottky contacts require the Newton path")
-        if regional and (solver["method"] not in ("poisson_only", "newton")
-                         or solver.get("state_variables", "potential_quasi_fermi") != "potential_quasi_fermi"):
-            raise DeckEmitError("E407", detail="regional Physics requires Poisson or coupled Newton QF stages")
+        if regional:
+            validate_regional_stage(solver, sweep)
+            _decision(decisions, "Effective regional Physics", index, "solver.region_physics",
+                      regional_report(ir["physics"], report, solver, bindings),
+                      "Resolved solver values in deck units and PAR operands in source units", stage=index)
         geometry = deck["mesh_geometry"]
         qualified_obtuse = (options.pn2d_obtuse_qualification
                             and geometry == AVALANCHE_PROFILES[PN2D_OBTUSE_PROFILE]["mesh_geometry"])

@@ -1,0 +1,22 @@
+{
+  "transport": {
+    "state_variables": ["potential_quasi_fermi"],
+    "coupled_operator": ["legacy"],
+    "temperature_K": [300],
+    "split_dd_state": [false],
+    "recombination_volume_policy": ["legacy_node"]
+  },
+  "impact_ionization": {
+    "model": ["van_overstraeten"],
+    "generation": ["current_density"],
+    "current_approximation": ["density_gradient"],
+    "driving_force": ["electric_field", "quasi_fermi_gradient"],
+    "parameter_set": ["default"],
+    "current_magnitude_mode": ["edge_scalar_abs"],
+    "quasi_fermi_gradient_discretization": ["edge_difference"],
+    "source_volume_policy": ["genius_truncated"],
+    "source_volume_factor": [0],
+    "source_mapping_mode": ["node_F_node_alpha_node_G"],
+    "source_jacobian": ["finite_difference", "frozen"]
+  }
+}

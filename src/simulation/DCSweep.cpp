@@ -543,11 +543,6 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             "'cell_vector_current_reconstructed', or 'conserved_total_current'.");
     }
     if (sweep.diagnostics.pathIonizationIntegrals.enabled &&
-        !sweepImpactIonizationConfig.regionalModels.empty()) {
-        throw std::invalid_argument(
-            "DCSweep: path_ionization_integrals cannot trace regional impact ionization");
-    }
-    if (sweep.diagnostics.pathIonizationIntegrals.enabled &&
         !detail::usesEdgeCurrentAvalancheSource(sweepImpactIonizationConfig)) {
         throw std::invalid_argument(
             "DCSweep: sweep.diagnostics.path_ionization_integrals requires "
@@ -2821,14 +2816,14 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                     sample.holeDrivingField =
                         pathUnits.internalElectricFieldToVPerM(
                             holeDrive);
-                    sample.electronAlpha =
-                        pathUnits.internalInverseLengthToMInv(
-                            continuousUsesGradQf ? pathImpact->electronCoefficient(electronDrive)
-                                                 : nodeElectronAlpha[bestNode]);
-                    sample.holeAlpha =
-                        pathUnits.internalInverseLengthToMInv(
-                            continuousUsesGradQf ? pathImpact->holeCoefficient(holeDrive)
-                                                 : nodeHoleAlpha[bestNode]);
+                    const auto& law = detail::cellIonizationLaw(
+                        pathImpactConfig, *pathImpact, mesh, cell);
+                    const bool evaluateInCell = continuousUsesGradQf ||
+                        !pathImpactConfig.regionalModels.empty();
+                    sample.electronAlpha = pathUnits.internalInverseLengthToMInv(
+                        evaluateInCell ? law.electronCoefficient(electronDrive) : nodeElectronAlpha[bestNode]);
+                    sample.holeAlpha = pathUnits.internalInverseLengthToMInv(
+                        evaluateInCell ? law.holeCoefficient(holeDrive) : nodeHoleAlpha[bestNode]);
                     for (std::size_t local = 0; local < 3; ++local) {
                         const Index nodeId = cell.node_ids[local];
                         sample.nodeIds[local] = nodeId;

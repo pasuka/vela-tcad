@@ -456,6 +456,14 @@ add_library(vela_core STATIC
     src/simulation/ExtendedBorderedLoadLine.cpp
 )
 
+# The Python archive ships the same capability table as the native reader.
+set(_regional_rules "${CMAKE_CURRENT_SOURCE_DIR}/configs/schema/regional-physics.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_regional_rules}")
+file(READ "${_regional_rules}" VELA_REGIONAL_RULES)
+configure_file(cmake/RegionalPhysicsRules.h.in generated/RegionalPhysicsRules.h @ONLY)
+set_property(SOURCE src/solver/NewtonConfig.cpp APPEND PROPERTY
+    INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/generated")
+
 target_include_directories(vela_core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 )

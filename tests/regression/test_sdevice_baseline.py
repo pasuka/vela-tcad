@@ -13,6 +13,27 @@ from compare_sdevice_states import compare as compare_states, compare_recordings
 
 
 class RecordingTests(unittest.TestCase):
+    def test_matrix_sample_backward_error_and_malformed_inputs(self):
+        from audit_sdevice_matrices import verify
+        from decimal import Decimal
+        meta = dict(rows=2, nnz=3, coordinates="linear_solver_input", backend="test", mantissa_bits=64)
+        (self.root / "sample.json").write_text(json.dumps(meta))
+        matrix = self.root / "matrix.mtx"
+        header = "%%MatrixMarket matrix coordinate real general\n2 2 3\n"
+        matrix.write_text(header + "1 1 1.000000000000000001\n2 1 -1\n2 2 1\n")
+        vectors = self.root / "vectors.csv"
+        vectors.write_text("rhs,direction\n1,1\n0,1\n")
+        error = Decimal(verify(self.root)["backward_error"])
+        self.assertGreater(error, 0)
+        self.assertLess(error, Decimal("1e-18"))
+        vectors.write_text("rhs,direction\n1,1\n0,3\n")
+        self.assertGreater(Decimal(verify(self.root)["backward_error"]), Decimal("0.1"))
+        for entries in ("1 1 1\n2 2 1\n", "1 1 1\n1 1 1\n2 2 1\n",
+                        "1 1 1\n2 1 nan\n2 2 1\n", "1 1 1\n2 1 1\n3 2 1\n"):
+            matrix.write_text(header + entries)
+            with self.assertRaises(ValueError):
+                verify(self.root)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
