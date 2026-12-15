@@ -591,6 +591,45 @@ The [desktop catalog](../../docs/vela_workbench.md#packaged-cases-and-ctest)
 lists the packaged inputs. The BJT label also selects the source-only
 BJT M0 regression. Select the two SLOT LDMOS tests with `slot-ldmos`.
 
+### Sample linear systems
+
+Use trusted local CTest recordings with their original bound inputs. Run
+the baseline and state comparisons above first. Both build directories must
+contain the sampling option. For an older revision, build it with the same
+sampler instrumentation. Use the solver libraries and constants profile of
+the recording. The state digest requires h5py. Each output directory must
+be new.
+
+```bash
+python scripts/audit_sdevice_matrices.py "$before" "$before_build" build/matrices-before
+python scripts/audit_sdevice_matrices.py "$after" "$after_build" build/matrices-after \
+  --reference build/matrices-before/summary.json
+```
+
+Each command replays the final recorded deck in a temporary directory,
+restoring its initial state, backend and recorded runtime settings. The
+runner option `--sample-linear-system NEW_DIRECTORY MIN_ROWS` stops after
+the first successful eligible solve. If invoking it directly, use a private
+copy of the deck and its inputs because the stage may open outputs.
+The response has `stage_completed=false`. A sample cannot establish
+convergence or stand in for the physical Jacobian at the final bias.
+
+For a Newton sweep, the minimum row count is the mesh node count plus one
+to exclude scalar initialization. Equilibrium and Poisson-only stages can
+sample the first scalar solve. The sample records the solver input at
+dispatch, including any upstream scaling or constraint elimination. Backend
+internal transformations may follow. An extended stage can still use a
+binary64 matrix. Inspect `mantissa_bits` separately from stage precision.
+
+Each directory holds `matrix.mtx`, `vectors.csv` (RHS and solution), and
+`sample.json`. The verifier reads decimal values with 50 significant digits,
+rejects invalid sparse structure and nonfinite data, and computes
+`||Ax-b||inf / (||A||inf ||x||inf + ||b||inf)`. The default bound is
+`1e-10`. It applies only to this diagnostic. Reference comparison also
+requires matching command sets, effective decks, input digests, backend,
+precision, matrix and vector hashes. A missing sample or failed comparison
+returns a nonzero status and is listed in `summary.json`.
+
 ## SLOT LDMOS device regressions
 
 The [SLOT DF-ISE fixture](../../reference_tcad/slot_ldmos_sentaurus2022/ci_u2022_12/README.md)

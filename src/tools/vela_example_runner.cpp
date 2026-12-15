@@ -32,6 +32,7 @@
 #include "vela/solver/SlotPopulationNumerics.h"
 #include "vela/numerics/PopulationStepControl.h"
 #include "vela/solver/UpdateDiagnostics.h"
+#include "vela/solver/LinearSystemSample.h"
 #include "vela/solver/LinearSolver.h"
 #ifdef VELA_ARITHMETIC_EXTENDED80
 #include "vela/solver/ExtendedFixedBiasNewton.h"
@@ -81,6 +82,7 @@ void usage(const char* argv0)
               << " --config <simulation.json> [--mesh-report] [--log <auto|off|path>] [--log-profile <minimal|default|debug>]\n"
               << "       " << argv0 << " --arithmetic-capabilities\n"
               << "       " << argv0 << " --check-arithmetic-input <arithmetic_input.json>\n"
+              << "       " << argv0 << " --config <private-stage.json> --sample-linear-system <new-dir> <min-rows>\n"
 #ifdef VELA_ARITHMETIC_EXTENDED80
               << "       " << argv0 << " --check-extended80-initial-stage <simulation.json>\n"
 #endif
@@ -4801,6 +4803,7 @@ int main(int argc, char** argv)
     if (argc == 2 && std::string(argv[1]) == "--dc-worker-no-linear-reuse")
         return runDCWorker(false);
     std::string configFile;
+    std::optional<vela::LinearSystemSample> linearSample;
     bool includeMeshReport = false;
     vela::RuntimeLogCliOverrides logOverrides;
     try {
@@ -4808,6 +4811,12 @@ int main(int argc, char** argv)
             const std::string arg = argv[i];
             if (arg == "--config" && i + 1 < argc) {
                 configFile = argv[++i];
+            } else if (arg == "--sample-linear-system" && i + 2 < argc && !linearSample) {
+                const std::string directory = argv[++i];
+                const std::string rows = argv[++i];
+                if (rows.empty() || rows.find_first_not_of("0123456789") != std::string::npos)
+                    throw std::invalid_argument("Expected positive minimum row count");
+                linearSample.emplace(directory, std::stoi(rows));
             } else if (arg == "--mesh-report") {
                 includeMeshReport = true;
             } else if (arg == "--log" && i + 1 < argc) {
@@ -4847,6 +4856,8 @@ int main(int argc, char** argv)
         nlohmann::json cfg;
         ifs >> cfg;
         cfg = vela::canonicalizeDeck(cfg);
+        if (linearSample && cfg.value("simulation_type", "") != "dc_sweep")
+            throw std::invalid_argument("--sample-linear-system requires an explicit dc_sweep deck");
 #if defined(VELA_ARITHMETIC_EXTENDED80) && defined(VELA_ENABLE_HDF5_STATE)
         if (const auto solver = cfg.find("solver"); solver != cfg.end() &&
             solver->value("require_end_to_end_precision", false) &&
@@ -4871,6 +4882,7 @@ int main(int argc, char** argv)
             result["simulation_type"] = "dc_sweep";
             const auto converged = result.at("converged").get<bool>();
             runtime.finish(converged, result.at("accepted_points").get<std::size_t>(), converged ? 0 : 1);
+            if (linearSample) throw std::runtime_error("No eligible extended linear system");
             std::cout << result.dump() << '\n';
             return converged ? 0 : 1;
         }
@@ -5009,11 +5021,15 @@ int main(int argc, char** argv)
             return 2;
         }
 
+        if (linearSample) throw std::runtime_error("No eligible linear system");
         const bool converged = status.value("converged", false);
         if (runnerLogSession.has_value() && runnerLogSession->active())
             runnerLogSession->finish(converged);
         std::cout << status.dump() << '\n';
         return converged ? 0 : 1;
+    } catch (const vela::LinearSystemSample::Complete&) {
+        std::cout << "{\"linear_system_sample\":true,\"stage_completed\":false}\n";
+        return 0;
     } catch (const vela::NewtonBlockNoCandidate& ex) {
         std::cerr << "vela_example_runner numerical candidate failure: " << ex.what() << '\n';
         return 3;

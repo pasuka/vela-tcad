@@ -311,6 +311,10 @@ This probe rejects row scaling, linear equilibration and iterative refinement
 rather than silently auditing a different solve. Caps, Poisson recorrection,
 feasibility projection and line search are not applied.
 
+For an independent sample of an actual solve, see the
+[stage replay procedure](../tests/regression/README.md#sample-linear-systems).
+It supports scaled systems and extended SparseLU in solver coordinates.
+
 `linear_system_output_profile` is `full` by default. Opt-in `solve_only`
 omits `physical.mtx` and `regularized.mtx`; it retains `stabilized.mtx`,
 `vectors.csv`, replacement rows and all actual assembly/solve operations.
@@ -6074,5 +6078,20 @@ zero without changing the other region's support. A shared node can
 receive generation from either side. Nodal alpha plots use barycentric
 area weights and nodal fields. The default finite-difference source
 Jacobian and frozen option retain their existing meanings. Regional
-switches and coefficients exclude path tracing, Eparallel, fitted
-parameter sets and specialized avalanche profiles, including PN2D BV.
+switches and coefficients exclude Eparallel, fitted parameter sets and
+specialized avalanche profiles, including PN2D BV.
+
+For the supported regional avalanche operator, add
+`Math { ComputeIonizationIntegrals BreakAtIonIntegral(1 0.9) }` to request
+the path diagnostic and an optional stop. The edge graph reuses the SG
+record's support-weighted coefficients. In `continuous_cell` mode each
+segment evaluates the law of its own triangle, even for a field recovered
+at a shared vertex. An inactive region contributes zero ionization. It
+does not terminate the geometric path. Existing field cutoffs still apply.
+
+Use `sd-sim --check` and inspect the `Effective regional Physics` entries
+in `decisions.json` for nonuniform decks. Each stage lists the effective
+emitted values per region in format 2 units, CMD scopes and PAR operands
+with source units and provenance. The PAR list includes inherited inputs
+to the model union. A PAR operand alone never activates a model. Defaults
+internal to the C++ solver are outside this projection.

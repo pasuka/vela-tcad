@@ -1,4 +1,5 @@
 #include "vela/solver/NewtonSolver.h"
+#include "RegionalPhysicsRules.h"
 #include "vela/equation/AvalancheOptions.h"
 #include "vela/physics/CarrierStatistics.h"
 #include <nlohmann/json.hpp>
@@ -404,21 +405,33 @@ static void parseRegionPhysics(const nlohmann::json& parent, NewtonConfig& cfg, 
         throw std::invalid_argument("region_physics must be a nonempty array");
     // Keep the parent free of previously resolved regional overrides.
     const auto impact = cfg.impactIonization;
-    if (impact.model != "none" &&
-        (impact.model != "van_overstraeten" || impact.parameterSet != "default" ||
-         impact.generation != "current_density" || impact.currentApproximation != "density_gradient" ||
-         impact.currentMagnitudeMode != "edge_scalar_abs" ||
-         (impact.drivingForce != "electric_field" && impact.drivingForce != "quasi_fermi_gradient") ||
-         impact.quasiFermiGradientDiscretization != "edge_difference" ||
-         impact.sourceVolumePolicy != "genius_truncated" || impact.sourceVolumeFactor != 0 ||
-         impact.sourceMappingMode != "node_F_node_alpha_node_G" ||
-         (impact.sourceJacobianMode != "finite_difference" && impact.sourceJacobianMode != "frozen")))
-        throw std::invalid_argument("Regional avalanche requires Van Overstraeten with density_gradient edge support");
-    if (cfg.stateVariables != "potential_quasi_fermi" || cfg.coupledOperator != "legacy" ||
-        cfg.splitDDState || cfg.electronQuantumPotential.enabled || usesFermiDirac(cfg.carrierStatistics) ||
-        !cfg.mobility.supportsRegionalMobility() ||
-        cfg.temperature_K != 300 || cfg.carrierDiagonalFloor.enabled ||
-        cfg.recombinationVolumePolicy != "legacy_node" ||
+    static const auto rules = nlohmann::json::parse(detail::regionalPhysicsRules);
+    const auto require = [](const char* group, const char* key, const nlohmann::json& actual) {
+        const auto& allowed = rules.at(group).at(key);
+        if (std::find(allowed.begin(), allowed.end(), actual) == allowed.end())
+            throw std::invalid_argument(std::string("region_physics: ") + group + "." + key +
+                " must be one of " + allowed.dump());
+    };
+    if (impact.model != "none") {
+        require("impact_ionization", "model", impact.model);
+        require("impact_ionization", "parameter_set", impact.parameterSet);
+        require("impact_ionization", "generation", impact.generation);
+        require("impact_ionization", "current_approximation", impact.currentApproximation);
+        require("impact_ionization", "current_magnitude_mode", impact.currentMagnitudeMode);
+        require("impact_ionization", "driving_force", impact.drivingForce);
+        require("impact_ionization", "quasi_fermi_gradient_discretization", impact.quasiFermiGradientDiscretization);
+        require("impact_ionization", "source_volume_policy", impact.sourceVolumePolicy);
+        require("impact_ionization", "source_volume_factor", impact.sourceVolumeFactor);
+        require("impact_ionization", "source_mapping_mode", impact.sourceMappingMode);
+        require("impact_ionization", "source_jacobian", impact.sourceJacobianMode);
+    }
+    require("transport", "state_variables", cfg.stateVariables);
+    require("transport", "coupled_operator", cfg.coupledOperator);
+    require("transport", "split_dd_state", cfg.splitDDState);
+    require("transport", "temperature_K", cfg.temperature_K);
+    require("transport", "recombination_volume_policy", cfg.recombinationVolumePolicy);
+    if (cfg.electronQuantumPotential.enabled || usesFermiDirac(cfg.carrierStatistics) ||
+        !cfg.mobility.supportsRegionalMobility() || cfg.carrierDiagonalFloor.enabled ||
         cfg.bandToBand.model != "none" || !cfg.recombinationMaterials.empty())
         throw std::invalid_argument("region_physics requires classical 300 K Newton QF with constant or Masetti SG mobility");
     for (const auto& row : rows) {

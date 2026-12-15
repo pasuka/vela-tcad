@@ -1,4 +1,5 @@
 #include "vela/solver/ExtendedSparseLu.h"
+#include "vela/solver/LinearSystemSample.h"
 #include "vela/core/PerformanceProfiler.h"
 
 #include "vela/solver/SparseLuFactors.h"
@@ -10,6 +11,7 @@ namespace vela {
 
 struct ExtendedSparseLu::Impl {
     detail::SparseLuFactors<long double> solver;
+    std::unique_ptr<ExtendedSparseMatrix> sample;
 };
 
 ExtendedSparseLu::ExtendedSparseLu()
@@ -29,6 +31,8 @@ ExtendedSparseLu::ExtendedSparseLu(const ExtendedSparseMatrix& matrix)
             if (!std::isfinite(entry.value()))
                 throw std::invalid_argument("Nonfinite extended SparseLU coefficient");
 
+    if (LinearSystemSample::matching(matrix.rows()))
+        impl_->sample = std::make_unique<ExtendedSparseMatrix>(matrix);
     const auto compute = [&](const ExtendedSparseMatrix& input) {
         if (activePerformanceProfiler()) {
             analyzePattern(input);
@@ -60,6 +64,10 @@ void ExtendedSparseLu::analyzePattern(const ExtendedSparseMatrix& matrix)
 void ExtendedSparseLu::factorize(const ExtendedSparseMatrix& matrix)
 {
     ScopedPerformanceTimer timer("slot.extended.sparselu.numeric");
+    if (LinearSystemSample::matching(matrix.rows()))
+        impl_->sample = std::make_unique<ExtendedSparseMatrix>(matrix);
+    else
+        impl_->sample.reset();
     impl_->solver.factorize(matrix);
     if (impl_->solver.info() != Eigen::Success)
         throw std::runtime_error("Extended SparseLU factorization failed: " +
@@ -74,6 +82,8 @@ ExtendedVector ExtendedSparseLu::solve(const ExtendedVector& rhs) const
     ExtendedVector direction = impl_->solver.solve(rhs);
     if (impl_->solver.info() != Eigen::Success || !direction.allFinite())
         throw std::runtime_error("Extended SparseLU solve failed or produced a nonfinite solution");
+    if (auto* sample = LinearSystemSample::matching(rhs.size()); sample && impl_->sample)
+        sample->record(*impl_->sample, rhs, direction);
     return direction;
 }
 

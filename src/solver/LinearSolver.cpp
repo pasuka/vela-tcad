@@ -1,6 +1,7 @@
 #include "vela/solver/LinearSolver.h"
 #include "vela/solver/ExtendedSparseLu.h"
 #include "DirectBackend.h"
+#include "vela/solver/LinearSystemSample.h"
 #include "LinearCapture.h"
 #if defined(VELA_HAS_UMFPACK)
 #include <Eigen/UmfPackSupport>
@@ -779,6 +780,8 @@ VectorXd LinearSolver::solveUnreduced(const SparseMatrixd& A, const VectorXd& b)
 
     const auto finish=[&](VectorXd x) {
         verifyBlasThreads();
+        if (auto* sample = LinearSystemSample::matching(matrix->rows()))
+            sample->record(*matrix, b, x, backend_);
         if(!captureDirectory_.empty()) detail::captureLinearInput(captureDirectory_,*matrix,b,x);
         return x;
     };

@@ -1,0 +1,5 @@
+#pragma once
+// Embedded at configure time so a standalone runner needs no schema directory.
+namespace vela::detail {
+inline constexpr char regionalPhysicsRules[] = R"rules(@VELA_REGIONAL_RULES@)rules";
+}

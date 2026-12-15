@@ -96,6 +96,13 @@ Newton configuration constructs immutable carrier laws. The
 combine them on the same truncated edge support in source records,
 finite-difference perturbations and fixed-state audits. Nodal coefficient
 plots instead use the incident triangles' barycentric volume shares.
+Regional path tracing reuses these SG records or evaluates the incident
+cell law on continuous path segments. The [regional compatibility table](../configs/schema/regional-physics.json)
+ships with the Python archive and is embedded into both native builds by CMake.
+The emitter validates each final stage after strategy overrides. The native
+reader checks resolved transport and ionization settings against the same
+allowlists before constructing regional laws. Mesh, units and model-specific
+invariants are still checked where their inputs are available.
 For a scoped example and limits see the [configuration schema](config_schema.md#bulk-physics-and-regional-par-inputs).
 
 [Transport controls](../scripts/vela_sdevice/transport_controls.py) check

@@ -1,3 +1,9 @@
+#include "vela/solver/LinearSystemSample.h"
+#include <limits>
+#include <locale>
+#include <nlohmann/json.hpp>
+#include <cmath>
+#include <utility>
 #include "LinearCapture.h"
 #include <atomic>
 #include <bit>
@@ -44,3 +50,67 @@ void captureLinearInput(const std::string& directory,const SparseMatrixd& a,cons
     vector(b);vector(x);
 }
 }
+
+
+namespace vela {
+LinearSystemSample::LinearSystemSample(std::filesystem::path output, Eigen::Index minRows)
+    : output_(std::move(output)), minRows_(minRows)
+{
+    if (current_ || minRows_ <= 0 || output_.empty() || std::filesystem::exists(output_))
+        throw std::invalid_argument("Linear sample requires a fresh directory and positive row count");
+    current_ = this;
+}
+
+LinearSystemSample::~LinearSystemSample() { current_ = nullptr; }
+
+namespace {
+template<class Matrix, class Vector>
+void writeSample(const std::filesystem::path& dir, const Matrix& a, const Vector& b,
+                 const Vector& x, const std::string& backend)
+{
+    using Scalar = typename Matrix::Scalar;
+    if (a.cols() != a.rows() || !a.rows() || a.rows() != b.size() || b.size() != x.size()
+        || !b.allFinite() || !x.allFinite())
+        throw std::invalid_argument("Invalid sampled system");
+    if (!std::filesystem::create_directory(dir))
+        throw std::runtime_error("Refusing to overwrite linear sample");
+    std::ofstream out;
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    out.imbue(std::locale::classic());
+    out.open(dir / "matrix.mtx");
+    out << std::setprecision(std::numeric_limits<Scalar>::max_digits10)
+        << "%%MatrixMarket matrix coordinate real general\n"
+        << a.rows() << ' ' << a.cols() << ' ' << a.nonZeros() << '\n';
+    for (Eigen::Index col = 0; col < a.outerSize(); ++col)
+        for (typename Matrix::InnerIterator it(a, col); it; ++it) {
+            if (!std::isfinite(it.value())) throw std::runtime_error("Nonfinite sample entry");
+            out << it.row()+1 << ' ' << it.col()+1 << ' ' << it.value() << '\n';
+        }
+    out.close();
+    out.open(dir / "vectors.csv");
+    out << "rhs,direction\n";
+    for (Eigen::Index i = 0; i < b.size(); ++i)
+        out << b[i] << ',' << x[i] << '\n';
+    out.close();
+    out.open(dir / "sample.json");
+    out << nlohmann::json{{"backend",backend},{"rows",a.rows()},{"nnz",a.nonZeros()},
+                          {"mantissa_bits",std::numeric_limits<Scalar>::digits},
+                          {"coordinates","linear_solver_input"}}.dump(2) << '\n';
+    out.close();
+}
+} // namespace
+
+void LinearSystemSample::record(const SparseMatrixd& a, const VectorXd& b, const VectorXd& x,
+                                const std::string& backend) const
+{
+    writeSample(output_, a, b, x, backend);
+    throw Complete{};
+}
+
+void LinearSystemSample::record(const ExtendedSparseMatrix& a, const ExtendedVector& b,
+                                const ExtendedVector& x) const
+{
+    writeSample(output_, a, b, x, "extended_sparselu");
+    throw Complete{};
+}
+} // namespace vela
