@@ -118,6 +118,14 @@ def apply_sidecar(stage: StageControls, sidecar, reserved_sidecar_keys, stage_re
         mobility = stage.deck["solver"]["mobility"]
         if "_field" not in mobility["model"] or mobility.get("high_field_driving_force") != "quasi_fermi_gradient":
             raise DeckEmitError("E409", file="sidecar", detail="gradient recovery requires active high-field GradQF mobility")
+        if gradient in ("electron_box_partial_layer", "box_partial_layer") and (
+            mobility["model"] != "constant_field"
+            or mobility.get("edge_averaging", "auto") not in ("auto", "legacy")
+            or mobility.get("carrier_current_discretization", "scharfetter_gummel_edge") != "scharfetter_gummel_edge"
+            or stage.deck["mesh_geometry"].get("poisson_permittivity_policy") != "cell_material"
+        ):
+            raise DeckEmitError("E409", file="sidecar", detail=(
+                f"{gradient} requires constant_field, default edge SG averaging and cell_material geometry"))
         mobility["high_field_gradient_discretization"] = gradient
         key = "solver.mobility.high_field_gradient_discretization"
         stage.entry["sidecar_overrides"].append(key)

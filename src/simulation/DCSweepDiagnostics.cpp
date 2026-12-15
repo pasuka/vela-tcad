@@ -592,6 +592,7 @@ SweepTransportDiagnostics computeSweepTransportDiagnostics(
     ScopedPerformanceTimer timer("post.transport_diagnostics");
     updateIalTransportState(mobilityConfig,mesh,doping,sol.psi,sol.n,sol.p,sol.phin,sol.phip);
     const auto& edgeCells = detail::buildEdgeCellMap(mesh);
+    detail::prepareCarrierFieldProjectors(mobilityConfig, mesh, edgeCells, cellMaterials);
     const std::unique_ptr<MobilityModel> mobility = makeMobilityModel(mobilityConfig);
     const Real fieldFactor = scaling.unitSystem().fieldFromCoordinateDeltaFactor();
     const std::vector<Real> contactElectricMobilityFields =
@@ -752,6 +753,7 @@ std::vector<ContinuityBalanceDiagnosticRow> computeContinuityBalanceDiagnostics(
     ScopedPerformanceTimer timer("post.continuity_balance");
     updateIalTransportState(mobilityConfig,mesh,doping,sol.psi,sol.n,sol.p,sol.phin,sol.phip);
     const auto& edgeCells = detail::buildEdgeCellMap(mesh);
+    detail::prepareCarrierFieldProjectors(mobilityConfig, mesh, edgeCells, cellMaterials);
     const std::unique_ptr<MobilityModel> mobility = makeMobilityModel(mobilityConfig);
     const Real fieldFactor = scaling.unitSystem().fieldFromCoordinateDeltaFactor();
     const std::vector<Real> contactElectricMobilityFields =

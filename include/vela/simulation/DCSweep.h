@@ -201,6 +201,8 @@ struct SweepPredictorConfig {
     std::string mode = "none";
     std::vector<std::string> fields;
     Real maxExtrapolationRatio = 2.0;
+    bool retryFromAcceptedOnFailure = false;
+    bool stabilizePopulationExtrapolation = false;
 };
 
 struct SweepBranchAcceptanceConfig {

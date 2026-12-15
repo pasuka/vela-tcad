@@ -816,13 +816,17 @@ Newton numerical and geometry controls added for explicit validation profiles:
   Every Newton trial repeats the check; invalid predictions fall back to the
   last accepted state. This policy does not change the configured residual,
   load-line, KCL or report/enforce gates. RMS diagnostics retain the raw direction.
-- `solver.population_derivative_recovery`: `after_protection` (population default), `full`, or explicit
+- `solver.population_derivative_recovery`: `after_protection` (BVMethods population default), `full` (legacy default), or explicit
   `automatic`. `after_protection` starts each target with Full; after an accepted
   protected writeback, only the next linearization omits mobility and AV
   derivatives. It retains the complete physical RHS, SRH derivatives and
   statistical SG edge feedback. An unprotected accepted write restores Full;
   rejected candidates do not alter the event policy. No derivative-selection
-  history transfers to a new target. Automatic mode requires population coordinates, a direct bordered
+  history transfers to a new target. Legacy population solves may opt into
+  `after_protection` with Unit coordinates, `constant_field` mobility with field derivatives,
+  local nonpositive protection, no avalanche or quantum potential, and neither line search
+  nor Bank–Rose damping. Only mobility derivatives are omitted in that case.
+  Automatic mode requires population coordinates, a direct bordered
   solve and `full_step` acceptance. Its bootstrap directly assembles transport
   with mobility derivatives frozen and omits AV derivatives, retaining full SRH
   derivatives and the complete physical RHS. A bounded trial/full controller
@@ -3733,6 +3737,23 @@ and evaluates the saturation law separately on each transport triangle.
 The mobility results are combined using the selected edge quadrature.
 Existing `transport_cell_vector` inputs select this same implementation.
 
+`box_partial_layer` applies the D5 quadrature to both carriers.
+`electron_box_partial_layer` retains the electron-only quadrature for comparison.
+Both require `constant_field`, `quasi_fermi_gradient`, edge SG,
+`auto` or `legacy` edge averaging and `cell_material` Poisson geometry.
+In each boundary triangle, project each selected quasi-Fermi gradient onto
+the longest edge with just one transport neighbor (first edge on exact
+ties). This covers exterior and semiconductor/insulator boundaries. With
+contact electric-field fallback enabled, triangles touching a contact use
+the full electrostatic field. Interior triangles retain the full gradient.
+Apply high-field saturation per triangle, then average the selected mobilities
+using the cell Box coefficients for that edge. If their sum is nonpositive,
+use the arithmetic mean for edges that can still carry external coupling.
+In the electron-only mode, holes retain the `element_box_cell` calculation
+with arithmetic averaging. The SRH/Auger integration measure is independent.
+The D5 CMD regression selects `solver.recombination_volume_policy` =
+`material_local_box` to integrate sources over the semiconductor Box shares.
+
 `element_box_vertex` requires `masetti_field`, `edge_averaging: element_box`,
 Boltzmann statistics, and SG edge currents in the coupled Newton solver.
 For each transport triangle it applies Canali saturation to the nodal Masetti
@@ -4044,14 +4065,22 @@ Output and current fields:
   `contact_<name>_electron_A_per_um`, `contact_<name>_hole_A_per_um` and
   `contact_<name>_total_A_per_um` for every mesh contact (the monitored
   `current_contact` columns are unchanged).
-- `doping_well_current` (default `false`) selects the single-polarity
-  semiconductor component attached to `current_contact`. It requires a
-  dedicated ohmic well and the legacy edge SG operator. The sweep current,
-  current-based stop and coupled load line use the flux across the well
-  boundary and the assembled well sources. The CSV also reports
-  `direct_current_{electron,hole,total}_A_per_um` at that contact. The well
-  output has no drift/diffusion decomposition. The current columns retain
-  Vela's convention `total = electron - hole`.
+- `doping_well_current` (default `false`) uses the legacy edge SG operator
+  to integrate current across the boundary of each ohmic terminal's wells.
+  Each contact vertex seeds a connected semiconductor region of the same
+  net doping sign. A shorted source/body terminal owns the union of its
+  n-type and p-type wells. A well shared between terminals is rejected.
+  Non-ohmic terminals retain their direct currents. The sweep, current stop,
+  coupled load line, all-contact CSV and terminal balance use the same
+  terminal convention. Well components include volume sources and have no
+  drift/diffusion decomposition. Total current is electron minus hole.
+  Direct diagnostics are `direct_current_{electron,hole,total}_A_per_um`
+  in the sweep and terminal balance, and
+  `contact_<name>_direct_{electron,hole,total}_A_per_um` in the all-contact CSV.
+  Compensated and long-double reference columns still describe direct fluxes.
+  When wells partition all semiconductor nodes, every cut flux cancels in
+  the terminal sum by construction. Check direct currents and local
+  continuity residuals separately when assessing convergence.
 - csv_file
 - initial_state_file: optional `vela.state/2` HDF5 file (`.h5`) used as the initial
   `DDSolution` for the first solved bias.
@@ -5337,6 +5366,25 @@ External checkpoint drivers that launch separate sweeps
 do not automatically inherit this controller's history.
 
 Sweep continuation fields:
+- `sweep.continuation.predictor.retry_from_accepted_on_failure` defaults to
+  `false`. In ordinary voltage sweeps with `linear` or `secant` prediction,
+  a failed extrapolated attempt may retry once with the last accepted
+  solution at the same voltage. The retry must pass the usual checks.
+  The Newton attempts CSV records each seed with its own attempt ID and
+  the same retry number. Only a voltage cutback increments the retry
+  number. A successful seed retry suppresses Newton-based step growth
+  for that step. Coupled circuit continuation has separate controls.
+- `sweep.continuation.predictor.stabilize_population_extrapolation` defaults
+  to `false` and requires `retry_from_accepted_on_failure`. The D5 regression
+  opts in for fixed-voltage legacy population Newton with `after_protection`.
+  For a distinct linear or secant prediction at a metal gate, omit high-field
+  mobility derivatives on the first update only. Later updates follow normal
+  population protection. Other terminals retain the full initial tangent.
+  After 12 updates, retry from the accepted state if the best residual over
+  four updates is at least half the best over the previous four and all three
+  recent raw carrier correction norms are at least the first nonzero norm
+  (the first correction must be nonzero). Convergence checks take priority.
+  Retries use ordinary Newton settings.
 - `sweep.continuation.predictor.mode`: `none`, `constant`, `linear`, `secant`,
   or `boltzmann_log_secant`.
   CMD voltage and current ramps emit this field. A bare `Extrapolate` or

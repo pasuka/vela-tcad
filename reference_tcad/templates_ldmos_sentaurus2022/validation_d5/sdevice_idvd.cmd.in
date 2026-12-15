@@ -1,0 +1,27 @@
+File { Grid="ldmos.grd" Parameter="models.par" Current="idvd.plt" }
+Electrode {
+  { Name="source" Voltage=0 }
+  { Name="drain" Voltage=0 }
+  { Name="substrate" Voltage=0 }
+  { Name="gate" Voltage=0 Barrier=-0.5609636105202798 }
+}
+Physics {
+  Fermi
+  EffectiveIntrinsicDensity(OldSlotboom)
+  Mobility(ConstantMobility HighFieldSaturation(GradQuasiFermi))
+  Recombination(SRH(DopingDependence TempDependence) Auger)
+}
+Math { Extrapolate Iterations=160 NotDamped=1000 ExitOnFailure }
+Solve {
+  Coupled(Iterations=100) { Poisson }
+  Coupled { Poisson Electron Hole }
+  Quasistationary(InitialStep=0.01 MinStep=1e-7 MaxStep=0.1 Goal { Name="gate" Voltage=@GATE_V@ }) {
+    Coupled { Poisson Electron Hole }
+  }
+  NewCurrentPrefix="curve_"
+  Quasistationary(DoZero InitialStep=0.0000625 Increment=1.35 MinStep=0.0000625 MaxStep=0.005
+    Goal { Name="drain" Voltage=40 }) {
+    Coupled { Poisson Electron Hole }
+    CurrentPlot(Time=(Range=(0 1) Intervals=30))
+  }
+}

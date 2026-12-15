@@ -3,6 +3,7 @@
 #include "vela/equation/AvalancheGeometry.h"
 #include "vela/discretization/CellScalarGradient.h"
 #include "vela/mesh/ContactCell.h"
+#include "vela/physics/MobilityModel.h"
 #include <limits>
 #include <unordered_set>
 
@@ -455,20 +456,73 @@ inline std::vector<Real> computeNodeElectricFields(const VectorXd& psi, const De
 }
 
 
+inline void prepareCarrierFieldProjectors(MobilityModelConfig& config,
+    const DeviceMesh& mesh, const std::vector<std::vector<Index>>& adjacency,
+    const std::vector<Material>& materials)
+{
+    if (!config.usesBoxPartialLayer())
+        return;
+    if (mesh.poissonPermittivityPolicy() != BoxGeometryBuilder::PoissonPermittivityPolicy::CellMaterial)
+        throw std::invalid_argument("Box partial layer requires cell_material geometry");
+    auto projections = std::make_shared<MobilityModelConfig::CellProjectors>(
+        mesh.numCells(), std::array<Real, 3>{1., 0., 1.});
+    std::vector<Real> longest(mesh.numCells(), 0.);
+    const auto contacts = contactNodeMask(mesh);
+    // A transport boundary has exactly one semiconductor neighbor.
+    // At corners retain the longest boundary edge (first on exact ties).
+    for (Index e = 0; e < mesh.numEdges(); ++e) {
+        Index cell = mesh.numCells();
+        for (const Index id : adjacency[e]) {
+            if (!isTransportMaterial(materials.at(id)))
+                continue;
+            if (cell != mesh.numCells()) {
+                cell = mesh.numCells();
+                break;
+            }
+            cell = id;
+        }
+        const auto& edge = mesh.getEdge(e);
+        if (cell == mesh.numCells() || edge.length <= longest[cell])
+            continue;
+        if (config.useElectricFieldAtGradQfContacts() && cellTouchesContact(mesh.getCell(cell), contacts))
+            continue;
+        const auto& a = mesh.getNode(edge.n0);
+        const auto& b = mesh.getNode(edge.n1);
+        const Real x = (b.x - a.x) / edge.length;
+        const Real y = (b.y - a.y) / edge.length;
+        (*projections)[cell] = {x*x, x*y, y*y};
+        longest[cell] = edge.length;
+    }
+    config.carrierFieldProjectors = std::move(projections);
+}
+
+inline Point2 mobilityGradient(const Point2& gradient, Index cell,
+                               const MobilityModelConfig* projectionConfig)
+{
+    if (!projectionConfig || !projectionConfig->usesBoxPartialLayer())
+        return gradient;
+    if (!projectionConfig->carrierFieldProjectors)
+        throw std::logic_error("Missing electron high-field boundary geometry");
+    const auto& p = projectionConfig->carrierFieldProjectors->at(cell);
+    return {p[0]*gradient.x()+p[1]*gradient.y(), p[1]*gradient.x()+p[2]*gradient.y()};
+}
+
 inline std::vector<Real> cellHighFieldMagnitudes(
-    const CellScalarGradientCache& gradients, Real fieldFactor)
+    const CellScalarGradientCache& gradients, Real fieldFactor,
+    const MobilityModelConfig* projectionConfig = nullptr)
 {
     std::vector<Real> result(gradients.gradients.size(), 0.0);
     for (Index cell = 0; cell < result.size(); ++cell)
         if (gradients.valid[cell])
-            result[cell] = gradients.gradients[cell].norm() * fieldFactor;
+            result[cell] = mobilityGradient(gradients.gradients[cell], cell, projectionConfig).norm() * fieldFactor;
     return result;
 }
 
 template <typename ReferenceAt, typename IncrementAt>
 inline std::vector<Real> cellReferencedHighFieldMagnitudes(
     const DeviceMesh& mesh,
-    ReferenceAt&& referenceAt, IncrementAt&& incrementAt, Real fieldFactor)
+    ReferenceAt&& referenceAt, IncrementAt&& incrementAt, Real fieldFactor,
+    const MobilityModelConfig* projectionConfig = nullptr)
 {
     CellScalarGradientCache gradients;
     gradients.gradients.resize(mesh.numCells());
@@ -482,7 +536,7 @@ inline std::vector<Real> cellReferencedHighFieldMagnitudes(
         gradients.areas[cell] = area;
         gradients.valid[cell] = valid;
     }
-    return cellHighFieldMagnitudes(gradients, fieldFactor);
+    return cellHighFieldMagnitudes(gradients, fieldFactor, projectionConfig);
 }
 
 template <typename ValueAt>

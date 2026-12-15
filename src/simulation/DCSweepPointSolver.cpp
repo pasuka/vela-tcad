@@ -121,7 +121,7 @@ static void recordCoupledDiagnostics(SolvePointAttempt& attempt, const NewtonRes
 
 SolvePointAttempt SweepPointSolver::solveDevicePoint(
     Real voltage, const DDSolution* initial, bool allowContactCurrentQfFloorCapture,
-    std::optional<Real> fixedCurrentVoltage)
+    std::optional<Real> fixedCurrentVoltage, bool stabilizePredictor)
 {
     ScopedPerformanceTimer timer("dc.solve_point");
     incrementPerformanceCounter("dc.solve_point_calls");
@@ -166,8 +166,18 @@ SolvePointAttempt SweepPointSolver::solveDevicePoint(
             attempt.handoffStage = "diagnostic_state_replay";
             attempt.newtonConvergenceReason = "frozen_state_no_solve";
         } else if (solverMethod == SolverMethod::Newton) {
+            // Keep the shared solver configuration untouched for same-voltage retries.
+            std::optional<NewtonConfig> predictedConfig;
+            if (stabilizePredictor && initial) {
+                using Policy = derivative_recovery::PredictorPolicy;
+                predictedConfig.emplace(newton);
+                const auto contact = contactSpecs.find(sweep.contact);
+                predictedConfig->predictorPolicy =
+                    contact != contactSpecs.end() && contact->second.type == ContactType::MetalGate
+                    ? Policy::FreezeFirstAndRetryOnStall : Policy::RetryOnStall;
+            }
             NewtonResult result = initial != nullptr
-                ? runNewton(mesh, matdb, doping, biases, *initial, newton,
+                ? runNewton(mesh, matdb, doping, biases, *initial, predictedConfig ? *predictedConfig : newton,
                             fixedChargeSpecs, sheetChargeSpecs, contactSpecs)
                 : runNewton(mesh, matdb, doping, biases, newton,
                             fixedChargeSpecs, sheetChargeSpecs, contactSpecs);
@@ -338,10 +348,10 @@ SolvePointAttempt SweepPointSolver::solveDevicePoint(
 }
 
 SolvePointAttempt SweepPointSolver::solvePoint(
-    Real voltage, const DDSolution* initial, bool allowContactCurrentQfFloorCapture)
+    Real voltage, const DDSolution* initial, bool allowContactCurrentQfFloorCapture, bool stabilizePredictor)
 {
     if (sweep.fixedCurrentContact.empty()) {
-        return solveDevicePoint(voltage, initial, allowContactCurrentQfFloorCapture, std::nullopt);
+        return solveDevicePoint(voltage, initial, allowContactCurrentQfFloorCapture, std::nullopt, stabilizePredictor);
     }
 
     // Eliminate the current-constrained terminal voltage with a scalar root.

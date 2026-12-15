@@ -2,6 +2,32 @@
 
 namespace vela {
 
+namespace {
+// Only abandon an extrapolated seed if both the equation residual and the
+// undamped population corrections have stopped improving. The sweep retries
+// the same target from its last accepted solution with the normal tangent.
+bool populationPredictorStalled(const CoupledLoadLineResult& result, int completed)
+{
+    if (completed < 12) return false;
+    const auto& trace = result.trace;
+    const auto populationStep = [&](int i) -> Real {
+        const auto& dx = trace[i].rawStateUpdate;
+        return dx.size() >= 3 ? dx.tail(2 * (dx.size() / 3)).cwiseAbs().maxCoeff() : 0.;
+    };
+    const Real first = populationStep(0);
+    if (!(first > 0.)) return false;
+    for (int j = 1; j <= 3; ++j)
+        if (populationStep(completed - j) < first) return false;
+    const auto minimumResidual = [&](int end) {
+        Real best = trace[end].equationResidualNorm;
+        for (int j = 1; j < 4; ++j)
+            best = std::min(best, trace[end - j].equationResidualNorm);
+        return best;
+    };
+    return minimumResidual(completed) >= 0.5 * minimumResidual(completed - 4);
+}
+} // namespace
+
 CoupledLoadLineNewton::CoupledLoadLineNewton(ArclengthSystem system,
                       CurrentFunctional current,
                       CoupledLoadLineConfig config,
@@ -240,15 +266,24 @@ CoupledLoadLineResult CoupledLoadLineNewton::solve(const ArclengthState& initial
         if (iter == config_.maxIterations)
             break;
 
-        bool fullDerivative=system_.postProtectionDerivativeRecovery ? !postProtection.omitForLinearization() :
+        using Policy = derivative_recovery::PredictorPolicy;
+        if (system_.postProtectionDerivativeRecovery && config_.predictorPolicy != Policy::None &&
+            populationPredictorStalled(result, iter)) {
+            result.failureReason = "extrapolated population iteration stalled";
+            return result;
+        }
+        const bool freezeFirst = iter == 0 && config_.predictorPolicy == Policy::FreezeFirstAndRetryOnStall;
+        bool fullDerivative=system_.postProtectionDerivativeRecovery ? !freezeFirst && !postProtection.omitForLinearization() :
             (!system_.automaticDerivativeRecovery || recovery.requestFull(
                 residualConverged && loadAccepted));
         result.trace.back().derivativeMode=system_.automaticDerivativeRecovery
             ?derivative_recovery::derivativeModeName(recovery.mode()):"full";
         result.trace.back().derivativeReason=system_.automaticDerivativeRecovery?recovery.reason:"configured_full_derivatives";
         if(system_.postProtectionDerivativeRecovery) {
-            result.trace.back().derivativeMode=fullDerivative?"full":"post_protection_omitted";
-            result.trace.back().derivativeReason=fullDerivative?"full_entry_or_unprotected_writeback":"previous_writeback_population_protected";
+            result.trace.back().derivativeMode = freezeFirst ? "predictor_omitted" :
+                fullDerivative ? "full" : "post_protection_omitted";
+            result.trace.back().derivativeReason = freezeFirst ? "extrapolated_gate_seed" :
+                fullDerivative ? "full_entry_or_unprotected_writeback" : "previous_writeback_population_protected";
         }
         auto selectedJacobian=fullDerivative?system_.jacobian:
             (system_.postProtectionDerivativeRecovery?system_.protectedJacobian:system_.bootstrapJacobian);

@@ -1452,6 +1452,39 @@ TEST_CASE("Protected population writes omit tangents once and reset at each targ
         REQUIRE(seed.x[1]==(mode=="merit"?30.:10.));
       }
     }
+    using Policy = derivative_recovery::PredictorPolicy;
+    cfg.lineSearchMode = "full_step";
+    cfg.predictorPolicy = Policy::FreezeFirstAndRetryOnStall;
+    seed.x[1] = 2.;
+    const auto predicted = CoupledLoadLineNewton(system,port.value,cfg,port).solve(seed,0.,1.);
+    REQUIRE(predicted.converged);
+    REQUIRE(predicted.state.x[1] == Catch::Approx(1.).margin(1e-10));
+    REQUIRE(predicted.trace.size() > 2);
+    REQUIRE(predicted.trace[0].derivativeMode == "predictor_omitted");
+    REQUIRE(predicted.trace[0].protectedElectrons == 0);
+    REQUIRE(predicted.trace[1].derivativeMode == "full");
+    REQUIRE(predicted.trace[0].rawStateUpdate[1] == Catch::Approx(-std::log(2.)));
+
+    // An undamped Newton cycle for x^3-2x+2 from x=0 (population = x+1).
+    system.residual=[](const VectorXd& x,Real){
+        const Real y=x[1]-1.;
+        VectorXd f(3);f<<x[0],y*y*y-2.*y+2.,x[2]-1.;return f;
+    };
+    system.jacobian=[](const VectorXd& x,Real){
+        const Real y=x[1]-1.;
+        SparseMatrixd j(3,3);j.insert(0,0)=1.;j.insert(1,1)=3.*y*y-2.;j.insert(2,2)=1.;return j;
+    };
+    seed.x[1] = 1.;
+    cfg.predictorPolicy = Policy::RetryOnStall;
+    const auto stalled = CoupledLoadLineNewton(system,port.value,cfg,port).solve(seed,0.,1.);
+    REQUIRE_FALSE(stalled.converged);
+    REQUIRE(stalled.failureReason == "extrapolated population iteration stalled");
+    REQUIRE(stalled.trace.size() == 13);
+    REQUIRE(stalled.trace.front().derivativeMode == "full");
+    cfg.predictorPolicy = Policy::None;
+    const auto retry = CoupledLoadLineNewton(system,port.value,cfg,port).solve(seed,0.,1.);
+    REQUIRE_FALSE(retry.converged);
+    REQUIRE(retry.trace.size() == 21);
     system.automaticDerivativeRecovery=true;
     REQUIRE_THROWS_AS(CoupledLoadLineNewton(system,port.value,cfg,port),std::invalid_argument);
 }

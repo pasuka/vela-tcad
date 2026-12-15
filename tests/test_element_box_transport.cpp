@@ -7,6 +7,7 @@
 #include "vela/mesh/AverageBox.h"
 #include "vela/equation/AssemblerUtils.h"
 #include "vela/equation/CoupledDDAssembler.h"
+#include "vela/equation/DDAssembler.h"
 #include "vela/equation/BVProcessProbe.h"
 #include "vela/simulation/ConfigParsing.h"
 #include "vela/solver/NewtonSolver.h"
@@ -15,10 +16,10 @@
 
 using namespace vela;
 namespace {
-DeviceMesh pairMesh(double lower=.9,bool boundary=false,bool regionBoundary=false)
+DeviceMesh pairMesh(double lower=.9,bool boundary=false,bool regionBoundary=false,double upper=.3)
 {
     DeviceMesh mesh;
-    const std::array<std::array<double,2>,4> points={{{0,0},{1,0},{.5,.3},{.5,-lower}}};
+    const std::array<std::array<double,2>,4> points={{{0,0},{1,0},{.5,upper},{.5,-lower}}};
     for(Index i=0;i<4;++i){Node n;n.id=i;n.x=points[i][0]*1e-6;n.y=points[i][1]*1e-6;mesh.addNode(n);}
     for(Index i=0;i<(boundary?1:2);++i){Cell c;c.id=i;c.type=CellType::Tri3;c.region_id=regionBoundary?i:0;c.node_ids=i==0?std::vector<Index>{0,1,2}:std::vector<Index>{1,0,3};mesh.addCell(c);}
     Region r;r.id=0;r.name="Si";r.material="Si";r.cell_ids={0};if(!boundary&&!regionBoundary)r.cell_ids.push_back(1);mesh.addRegion(r);
@@ -52,6 +53,132 @@ DeviceMesh surfaceMesh(bool firstCellTied = false) {
 MobilityModelConfig elementLombardiConfig() {
     return mobilityModelConfigFromJson(nlohmann::json{{"model","phumob_lombardi"},{"edge_averaging","element_box_phumob"},{"doping_concentration_basis","total_impurity"},{"surface",{{"discretization","element_distance_gradient"}}}});
 }
+}
+
+TEST_CASE("Box partial layer projects boundary fields and weights the selected saturated mobilities",
+          "[element_box_transport][electron_box_partial_layer]")
+{
+    nlohmann::json input = {{"model", "constant_field"},
+        {"high_field_driving_force", "quasi_fermi_gradient"},
+        {"high_field_gradient_discretization", "electron_box_partial_layer"},
+        {"jacobian_field_derivatives", true}};
+    auto cfg = mobilityModelConfigFromJson(input);
+    REQUIRE(cfg.usesCellLocalHighField());
+    MaterialDatabase db;
+    SECTION("Unsupported material law or geometry fails early") {
+        input["model"] = "masetti_field";
+        REQUIRE_THROWS_AS(mobilityModelConfigFromJson(input), std::invalid_argument);
+        auto mesh = pairMesh();
+        mesh.buildBoxGeometry();
+        REQUIRE_THROWS_AS(detail::prepareCarrierFieldProjectors(cfg, mesh,
+            detail::buildEdgeCellMap(mesh), detail::buildCellMaterials(mesh, db, 300.)),
+            std::invalid_argument);
+    }
+    SECTION("Si/oxide tangent, unprojected holes and contact electric field") {
+        auto mesh = pairMesh(.9, false, true, .6);
+        mesh.buildBoxGeometry(options());
+        const auto materials = detail::buildCellMaterials(mesh, db, 300.);
+        const auto cells = detail::buildEdgeCellMap(mesh);
+        detail::prepareCarrierFieldProjectors(cfg, mesh, cells, materials);
+        VectorXd qf(4), psi(4);
+        qf << 0., .03, .039, 0.;
+        psi << 0., 0., .036, 0.;
+        detail::EdgeMobilityCarrierState state;
+        state.phin = state.phip = &qf;
+        const auto field = [&](CarrierType carrier) {
+            return detail::cellHighFieldDrive(cfg, mesh, mesh.getCell(0), carrier, 0., &state, &psi)
+                / cfg.surface.coordinateFieldFactor;
+        };
+        REQUIRE(field(CarrierType::Electron) == Catch::Approx(3e4));
+        REQUIRE(field(CarrierType::Hole) == Catch::Approx(5e4));
+        cfg.highFieldGradientDiscretization = "box_partial_layer";
+        REQUIRE(field(CarrierType::Hole) == Catch::Approx(3e4));
+        Contact contact;
+        contact.name = "gate";
+        contact.node_ids = {2};
+        mesh.addContact(contact);
+        cfg.gradQfContactField = GradQfContactField::ElectricField;
+        detail::prepareCarrierFieldProjectors(cfg, mesh, cells, materials);
+        REQUIRE(field(CarrierType::Electron) == Catch::Approx(6e4));
+        REQUIRE(field(CarrierType::Hole) == Catch::Approx(6e4));
+    }
+    auto mesh = pairMesh(.9, false, false, .65);
+    mesh.buildBoxGeometry(options());
+    DopingModel doping(mesh.numNodes());
+    SECTION("Asymmetric dual faces weight electrons after saturation") {
+        const auto materials = detail::buildCellMaterials(mesh, db, 300.);
+        const auto cells = detail::buildEdgeCellMap(mesh);
+        detail::prepareCarrierFieldProjectors(cfg, mesh, cells, materials);
+        Index shared = 0;
+        while (shared < cells.size() && cells[shared].size() != 2)
+            ++shared;
+        REQUIRE(shared < cells.size());
+        const auto model = makeMobilityModel(cfg);
+        const std::function<Real(Index)> drive = [](Index c) { return c == 0 ? 1e5 : 1e7; };
+        detail::EdgeMobilityCarrierState state;
+        state.cellHighField = &drive;
+        const auto mobility = [&](CarrierType carrier) {
+            return detail::edgeMobility(cells, mesh, doping, *model, materials, shared,
+                carrier, 0., &cfg, nullptr, &state);
+        };
+        const auto mu = [&](Index c) {
+            return model->electronMobility(materials[c], 0., 0., 0., drive(c));
+        };
+        // Distance from the circumcenter to a unit base in each acute triangle.
+        const auto width = [](double h) { return (h*h - .25) / (2*h); };
+        const double a = width(.65), b = width(.9);
+        REQUIRE(mu(0) > mu(1));
+        REQUIRE(mobility(CarrierType::Electron) == Catch::Approx((a*mu(0) + b*mu(1))/(a+b)));
+        const Real hole = mobility(CarrierType::Hole);
+        cfg.highFieldGradientDiscretization = "transport_cell_vector";
+        REQUIRE(mobility(CarrierType::Electron) == Catch::Approx(.5*(mu(0) + mu(1))));
+        REQUIRE(mobility(CarrierType::Hole) == hole);
+        cfg.highFieldGradientDiscretization = "box_partial_layer";
+        const auto muP = [&](Index c) {
+            return model->holeMobility(materials[c], 0., 0., 0., drive(c));
+        };
+        REQUIRE(muP(0) > muP(1));
+        REQUIRE(mobility(CarrierType::Hole) == Catch::Approx((a*muP(0) + b*muP(1))/(a+b)));
+    }
+    SECTION("The decoupled carrier equations use the same electron-only selection") {
+        auto legacy = cfg;
+        legacy.highFieldGradientDiscretization = "transport_cell_vector";
+        DDAssembler current(mesh, db, doping, constants::Vt_300, cfg, recombinationModelConfig({"none"}));
+        DDAssembler previous(mesh, db, doping, constants::Vt_300, legacy, recombinationModelConfig({"none"}));
+        const VectorXd psi = VectorXd::Zero(4);
+        VectorXd density(4);
+        density << 1e16, 1e17, 1e19, 1e15;
+        current.assembleElectronContinuity(psi, density, density);
+        previous.assembleElectronContinuity(psi, density, density);
+        REQUIRE((current.matrix() - previous.matrix()).norm() > 0.);
+        current.assembleHoleContinuity(psi, density, density);
+        previous.assembleHoleContinuity(psi, density, density);
+        REQUIRE((current.matrix() - previous.matrix()).norm() == 0.);
+    }
+    SECTION("Projected hole Jacobian follows the hole flux under a directional perturbation") {
+        input["high_field_gradient_discretization"] = "box_partial_layer";
+        CoupledDDAssembler dd(mesh, db, doping, constants::Vt_300,
+            mobilityModelConfigFromJson(input), recombinationModelConfig({"none"}));
+        VectorXd x(12), v = VectorXd::Zero(12);
+        x << -.02, -.04, -.08, -.03, .001, .003, .005, .007, .05, -.06, -.09, -.04;
+        v.tail(4) << .01, -.03, .02, .04;
+        constexpr double h = 1e-5;
+        const VectorXd fd = (dd.residual(x + h*v, {}) - dd.residual(x - h*v, {}))/(2*h);
+        const VectorXd response = dd.assembleJacobian(x, {}) * v;
+        REQUIRE(fd.tail(4).norm() > 0.);
+        REQUIRE((response - fd).tail(4).norm() < 1e-5 * fd.tail(4).norm());
+    }
+    SECTION("Projected field Jacobian matches the electron residual") {
+        CoupledDDAssembler dd(mesh, db, doping, constants::Vt_300, cfg, recombinationModelConfig({"none"}));
+        VectorXd x(12), v = VectorXd::Zero(12);
+        x << .02, .04, .08, .03, -.05, .06, .09, .04, .001, .003, .005, .007;
+        v.segment(4,4) << .01, -.03, .02, .04;
+        constexpr double h = 1e-5;
+        const VectorXd fd = (dd.residual(x + h*v, {}) - dd.residual(x - h*v, {}))/(2*h);
+        const VectorXd response = dd.assembleJacobian(x, {}) * v;
+        REQUIRE(fd.segment(4,4).norm() > 0.);
+        REQUIRE((response - fd).segment(4,4).norm() < 1e-5 * fd.segment(4,4).norm());
+    }
 }
 
 TEST_CASE("Prepared box Masetti preserves the live-field Fermi residual and Jacobian",
@@ -152,6 +279,66 @@ TEST_CASE("Doping-well terminal current conserves cut flux and linearizes the sa
                                                    {"shared", 0.0}}, config);
     REQUIRE_THROWS_WITH(ambiguous.makeDopingWellCurrent("test", 1.0),
                         "Doping well touches another contact: shared");
+}
+
+TEST_CASE("A shorted source and body collect both wells independent of contact ordering",
+          "[element_box_transport][doping_well_current]")
+{
+    DeviceMesh mesh;
+    for (Index i = 0; i < 8; ++i) {
+        Node node;
+        node.id = i;
+        node.x = (i % 4) * 1.e-7;
+        node.y = (i / 4) * 1.e-7;
+        mesh.addNode(node);
+    }
+    Region si;
+    si.id = 0;
+    si.name = si.material = "Si";
+    for (Index i = 0; i < 3; ++i) {
+        for (auto ids : {std::vector<Index>{i,i+1,i+5}, std::vector<Index>{i,i+5,i+4}}) {
+            Cell cell;
+            cell.id = si.cell_ids.size();
+            cell.type = CellType::Tri3;
+            cell.region_id = 0;
+            cell.node_ids = ids;
+            mesh.addCell(cell);
+            si.cell_ids.push_back(cell.id);
+        }
+    }
+    mesh.addRegion(si);
+    mesh.buildEdges();
+    mesh.buildBoxGeometry(options());
+    Contact source, drain;
+    source.name = "source";
+    source.node_ids = {0,4};
+    if (GENERATE(false, true))
+        std::reverse(source.node_ids.begin(), source.node_ids.end());
+    drain.name = "drain";
+    drain.node_ids = {3};
+    mesh.addContact(source);
+    mesh.addContact(drain);
+    MaterialDatabase db;
+    DopingModel doping(8);
+    for (Index i = 0; i < 8; ++i) {
+        const bool donor = i == 0 || i == 1 || i == 3 || i == 7;
+        doping.setNodeDoping(i, donor ? 1.e22 : 0., donor ? 0. : 1.e22);
+    }
+    NewtonConfig config;
+    config.stateVariables = "potential_density";
+    const NewtonSolver solver(mesh, db, doping, {{"source",0.},{"drain",.01}}, config);
+    const auto left = solver.makeDopingWellCurrent("source",1.);
+    const auto right = solver.makeDopingWellCurrent("drain",1.);
+    REQUIRE(left.nodeCount == 6);
+    REQUIRE(right.nodeCount == 2);
+    VectorXd state(24);
+    state.head(8) = VectorXd::LinSpaced(8, 0., .03);
+    state.tail(16) = VectorXd::LinSpaced(16, 1.e20, 3.e20);
+    const auto a = left.functional.linearize(state,0.);
+    const auto b = right.functional.linearize(state,.01);
+    REQUIRE(std::abs(a.value) > 0.);
+    REQUIRE(a.value == Catch::Approx(-b.value).epsilon(1.e-12));
+    REQUIRE((a.stateDerivative+b.stateDerivative).norm() < 1.e-10*a.stateDerivative.norm());
 }
 
 TEST_CASE("Element Lombardi uses the nonunit gradient of true interface distances", "[element_lombardi]") {

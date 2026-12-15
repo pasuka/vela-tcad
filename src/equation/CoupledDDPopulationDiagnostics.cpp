@@ -240,7 +240,7 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
             },valid,gradients.areas[id]);
             gradients.valid[id] = valid;
         }
-        return detail::cellHighFieldMagnitudes(gradients,fieldFactor);
+        return detail::cellHighFieldMagnitudes(gradients,fieldFactor,mobilityConfig_.projectionFor(electron));
     };
     const auto enFields = vectorQfMobilityEnabled_ ? vectorFields(true, electronCellDrops) : std::vector<Real>{};
     const auto hpFields = vectorQfMobilityEnabled_ ? vectorFields(false, holeCellDrops) : std::vector<Real>{};

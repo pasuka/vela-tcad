@@ -278,6 +278,13 @@ static void parseSweepContinuationConfig(const nlohmann::json& sweepJson,
                 sweep.continuation.predictor.fields.push_back(field);
             }
         }
+        sweep.continuation.predictor.retryFromAcceptedOnFailure =
+            predictor.value("retry_from_accepted_on_failure", false);
+        sweep.continuation.predictor.stabilizePopulationExtrapolation =
+            predictor.value("stabilize_population_extrapolation", false);
+        if (sweep.continuation.predictor.stabilizePopulationExtrapolation &&
+            !sweep.continuation.predictor.retryFromAcceptedOnFailure)
+            throw std::invalid_argument("DCSweep: stabilize_population_extrapolation requires retry_from_accepted_on_failure.");
         sweep.continuation.predictor.maxExtrapolationRatio = predictor.value(
             "max_extrapolation_ratio",
             sweep.continuation.predictor.maxExtrapolationRatio);

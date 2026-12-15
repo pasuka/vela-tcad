@@ -660,6 +660,50 @@ class DeckEmitterTests(unittest.TestCase):
         inactive = parse_cmd_text(text.replace(" HighFieldSaturation", ""), path_name="low_field.cmd")
         self.assert_error("E409", emit, inactive, sidecar=sidecar)
 
+    def test_electron_box_partial_layer_requires_constant_field_and_cell_geometry(self):
+        text = '''File {Grid="mesh.grd" Parameter="models.par"}
+            Electrode { {Name="a" Voltage=0} {Name="c" Voltage=0} }
+            Physics { Mobility(ConstantMobility HighFieldSaturation(GradQuasiFermi)) }
+            Solve {Coupled {Poisson Electron Hole}}'''
+        ir = parse_cmd_text(text, path_name="electron_box.cmd")
+        controls = {"schema": "vela.sdevice_sidecar.v1",
+                    "high_field_gradient_discretization": "electron_box_partial_layer",
+                    "mesh_geometry": {"poisson_permittivity_policy": "cell_material"}}
+        baseline = emit(ir).decks[0]["solver"]["mobility"]
+        active = emit(ir, sidecar=controls).decks[0]["solver"]["mobility"]
+        self.assertEqual(active, {**baseline, "high_field_gradient_discretization": "electron_box_partial_layer"})
+        self.assert_error("E409", emit, ir, sidecar={**controls, "mesh_geometry": {
+            "poisson_permittivity_policy": "legacy_average"}})
+        other = parse_cmd_text(text.replace("ConstantMobility", "DopingDep"), path_name="masetti.cmd")
+        self.assert_error("E409", emit, other, sidecar=controls)
+        solver = dict(method="newton", state_variables="potential_density", primary_variable_coordinates="unit",
+                      quasi_fermi_reference="none", quasi_fermi_update_limit_V=0., line_search=False,
+                      mobility={"jacobian_field_derivatives": True}, population_derivative_recovery="after_protection")
+        solver["recombination_volume_policy"] = "material_local_box"
+        solver["continuity_row_scaling"] = {"enabled": False}
+        d5 = {**controls, "high_field_gradient_discretization": "box_partial_layer",
+              "solver": solver, "sentaurus_step_control": True,
+              "sweep": {"doping_well_current": True, "continuation": {"predictor": {
+                  "retry_from_accepted_on_failure": True, "stabilize_population_extrapolation": True}}}}
+        deck = emit(ir, sidecar=d5).decks[0]
+        self.assertTrue(deck["sweep"]["doping_well_current"])
+        self.assertEqual(deck["solver"]["mobility"]["high_field_gradient_discretization"], "box_partial_layer")
+        self.assertEqual(deck["solver"]["recombination_volume_policy"], "material_local_box")
+        self.assertNotIn("continuation", deck["sweep"])
+        ramp = text.replace("Solve {Coupled {Poisson Electron Hole}}",
+                            "Math { Extrapolate } Solve { Coupled {Poisson Electron Hole} "
+                            "Quasistationary(Goal {Name=\"a\" Voltage=1}) {Coupled {Poisson Electron Hole}} }")
+        sweep = emit(parse_cmd_text(ramp, path_name="box.cmd"), sidecar=d5).decks[-1]["sweep"]
+        self.assertEqual(sweep["continuation"]["predictor"],
+                         {"mode": "linear", "retry_from_accepted_on_failure": True,
+                          "stabilize_population_extrapolation": True})
+        self.assertEqual(sweep["step_growth_mode"], "newton_iterations")
+        self.assertEqual(deck["solver"]["population_derivative_recovery"], "after_protection")
+        for invalid in ({"line_search": True}, {"primary_variable_coordinates": "physical"},
+                        {"mobility": {"jacobian_field_derivatives": False}},
+                        {"population_update": {"protection": "fraction_to_boundary"}}):
+            self.assert_error("E409", emit, ir, sidecar={**d5, "solver": {**solver, **invalid}})
+
     def test_contact_electric_field_fallback_requires_gradqf_high_field_mobility(self):
         text = '''File {Grid="mesh.grd" Parameter="models.par"}
             Electrode { {Name="a" Voltage=0} {Name="c" Voltage=0} }

@@ -232,9 +232,24 @@ struct MobilityModelConfig {
     /// before applying the model's edge quadrature. The old input spelling
     /// selects the same implementation for existing simulation decks.
     std::string highFieldGradientDiscretization = "edge_projection";
+    bool usesBoxPartialLayer() const {
+        return highFieldGradientDiscretization == "box_partial_layer" ||
+               highFieldGradientDiscretization == "electron_box_partial_layer";
+    }
+    bool projectsCarrier(bool electron) const {
+        return electron ? usesBoxPartialLayer() : highFieldGradientDiscretization == "box_partial_layer";
+    }
+    const MobilityModelConfig* projectionFor(bool electron) const {
+        return projectsCarrier(electron) ? this : nullptr;
+    }
+    // Symmetric tangent projector (xx, xy, yy) per triangle, shared by
+    // copies of the assembled mobility law. Empty for other quadratures.
+    using CellProjectors = std::vector<std::array<Real, 3>>;
+    std::shared_ptr<const CellProjectors> carrierFieldProjectors;
     bool usesCellLocalHighField() const {
         return highFieldDrivingForce == "quasi_fermi_gradient" &&
-            (highFieldGradientDiscretization == "element_box_cell" ||
+            (usesBoxPartialLayer() ||
+             highFieldGradientDiscretization == "element_box_cell" ||
              highFieldGradientDiscretization == "transport_cell_vector");
     }
     /// Experimental Sentaurus-compatible HFS support: retain the configured
