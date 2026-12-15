@@ -1,4 +1,4 @@
-"""Opt-in STI LDMOS off-state regression against external, private fixtures."""
+"""Opt-in STI LDMOS off-state regression with bundled or external inputs."""
 import argparse
 import csv
 import hashlib

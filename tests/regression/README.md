@@ -659,15 +659,22 @@ and logs under `slot-ldmos-reports/` in the build tree.
 
 ## STI LDMOS off-state BV
 
-These tests are disabled by default. The fixture directory stays outside Git.
-Use the Release preset with HDF5 import, the extended80 runner and the matching
-MSYS2 Python environment. Run from the checkout root.
+These tests are disabled by default. The [STI LDMOS fixture](../../reference_tcad/sti_ldmos_sentaurus2022/ci_u2022_12/README.md)
+includes the pp2574 BV sweep and the six-terminal 150 V input check.
+Run from the checkout root with HDF5 import, the extended80 runner and the
+matching MSYS2 Python environment.
 
 ```powershell
-cmake --preset windows-ucrt64-release -DVELA_ENABLE_STI_LDMOS_BV_CI=ON -DVELA_STI_LDMOS_BV_INPUT_DIR=D:/path/to/fixtures
+cmake --preset windows-ucrt64-release -C reference_tcad/sti_ldmos_sentaurus2022/ci_u2022_12/EnableStiFixtures.cmake
 cmake --build --preset windows-ucrt64-release --target sd-sim
-ctest --test-dir build-release -R "^sti_ldmos_bv_" --output-on-failure
+ctest --preset windows-ucrt64-release -L "^sti_ldmos_bv$" --no-tests=error --output-on-failure
 ```
+
+The initializer verifies the archive SHA-256, extracts the inputs into
+`build-release/sti-ldmos-fixture-v1/inputs` and selects them even if the build
+previously used an external directory. To use external inputs, replace the
+`-C` argument and its path with `-DVELA_ENABLE_STI_LDMOS_BV_CI=ON` and
+`-DVELA_STI_LDMOS_BV_INPUT_DIR=D:/path/to/fixtures`.
 
 The [runner](sti_ldmos_bv.py) uses the built `sd-sim` launcher in a new
 subdirectory of `build-release/sti_ldmos_bv` for each test. It records hashes
