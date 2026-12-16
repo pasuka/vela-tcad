@@ -24,7 +24,7 @@ def summary(values):
     return dict(zip(("p50", "p95", "p99", "max"), np.percentile(values, [50, 95, 99, 100]).tolist()))
 
 
-def fields(mesh, grid, vtu, output, original=None):
+def fields(mesh, grid, vtu, output, original=None, *, export_all=False):
     root = ET.parse(vtu).getroot()
     pts = np.asarray(read_numeric_array(root.find(".//Points/DataArray"), root)).reshape(-1, 3)[:, :2]
     xy = np.array([(n["x"], n["y"]) for n in mesh["nodes"]])
@@ -99,8 +99,12 @@ def fields(mesh, grid, vtu, output, original=None):
                 selected = err[(ref >= lo) & (ref < hi)]
                 if len(selected):
                     result["bins"][f"[{lo:g},{hi:g})"] = dict(summary(selected), count=len(selected))
+        if density or export_all:
+            if any(not part or "/" in part or "\\" in part for part in (region, name)):
+                raise ValueError("invalid field file name")
+            metric = "relative" if density else "absolute"
             np.savetxt(output / f"{region}-{name}.csv", np.c_[ids, xy[ids], ref, actual, err],
-                       delimiter=",", header="id,x_um,y_um,native,vela,relative", comments="")
+                       delimiter=",", header=f"id,x_um,y_um,native,vela,{metric}", comments="")
         results.setdefault(region, {})[name] = result
     for region in regions:
         if not {"eDensity", "hDensity", "ElectrostaticPotential"} <= results.get(region, {}).keys():
@@ -115,6 +119,7 @@ def main():
     ap.add_argument("--swept", default="anode")
     ap.add_argument("--terminal", default="anode")
     ap.add_argument("--plot", action="store_true")
+    ap.add_argument("--export-all", action="store_true", help="save per-node errors for all matched fields")
     ap.add_argument("--projected-from", type=Path, help="original mesh.json before ideal Al projection")
     args = ap.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -126,7 +131,8 @@ def main():
     result = dict(samples=len(x), endpoint_V=x[-1], native=y[-1], vela=z[-1],
                   max_abs_current_error=max(abs(y-z)), max_abs_kcl=max(abs(l)),
                   fields=fields(json.loads(args.mesh.read_text()), args.grid, args.vtu, args.output,
-                                json.loads(args.projected_from.read_text()) if args.projected_from else None))
+                                json.loads(args.projected_from.read_text()) if args.projected_from else None,
+                                export_all=args.export_all))
     requested = {"ElectrostaticPotential", "eDensity", "hDensity", "eQuasiFermiPotential",
                  "hQuasiFermiPotential", "ElectricField", "eMobility", "hMobility", "eCurrentDensity",
                  "hCurrentDensity", "srhRecombination", "AugerRecombination", "AvalancheGeneration"}
