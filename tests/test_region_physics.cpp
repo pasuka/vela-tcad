@@ -1,8 +1,10 @@
 #include "vela/solver/NewtonSolver.h"
 #include "vela/equation/AvalancheGeometry.h"
+#include "vela/equation/DrivingFields.h"
 #include "vela/post/PathIonizationIntegral.h"
 #include <algorithm>
 #include <catch2/catch_approx.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
 
@@ -10,7 +12,7 @@ using namespace vela;
 
 namespace {
 
-DeviceMesh twoRegions()
+DeviceMesh twoRegions(const char* right = "Si")
 {
     // Triangles share the vertical edge. The right cell has three times
     // the left cell's area, so a half-and-half source split would be wrong.
@@ -23,7 +25,7 @@ DeviceMesh twoRegions()
     mesh.addCell(Cell{0, CellType::Tri3, 0, {0,1,2}});
     mesh.addCell(Cell{1, CellType::Tri3, 1, {1,0,3}});
     mesh.addRegion(Region{0, "left", "Si", {0}});
-    mesh.addRegion(Region{1, "right", "Si", {1}});
+    mesh.addRegion(Region{1, "right", right, {1}});
     mesh.buildEdges();
     return mesh;
 }
@@ -522,5 +524,23 @@ TEST_CASE("Regional SRH lifetime and ionization use the same lattice temperature
         CHECK_THROWS_AS(newtonConfigFromJson(inactive), std::invalid_argument);
         json["impact_ionization"]["temperature_K"] = t + 1.;
         CHECK_THROWS_AS(newtonConfigFromJson(json), std::invalid_argument);
+    }
+}
+
+TEST_CASE("Si-side VTU fields are independent of insulator carrier potentials", "[region_physics]")
+{
+    const auto mesh = twoRegions(GENERATE("Gas", "SiO2"));
+    const auto cells = detail::buildNodeCellMap(mesh);
+    for (Real ambient : {-12., 0., 5.}) {
+        auto potential = [&](Index i) {
+            const auto& node = mesh.getNode(i);
+            return i == 3 ? ambient : 2. * node.x - 3. * node.y;
+        };
+        const auto field = detail::computeNodeWeightedLeastSquaresGradients(
+            mesh, cells, potential, true);
+        for (Index i : {0, 1, 2}) {
+            CHECK(field[i].x() == Catch::Approx(2.));
+            CHECK(field[i].y() == Catch::Approx(-3.));
+        }
     }
 }

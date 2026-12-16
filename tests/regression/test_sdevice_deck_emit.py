@@ -671,6 +671,78 @@ class NumericalStrategyTests(unittest.TestCase):
 
 
 class DeckEmitterTests(unittest.TestCase):
+    def test_process_diode_populations_and_piecewise_current_plot(self):
+        text = """
+            File { Grid="device.grd" Parameter="models.par" }
+            Electrode { { Name="a" Voltage=0 } { Name="b" Voltage=0 } }
+            Physics { Mobility(DopingDependence HighFieldSaturation(GradQuasiFermi)) }
+            Math { Iterations=12 RHSmax=1e20 RHSFactor=1e20 NotDamped=20 }
+            Solve {
+              Poisson
+              Quasistationary(Goal {Name="a" Voltage=0}) { Coupled { Poisson Electron Hole } }
+              Quasistationary(Goal {Name="a" Voltage=5}) {
+                Coupled { Poisson Electron Hole }
+                CurrentPlot(Time=(Range=(0 0.5) Intervals=20; Range=(0.5 0.75) Intervals=20;
+                                  Range=(0.75 1) Intervals=10))
+              }
+            }
+        """
+        ir = parse_cmd_text(text, path_name="device.cmd")
+        self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+        self.assertEqual(len(ir["math"]["ignored"]), 2)
+        for malformed in ("RHSmax=-1", "RHSFactor=0", "RHSFactor=1e999"):
+            self.assertFalse(parse_cmd_text(text.replace("RHSmax=1e20", malformed),
+                                            path_name="invalid.cmd")["verdict"]["accepted"])
+        materials = ("Si", "Gas")
+        mesh = qualification(ir, materials)
+        plan = emit(ir, mesh_qualification=mesh, materials_report=material_result(ir, materials).report,
+                    options=EmitOptions(two_terminal_population=True))
+        self.assertEqual(plan.decks[0]["sweep"]["initialization"], {"mode": "poisson_block", "poisson_max_iter": 12})
+        for deck in plan.decks:
+            self.assertEqual(deck["mesh_geometry"]["cell_box_policy"], "average_intersection")
+            self.assertEqual(deck["mesh_geometry"]["poisson_permittivity_policy"], "cell_material")
+            self.assertEqual(deck["discretization"]["poisson_charge_volume_policy"], "material_local_box")
+            self.assertEqual(deck["solver"]["recombination_volume_policy"], "material_local_box")
+            mobility = deck["solver"]["mobility"]
+            self.assertEqual(mobility["high_field_gradient_discretization"], "element_box_vertex")
+            self.assertTrue(mobility["jacobian_field_derivatives"])
+            self.assertEqual(mobility["edge_averaging"], "element_box")
+            self.assertEqual(deck["solver"]["region_resolved_interface_assembly"]["transport_edge_geometry"],
+                             "element_box")
+        times = plan.stage_plan["stages"][-1]["plt_write"]
+        expected = [i/40 for i in range(21)] + [i/80 for i in range(41, 61)] + [i/40 for i in range(31, 41)]
+        self.assertEqual(len(times), len(expected))
+        for t, ref in zip(times, expected):
+            self.assertAlmostEqual(t, ref)
+
+    def test_local_current_break_only_applies_to_its_sweep(self):
+        text = """
+            File { Grid="device.grd" Parameter="models.par" }
+            Electrode { { Name="a" Voltage=0 Resistance=1e8 } { Name="b" Voltage=0 } }
+            Solve {
+              Coupled { Poisson Electron Hole }
+              Quasistationary(Goal {Name="a" Voltage=1}) {Coupled { Poisson Electron Hole }}
+              Quasistationary(Goal {Name="a" Voltage=5}
+                BreakCriteria {Current(Contact="a" Absval=1e-7)}) { Coupled { Poisson Electron Hole } }
+            }
+        """
+        ir = parse_cmd_text(text, path_name="device.cmd")
+        self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+        start, first, last = emit(ir).decks
+        for earlier in (start, first):
+            self.assertNotIn("breakdown", earlier["sweep"])
+        self.assertEqual(last["sweep"]["breakdown"], {"current_contact": "a", "current_abs_A_per_um": 1e-7})
+        self.assertEqual(last["sweep"]["external_circuit"]["resistance_ohm_um"], 1e8)
+        wide = text.replace("Solve {", "Physics { AreaFactor=5e5 } Solve {")
+        wide = wide.replace("Absval=1e-7", "Absval=1e-4").replace("Resistance=1e8", "Resistance=1e13")
+        plan = emit(parse_cmd_text(wide, path_name="wide.cmd"))
+        stop = plan.decks[-1]["sweep"]
+        self.assertEqual(plan.stage_plan["outputs"]["area_factor"], 5e5)
+        self.assertEqual(stop["breakdown"]["current_abs_A_per_um"], 2e-10)
+        self.assertEqual(stop["external_circuit"]["resistance_ohm_um"], 1e13)
+        with self.assertRaises(DeckEmitError):
+            emit(parse_cmd_text(text.replace('Contact="a"', 'Contact="unknown"'), path_name="bad.cmd"))
+
     def test_global_area_factor_scales_only_voltage_controlled_plt(self):
         base = '''File {Grid="mesh.grd" Parameter="models.par"}
             Electrode { {Name="a" Voltage=0} {Name="c" Voltage=0} }
@@ -1185,6 +1257,10 @@ Material="Silicon" {
         solver = deck["solver"]
         self.assertEqual(solver["mobility"]["high_field_driving_force"],
                          "electric_field_parallel_to_interface")
+        ir["math"]["interface_hfs_ref_density_cm3"] = ir["math"].pop("grad_qf_interface_hfs_reference_cm3")
+        projected = emit(ir, mesh_qualification=qualification(ir, ("Si", "SiO2")),
+                         materials_report=report).decks[0]
+        self.assertEqual(solver["mobility"], projected["solver"]["mobility"])
         self.assertEqual(solver["mobility"]["edge_averaging"], "element_box_phumob")
         self.assertEqual(solver["region_resolved_interface_assembly"]["transport_edge_geometry"],
                          "element_box")

@@ -38,6 +38,22 @@ CONTACTS = {"cathode": [0, 3], "anode": [2, 5]}
 DOPING = {0: (1e17, 0.0), 1: (1e17, 0.0), 2: (0.0, 2e17), 3: (1e17, 0.0), 4: (1e17, 0.0), 5: (0.0, 2e17)}
 
 class IdealMetalTests(unittest.TestCase):
+    def test_gate_at_internal_oxide_edge_is_owned_by_the_semiconductor(self):
+        model = {
+            "coords": dict(enumerate([(0, 0), (1, 0), (0, 1), (1, 1), (2, 0), (2, 1), (3, 0), (3, 1)])),
+            "triangles": [{"id": i, "region_id": i, "node_ids": ids}
+                          for i, ids in enumerate([[0, 1, 2], [1, 2, 3], [4, 5, 6], [5, 6, 7]])],
+            "regions": [{"id": i, "name": str(i), "material": name, "cell_ids": [i]}
+                        for i, name in enumerate(("SiO2", "Si", "Aluminum", "Si"))],
+            "by_kind": {"triangle": 4},
+            "contacts": [{"name": "control", "edge_node_ids": [[1, 2]]},
+                         {"name": "source", "edge_node_ids": [[5, 6]]}],
+            "doping": [],
+        }
+        reduced, report = project(model, {"work_functions_eV": {"Aluminum": 4.1}}, {"Si"})
+        self.assertEqual(report["semiconductor_gate_contacts"], ["control"])
+        self.assertEqual(reduced["contacts"][0]["adjacent_regions"], {1})
+
     def test_parallel_branches_share_terminal_and_keep_blocking_nodes_separate(self):
         cells = [(0, 1, 2), (1, 2, 3), (0, 2, 4), (5, 6, 7), (6, 7, 8), (5, 7, 9)]
         model = {
@@ -58,7 +74,14 @@ class IdealMetalTests(unittest.TestCase):
             "name": "__ideal_metal_0", "terminal": "drain", "work_function_eV": 4.25,
             "decimal_work_function_eV": "4.250000000000000001"}])
         self.assertEqual(reduced["doping"], model["doping"])
-        model["contacts"][0]["edge_node_ids"].remove([5, 6])
+        # An internal Si/metal edge can anchor the very same terminal.
+        model["contacts"][0]["edge_node_ids"] = [[1, 2], [5, 6]]
+        internal, _ = project(model, {"work_functions_eV": {"W": 4.25}}, {"Si"})
+        self.assertEqual(internal["contacts"][0], reduced["contacts"][0])
+        model["contacts"][0]["edge_node_ids"] = [[0, 2], [5, 6]]
+        with self.assertRaisesRegex(ValueError, "one semiconductor side"):
+            project(model, {"work_functions_eV": {"W": 4.25}}, {"Si"})
+        model["contacts"][0]["edge_node_ids"] = [[0, 1]]
         with self.assertRaisesRegex(ValueError, "floating conductor"):
             project(model, {"work_functions_eV": {"W": 4.25}}, {"Si"})
 
@@ -364,6 +387,29 @@ class DfiseImportTest(unittest.TestCase):
         self.assertEqual((0.0, 5e15), doping[2])
         mesh = json.loads((self.tmp / "out" / "mesh.json").read_text(encoding="utf-8"))
         self.assertEqual(1, mesh["contacts"][0]["region_id"])
+
+    def test_process_doping_functions_preserve_compensated_species(self):
+        grd = self.tmp / "process.grd"
+        grd.write_text(OBTUSE_GRD)
+        net = OBTUSE_DAT.replace('"DopingConcentration"', '"NetActive"')
+        block = net[net.index("  Dataset ("):net.rindex("}")]
+        def species(label, function, values):
+            return block.replace("NetActive", label).replace("DopingConcentration", function).replace(
+                "1e16\n 1e16\n -5e15", values)
+        donor = species("PActive", "PhosphorusActiveConcentration", "3e16\n 3e16\n 1e15")
+        acceptor = species("BActive", "BoronActiveConcentration", "2e16\n 2e16\n 6e15")
+        dat = grd.with_suffix(".dat")
+        contents = net[:net.rindex("}")] + donor + acceptor + "}"
+        dat.write_text(contents)
+        policy = DopingPolicy.from_inputs("auto", False, [])
+        out = self.tmp / "process"
+        import_grid(grd, out, doping_policy=policy)
+        doping = read_doping(out / "doping.csv")
+        self.assertEqual((3e16, 2e16), doping[0])
+        self.assertEqual((1e15, 6e15), doping[2])
+        dat.write_text(contents.replace("6e15", "7e15"))
+        with self.assertRaisesRegex(MeshImportError, "inconsistent"):
+            import_grid(grd, out, doping_policy=policy)
 
     def test_auto_doping_uses_net_or_total_before_reported_aggregates(self):
         grd = self.tmp / "compensated.grd"

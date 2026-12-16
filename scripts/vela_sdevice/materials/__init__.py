@@ -471,6 +471,10 @@ def emit_materials(par_path: Path, *, active_models: Sequence[str], temperature_
     for vela_name in list(dict.fromkeys(mesh_materials)):
         names = _sentaurus_names(vela_name)
         layers = library.layers(vela_name)
+        if vela_name == "Gas" and not layers[0] and not layers[2]:
+            # Use ambient permittivity only when neither library defines Gas.
+            gas = default_models_par_path().with_name("gas.par")
+            layers = ParameterLibrary(user_ir, _parse(gas)).layers(vela_name)
         used_scopes.update(n.lower() for n in names)
         merged = _merge_layers(layers)
         apply_region_overrides(vela_name, mesh_regions, overrides.get(vela_name), merged, report)

@@ -156,6 +156,20 @@ def apply_two_terminal_population(stage: StageControls, *, contacts, mesh, curre
     population_solver.update(state_variables="potential_density", quasi_fermi_reference="none",
                              primary_variable_coordinates="unit", quasi_fermi_update_limit_V=0.0,
                              continuity_row_scaling={"enabled": False})
+    if "Gas" in mesh["materials"]:
+        if options.compensated_population:
+            raise DeckEmitError("E407", detail="Compensated population requires semiconductor nodes throughout")
+        # A barycentric node volume includes ambient area at shared nodes.
+        # Keep the electrostatic and recombination boxes on the Si side.
+        stage.deck["mesh_geometry"].update(cell_box_policy="average_intersection",
+                                           poisson_permittivity_policy="cell_material")
+        stage.deck["discretization"] = {"poisson_charge_volume_policy": "material_local_box"}
+        population_solver["recombination_volume_policy"] = "material_local_box"
+        _decision(stage.decisions, "Si/Gas", mesh["materials"], "discretization",
+                  stage.deck["discretization"], "Integrate charge and recombination in Si only",
+                  stage=stage.index)
+        if stage.method == "poisson_only" and stage.kind == "initial":
+            sweep["initialization"] = {"mode": "poisson_block", "poisson_max_iter": stage.cmd_iterations}
     if stage.kind == "load":
         if options.compensated_population:
             raise DeckEmitError("E407", detail="Compensated population replay is not supported")
@@ -194,6 +208,21 @@ def apply_two_terminal_population(stage: StageControls, *, contacts, mesh, curre
               "Scale the primary potential and concentrations with the existing Unit references", stage=stage.index)
     mobility = population_solver["mobility"]
     avalanche = population_solver["impact_ionization"]
+    if ("Gas" in mesh["materials"] and not options.pn2d_population
+            and mobility["model"] == "masetti_field"
+            and mobility.get("high_field_driving_force") == "quasi_fermi_gradient"
+            and avalanche["model"] == "none" and not sidecar):
+        # Form the nonlinear saturation factor at each element vertex before
+        # averaging edge fluxes. Use the same box segments in the Jacobian.
+        mobility.update(edge_averaging="element_box",
+                        high_field_gradient_discretization="element_box_vertex",
+                        jacobian_field_derivatives=True)
+        population_solver.setdefault("region_resolved_interface_assembly", {})[
+            "transport_edge_geometry"] = "element_box"
+        _decision(stage.decisions, "Si/Gas GradQuasiFermi", mobility["model"],
+                  "solver.mobility.high_field_gradient_discretization", "element_box_vertex",
+                  "Evaluate high-field saturation before box-weighted edge averaging",
+                  stage=stage.index)
     qualified_recipe = (options.compensated_population
             and not (sidecar is not None and set(sidecar) & {
                 "solver", "mesh_geometry", "avalanche_current_support_profile",

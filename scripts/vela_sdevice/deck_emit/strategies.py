@@ -58,7 +58,8 @@ def _silicon_population(solver, contacts):
 
 
 def select_voltage_strategies(ir, solver, mesh, contacts, series_contacts, *,
-                              interface_parallel_hfs, two_terminal, slot_context, sidecar):
+                              interface_parallel_hfs, two_terminal, slot_context, sidecar,
+                              semiconductor_gates=()):
     source_stages = ir["stages"]
     math_cfg = ir["math"]
     voltage_sweeps = [stage for stage in source_stages if stage["kind"] == "sweep"]
@@ -83,17 +84,28 @@ def select_voltage_strategies(ir, solver, mesh, contacts, series_contacts, *,
         and all(stage["goal"]["contact"] in series_contacts for stage in voltage_sweeps)
         and not math_cfg.get("compute_ionization_integrals")
     )
+    # Mixed-polarity source backed by a projected conductor and an
+    # independent, doped semiconductor gate with its own Ohmic contact.
+    projected = [c for c in contacts if "bias_from" in c]
+    doped_gate = (len(semiconductor_gates) == 1 and bool(projected)
+                  and all(c["type"] == "metal_gate" and c["bias_from"] not in semiconductor_gates
+                          for c in projected)
+                  and [c["type"] for c in contacts if "bias_from" not in c] == ["ohmic"] * 3
+                  and sum(r["material"] == "Si" for r in mesh["regions"]) == 2)
     classical_igbt = (
         not slot_context and not two_terminal
         and interface_parallel_hfs
         and solver.get("band_to_band", {}).get("model", "none") == "none"
         and solver.get("carrier_statistics", {}).get("model", "boltzmann") == "boltzmann"
-        and sorted(c["type"] for c in contacts) == ["metal_gate", "ohmic", "ohmic"]
+        and (doped_gate or sorted(c["type"] for c in contacts) == ["metal_gate", "ohmic", "ohmic"])
     )
     split_electron_initialization = (
         classical_igbt and electron_initialization is not None
         and solver["impact_ionization"]["model"] == "none"
     )
+    criteria = math_cfg.get("break_criteria", [])
+    if not criteria and len(voltage_sweeps) == 1:
+        criteria = voltage_sweeps[0].get("break_criteria", [])
     igbt_breakdown = (
         classical_igbt and classical_voltage_stages and len(series_contacts) == 1
         and all(stage["goal"]["contact"] in series_contacts for stage in voltage_sweeps)
@@ -102,9 +114,9 @@ def select_voltage_strategies(ir, solver, mesh, contacts, series_contacts, *,
         and solver.get("bandgap_narrowing", {}).get("model") == "old_slotboom"
         and math_cfg["aval_derivatives"] and not math_cfg.get("aval_postprocessing")
         and not math_cfg.get("compute_ionization_integrals")
-        and len(math_cfg["break_criteria"]) == 1
-        and math_cfg["break_criteria"][0]["contact"] in series_contacts
-        and math_cfg["break_criteria"][0].get("abs_val_A_per_um") is not None
+        and len(criteria) == 1
+        and criteria[0]["contact"] in series_contacts
+        and criteria[0].get("abs_val_A_per_um") is not None
     )
     population_strategy = None
     if (not slot_context and set(mesh["materials"]) == {"Si"}
@@ -124,7 +136,7 @@ def supports_two_terminal_population(contacts, mesh, solver, kind, current, swee
     return (len(contacts) == len(names) == 2
             and (not pn2d or names == {"Anode", "Cathode"})
             and all(c["type"] == "ohmic" for c in contacts)
-            and set(mesh["materials"]) == {"Si"}
+            and "Si" in mesh["materials"] and set(mesh["materials"]) <= {"Si", "Gas"}
             and solver.get("carrier_statistics", {}).get("model", "boltzmann") == "boltzmann"
             and solver.get("coupled_operator", "legacy") == "legacy"
             and not solver.get("electron_quantum_potential", {}).get("enabled", False)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional
 
 from .lexer import Token
+from .sections import _parse_break_criteria
 from .syntax import (Block, ParseContext, SyntaxIssue, TokenStream, assignment_text, is_number, parse_int,
                      parse_number)
 
@@ -33,6 +34,7 @@ def _parse_time_spec(tokens: List[Token], ctx: ParseContext) -> Optional[dict]:
     stream = TokenStream(tokens, ctx.source)
     values: List[float] = []
     spec: dict = {}
+    ranges = []
     while not stream.at_end():
         token = stream.next()
         if token.kind == "punct" and token.value == ";":
@@ -43,9 +45,16 @@ def _parse_time_spec(tokens: List[Token], ctx: ParseContext) -> Optional[dict]:
             numbers = [parse_number(t, "Range") for t in inner if t.kind == "word"]
             if len(numbers) != 2:
                 raise SyntaxIssue("Range expects two values", token.line, token.value)
+            if "range" in spec:
+                if "intervals" not in spec:
+                    raise SyntaxIssue("missing Intervals for preceding Range", token.line, token.value)
+                ranges.append(spec)
+                spec = {}
             spec["range"] = numbers
         elif token.kind == "word" and token.value.lower() == "intervals":
             stream.expect_punct("=")
+            if "intervals" in spec:
+                raise SyntaxIssue("duplicate Intervals", token.line, token.value)
             spec["intervals"] = parse_int(stream.take_value(), "Intervals")
         elif token.kind == "word" and is_number(token.value):
             values.append(parse_number(token, "Time"))
@@ -55,7 +64,9 @@ def _parse_time_spec(tokens: List[Token], ctx: ParseContext) -> Optional[dict]:
         if "range" not in spec or "intervals" not in spec:
             raise SyntaxIssue("Time=(Range=(a b) Intervals=n) needs both Range and Intervals",
                               tokens[0].line if tokens else None, "Time")
-        return {"range": spec["range"], "intervals": spec["intervals"]}
+        if values:
+            raise SyntaxIssue("cannot mix explicit times and ranges", tokens[0].line, "Time")
+        return {"ranges": [*ranges, spec]} if ranges else spec
     if values:
         return {"list": values}
     return None
@@ -228,6 +239,16 @@ def _parse_quasistationary(head: Token, stream: TokenStream, ctx: ParseContext) 
                 ctx.error("E110", key.line, SECTION, text, text=text)
             else:
                 statement.setdefault("additional_goals", []).append(goal)
+        elif lower == "breakcriteria":
+            _, tokens, _ = param_stream.take_group()
+            local = {"break_criteria": [], "ignored": []}
+            _parse_break_criteria(tokens, ctx, local, key.line)
+            criteria = local["break_criteria"]
+            if ("break_criteria" in statement or local["ignored"] or len(criteria) != 1
+                    or not criteria[0]["contact"] or not any(
+                        criteria[0][k] is not None for k in ("abs_val_A_per_um", "min_val_A_per_um", "max_val_A_per_um"))):
+                raise SyntaxIssue("expected one local Current criterion with a threshold", key.line, key.value)
+            statement["break_criteria"] = criteria
         elif lower == "dozero":
             statement["t_control"]["do_zero"] = True
         elif lower in ("extrapolate", "-extrapolate"):
@@ -373,8 +394,12 @@ def electron_initialization_stage(stages: List[dict], electrodes: List[dict]) ->
     if any(b["statement_index"] != a["statement_index"] + 1 for a, b in zip(stages[:2], stages[1:3])):
         return None
     attributes = [e["attributes"] for e in electrodes]
-    if (any(a.get("schottky") or a.get("resist_ohm_um") for a in attributes)
-            or sum("barrier_V" in a or "workfunction_eV" in a for a in attributes) != 1):
+    # A gate on an insulating boundary can omit Barrier. The emitter must
+    # confirm the actual mesh adjacency and qualify the transport model.
+    implicit = all(not set(a) - {"resist_ohm_um"} for a in attributes)
+    explicit = sum("barrier_V" in a or "workfunction_eV" in a for a in attributes) == 1
+    if (any(a.get("schottky") for a in attributes)
+            or (not implicit and (not explicit or any(a.get("resist_ohm_um") for a in attributes)))):
         return None
     return stages[1]
 
@@ -409,6 +434,8 @@ def build_stages(statements: List[dict], current_resolved: str) -> List[dict]:
             if "extrapolate" in statement:
                 stage["extrapolate"] = statement["extrapolate"]
             stage["t_control"] = statement["t_control"]
+            if "break_criteria" in statement:
+                stage["break_criteria"] = statement["break_criteria"]
         elif kind in ("save", "load"):
             name = statement["file_prefix"]
             if kind == "save":
@@ -471,7 +498,7 @@ def build_analysis(stages: List[dict], physics: dict, math: dict, rejected_at_ga
         return analysis
     has_bv_trigger = any(entry["key"] == "Recombination.Avalanche" for entry in physics["effective"]) \
         or math["compute_ionization_integrals"] or math["break_at_ion_integral"] is not None \
-        or bool(math["break_criteria"])
+        or bool(math["break_criteria"] or sweeps[0].get("break_criteria"))
     if has_bv_trigger:
         analysis["kind"], analysis["reason"] = "bv", _REASONS["R2"]
     else:

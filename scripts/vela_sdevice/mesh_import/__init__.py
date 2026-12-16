@@ -267,8 +267,17 @@ def _load_dfise(grd_path: Path, *, decimal_doping: bool = False,
         model.update(doping=doping, source_fields=fields, net_only=net_only)
     else:
         number = Decimal if decimal_doping else float
-        records = [(name, item) for name, item in iter_dat_datasets(dat_path, number=number)
-                   if doping_policy.is_candidate(name)]
+        records = []
+        for name, item in iter_dat_datasets(dat_path, number=number):
+            # Process exports use labels such as BActive for the physical
+            # BoronActiveConcentration function. Keep the regional validity.
+            function = item["function"]
+            if function and doping_policy.is_dopant_function(function):
+                if name != "NetActive" and name != function and doping_policy.is_candidate(name):
+                    raise MeshImportError("E402", f"ambiguous doping dataset {name!r} with function {function!r}")
+                name = function
+            if doping_policy.is_candidate(name):
+                records.append((name, item))
         _resolve_doping(model, records, doping_policy, number(0))
     return model
 

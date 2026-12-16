@@ -48,6 +48,7 @@ def project(model, specification, semiconductors):
 
     contacts = {}
     terminals = {}
+    internal_gates = set()
     for contact in model["contacts"]:
         name = contact["name"]
         if name in contacts or not contact["edge_node_ids"]:
@@ -56,9 +57,25 @@ def project(model, specification, semiconductors):
         for pair in contact["edge_node_ids"]:
             edge = tuple(sorted(pair))
             edge_owners = owners[edge]
-            if len(edge_owners) != 1:
-                raise ValueError(f"contact {name} must be on an exterior edge")
-            cell, region = edge_owners[0]
+            if len(edge_owners) == 2:
+                # An internal Ohmic boundary has one semiconductor side.
+                # Si/metal also anchors that conductor to the same terminal.
+                silicon = [(c, r) for c, r in edge_owners if regions[r]["material"] in semiconductors]
+                if len(silicon) != 1:
+                    raise ValueError(f"contact {name} requires one semiconductor side")
+                _, active = silicon[0]
+                contacts[name]["edges"].add(edge)
+                contacts[name]["regions"].add(active)
+                metal = [(c, r) for c, r in edge_owners if r in metals]
+                if not metal:
+                    if {regions[r]["material"] for _, r in edge_owners} == {"Si", "SiO2"}:
+                        internal_gates.add(edge)
+                    continue
+                cell, region = metal[0]
+            elif len(edge_owners) == 1:
+                cell, region = edge_owners[0]
+            else:
+                raise ValueError(f"contact {name} has no mesh edge")
             if region in metals:
                 previous = terminals.setdefault(component[cell], name)
                 if previous != name:
@@ -156,4 +173,8 @@ def project(model, specification, semiconductors):
         reduced["coordinate_literals"] = {new: model["coordinate_literals"][old] for old, new in node_map.items()}
     summary = {"model": "equipotential", "removed_cells": len(metal_cells),
                "terminals": sorted(terminals.values()), "blocking_contacts": aliases}
+    gates = [name for name, contact in contacts.items()
+             if contact["edges"] and contact["edges"] <= internal_gates]
+    if gates:
+        summary["semiconductor_gate_contacts"] = gates
     return reduced, summary

@@ -1,0 +1,5 @@
+Material = "Gas" {
+  Epsilon {
+    epsilon = 1
+  }
+}

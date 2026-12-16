@@ -387,15 +387,16 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     source_stages = ir["stages"]
     area_factor = ir["physics"].get("area_factor", 1.0)
     if area_factor != 1.0:
-        if (mesh.get("dimension") != 2 or series_contacts or math_cfg["break_criteria"]
+        if (mesh.get("dimension") != 2 or math_cfg["break_criteria"]
                 or any(stage.get("current_mode_contacts") or "current_A_per_um" in (stage.get("goal") or {})
                        for stage in source_stages)):
-            raise DeckEmitError("E407", detail="AreaFactor requires 2-D voltage control without a series resistor or current stop")
+            raise DeckEmitError("E407", detail="AreaFactor requires 2-D voltage control without a global current stop")
         _decision(decisions, "AreaFactor", area_factor, "outputs.area_factor", area_factor,
                   "Convert terminal PLT currents from A/um to A using the specified width in micrometers")
     strategies = select_voltage_strategies(
         ir, solver, mesh, contacts, series_contacts, interface_parallel_hfs=interface_parallel_hfs,
-        two_terminal=two_terminal, slot_context=slot_context, sidecar=sidecar)
+        two_terminal=two_terminal, slot_context=slot_context, sidecar=sidecar,
+        semiconductor_gates=(metal_reduction or {}).get("semiconductor_gate_contacts", ()))
     electron_initialization = strategies.electron_initialization
     split_electron_initialization = strategies.split_electron
     igbt_breakdown = strategies.igbt_breakdown
@@ -432,7 +433,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     if igbt_breakdown:
         solver["impact_ionization"].update(sg_bernoulli_reference_density_cm3="material_ni",
                                           sg_vertex_reference_length_um=1.0)
-    interface_ref = math_cfg.get("interface_hfs_ref_density_cm3", {})
+    interface_ref = {} if interface_parallel_hfs else math_cfg.get("interface_hfs_ref_density_cm3", {})
     clipped_avalanche = math_cfg.get("element_volume_avalanche", False)
     avalanche = solver["impact_ionization"]
     density_grad_qf = math_cfg.get("avalanche_density_grad_qf")
@@ -877,7 +878,19 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                 "stop_current_A_per_um": goal["current_A_per_um"], "step_V": 1.0,
                 "initial_step_V": 1.0, "min_step_V": 1.0, "max_step_V": 1.0,
                 "growth_factor": 1.0, "shrink_factor": 1.0}
-        apply_stage_math(math_cfg, deck["solver"], sweep, entry, decisions, index)
+        stage_math = math_cfg
+        if criteria := source.get("break_criteria"):
+            if math_cfg["break_criteria"] or criteria[0]["contact"] not in {e["name"] for e in electrodes}:
+                raise DeckEmitError("E407", detail="conflicting or unknown Quasistationary Current criterion")
+            if area_factor != 1:
+                # Native R is in ohm um, the internal load line uses A/um.
+                # A CMD terminal stop applies to the PLT total current in A.
+                criteria = [{k: v / area_factor if k.endswith("_A_per_um") and v is not None else v
+                             for k, v in rule.items()} for rule in criteria]
+                _decision(decisions, "BreakCriteria", source["break_criteria"],
+                          "sweep.breakdown", criteria, "Convert total current to A/um once", stage=index)
+            stage_math = dict(math_cfg, break_criteria=criteria)
+        apply_stage_math(stage_math, deck["solver"], sweep, entry, decisions, index)
         if fixed_current:
             if deck["solver"]["method"] != "newton" or sweep.get("external_circuit") or entry["kind"] != "sweep":
                 raise DeckEmitError("E407", detail="Fixed terminal current requires an independent Newton voltage sweep")

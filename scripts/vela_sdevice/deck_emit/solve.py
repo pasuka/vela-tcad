@@ -80,7 +80,9 @@ def expand_times(spec: dict | None, *, wide: bool = False) -> list[float]:
     """Expand a C1 Time list/range with exact declared endpoints."""
     if spec is None:
         return []
-    if "list" in spec:
+    if "ranges" in spec:
+        values = [t for part in spec["ranges"] for t in expand_times(part, wide=wide)]
+    elif "list" in spec:
         values = spec["list"]
     else:
         a, b = spec["range"]

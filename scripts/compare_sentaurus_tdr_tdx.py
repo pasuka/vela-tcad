@@ -124,7 +124,9 @@ def iter_dat_datasets(path: Path, *, number=float):
         values = [number(item) for item in NUMBER_RE.findall(match.group("values"))]
         count = int(match.group(3))
         location = re.search(r"\blocation\s*=\s*(\w+)", header)
+        function = re.search(r'\bfunction\s*=\s*"?([\w.]+)', header)
         yield name, {
+            "function": function.group(1) if function else None,
             "count": count,
             "dimension": dimension,
             "location": location.group(1) if location else None,

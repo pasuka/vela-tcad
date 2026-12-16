@@ -5,6 +5,7 @@
 #include "vela/discretization/EdgeSource.h"
 #include "vela/mesh/ContactCell.h"
 #include "vela/physics/MobilityModel.h"
+#include <algorithm>
 #include <limits>
 #include <unordered_set>
 
@@ -364,7 +365,8 @@ template <typename ValueAt>
 inline std::vector<Point2> computeNodeWeightedLeastSquaresGradients(
     const DeviceMesh&                      mesh,
     const std::vector<std::vector<Index>>& nodeCells,
-    ValueAt&&                              valueAt)
+    ValueAt&&                              valueAt,
+    bool                                   siliconSideAtInsulator = false)
 {
     std::vector<std::unordered_set<Index>> nodeNeighbors(mesh.numNodes());
     for (Index edgeId = 0; edgeId < mesh.numEdges(); ++edgeId) {
@@ -380,6 +382,26 @@ inline std::vector<Point2> computeNodeWeightedLeastSquaresGradients(
     for (Index nodeId = 0; nodeId < mesh.numNodes(); ++nodeId) {
         const Node& center = mesh.getNode(nodeId);
         const Real centerValue = valueAt(nodeId);
+        // VTU has one value per vertex. At Si/Gas and Si/SiO2 boundaries report the
+        // Si-side field. Insulator carrier potentials have no transport meaning.
+        const auto& incident = nodeCells[nodeId];
+        auto materialIs = [&](Index c, const char* material) {
+            return mesh.getRegion(mesh.getCell(c).region_id).material == material;
+        };
+        const bool oneSided = siliconSideAtInsulator &&
+            std::any_of(incident.begin(), incident.end(), [&](Index c) {
+                return materialIs(c, "Gas") || materialIs(c, "SiO2");
+            }) &&
+            std::any_of(incident.begin(), incident.end(), [&](Index c) { return materialIs(c, "Si"); });
+        if (oneSided) {
+            auto& neighbors = nodeNeighbors[nodeId];
+            neighbors.clear();
+            for (Index c : incident)
+                if (materialIs(c, "Si"))
+                    for (Index n : mesh.getCell(c).node_ids)
+                        if (n != nodeId)
+                            neighbors.insert(n);
+        }
         Real sxx = 0.0;
         Real sxy = 0.0;
         Real syy = 0.0;
@@ -407,6 +429,8 @@ inline std::vector<Point2> computeNodeWeightedLeastSquaresGradients(
             Point2 weightedGradient = Point2::Zero();
             Real totalArea = 0.0;
             for (const Index cellId : nodeCells[nodeId]) {
+                if (oneSided && !materialIs(cellId, "Si"))
+                    continue;
                 if (cellId >= fallbackCache.valid.size() || !fallbackCache.valid[cellId])
                     continue;
                 const Real area = fallbackCache.areas[cellId];

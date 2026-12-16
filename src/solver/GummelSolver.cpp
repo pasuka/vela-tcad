@@ -1202,7 +1202,7 @@ void writeDDSolutionVTK(const std::string& filename,
     const Real scaleToVcm = units.electricFieldVPerMPerInternal() / 100.0;
     const std::vector<Point2> electricFieldGradient_V_m =
         detail::computeNodeWeightedLeastSquaresGradients(
-            mesh, nodeCells, [&](Index node) { return sol.psi(static_cast<int>(node)); });
+            mesh, nodeCells, [&](Index node) { return sol.psi(static_cast<int>(node)); }, exportTdrVtu);
     const bool hasReferencedElectronQf =
         sol.phinIncrement.size() == sol.phin.size();
     const bool hasReferencedHoleQf =
@@ -1215,12 +1215,12 @@ void writeDDSolutionVTK(const std::string& filename,
         detail::computeNodeWeightedLeastSquaresGradients(
             mesh, nodeCells, [&](Index node) {
                 return electronQfForDifferences(static_cast<int>(node));
-            });
+            }, exportTdrVtu);
     const std::vector<Point2> holeQfGradientVector_V_m =
         detail::computeNodeWeightedLeastSquaresGradients(
             mesh, nodeCells, [&](Index node) {
                 return holeQfForDifferences(static_cast<int>(node));
-            });
+            }, exportTdrVtu);
     std::vector<Real> electricField_V_m(N, 0.0);
     std::vector<Real> electronQfGradient_V_m(N, 0.0);
     std::vector<Real> holeQfGradient_V_m(N, 0.0);

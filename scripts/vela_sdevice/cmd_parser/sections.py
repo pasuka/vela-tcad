@@ -197,7 +197,7 @@ def _parse_electrode(tokens: List[Token], line: int, ctx: ParseContext) -> dict:
             attributes["barrier_V"] = parse_number(value, "Barrier")
         elif lower == "workfunction":
             attributes["workfunction_eV"] = parse_number(value, "Workfunction")
-        elif lower in ("resist", "resistor"):
+        elif lower in ("resist", "resistor", "resistance"):
             attributes["resist_ohm_um"] = parse_number(value, "Resist")
             if lower == "resistor":
                 ctx.warn("W112", key.line, section, text)
@@ -992,6 +992,13 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict, sources=None) 
                 if count < 1:
                     raise SyntaxIssue("NumberOfThreads must be positive", key.line, text)
                 math["number_of_threads"] = count
+            elif base in ("rhsmax", "rhsfactor"):
+                if (negated or group is not None or value is None
+                        or not 0 < parse_number(value, name) < float("inf")):
+                    raise SyntaxIssue(f"{name} requires a positive finite number", key.line, text)
+                math["ignored"].append({"keyword": name, "value": value.value,
+                                        "line": key.line, "finding_id": "W102"})
+                ctx.warn("W102", key.line, section, text, kw=name)
             elif base == "rhsmin":
                 if not 0 < parse_number(value, "RhsMin") < float("inf"):
                     raise SyntaxIssue("RhsMin requires a positive number", key.line, text)

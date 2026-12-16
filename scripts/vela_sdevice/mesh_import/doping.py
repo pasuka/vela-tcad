@@ -68,6 +68,11 @@ class DopingPolicy:
             sources.append({"file": path.name, "sha256": digest})
         return cls(mode, compute_net, species, tuple(sources))
 
+    def is_dopant_function(self, name):
+        # Process exports also contain non-dopant concentration functions.
+        return (name in {_NET, _TOTAL} or name in _AGGREGATES
+                or any(name in (chemical, active) for chemical, (_, active, _) in self.species.items()))
+
     def is_candidate(self, name):
         return (name in {_NET, _TOTAL, "NetActive"} or name.endswith("Concentration")
                 or any(name in (chemical, active) for chemical, (_, active, _) in self.species.items()))

@@ -109,6 +109,10 @@ def apply_interface_transport(solver, math_cfg, mesh, decisions):
         solver["mobility"].get("high_field_driving_force") == "electric_field_parallel_to_interface"
     )
     interface_reference = math_cfg.get("grad_qf_interface_hfs_reference_cm3", {})
+    if interface_parallel_hfs and math_cfg.get("interface_hfs_ref_density_cm3"):
+        # Metal projection also enables the STI parser. It cannot turn
+        # explicit EparallelToInterface into a GradQF driving force.
+        interface_reference = math_cfg["interface_hfs_ref_density_cm3"]
     if any(interface_reference.values()) and not interface_parallel_hfs:
         raise DeckEmitError("E106", detail="GradQuasiFermi interpolation to the interface electric field")
     if interface_reference:

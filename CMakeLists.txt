@@ -824,6 +824,10 @@ add_executable(vela_population_operator_probe EXCLUDE_FROM_ALL
     scripts/diagnostics/population_operator_probe.cpp)
 target_link_libraries(vela_population_operator_probe PRIVATE vela_core)
 
+add_executable(vela_frozen_population_probe EXCLUDE_FROM_ALL
+    scripts/diagnostics/frozen_population_probe.cpp)
+target_link_libraries(vela_frozen_population_probe PRIVATE vela_core)
+
 # ---------------------------------------------------------------------------
 # Native launcher `vela device ...` (sdevice front end, contract C9)
 # ---------------------------------------------------------------------------
@@ -937,6 +941,7 @@ endif()
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/bin/vela_sdevice.pyz"
     DESTINATION bin COMPONENT SDeviceRuntime)
 install(FILES share/vela/materials/models.par share/vela/materials/default_materials.json
+    share/vela/materials/gas.par
     DESTINATION share/vela/materials COMPONENT SDeviceRuntime)
 install(DIRECTORY schemas/ configs/schema/
     DESTINATION share/vela/schemas COMPONENT SDeviceRuntime FILES_MATCHING PATTERN "*.json")
