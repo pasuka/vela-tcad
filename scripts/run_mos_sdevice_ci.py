@@ -1,0 +1,263 @@
+"""Execute and compare the SimpleMOS and Templates/LDMOS CMD references."""
+
+import argparse
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+import csv
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+from analyze_templates_ldmos_stage4_d5 import curve_error, ratio_error, verdict
+from run_templates_ldmos_reference import FIXTURE as D5_MANIFEST, verify_fixture
+from sentaurus_mesh_exporters import write_dfise
+from summarize_templates_ldmos_idvd_ablation import read_curve
+from vela_sdevice.plt import read_plt_document
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SIMPLEMOS = ROOT / "reference_tcad/simplemos_sentaurus2022/ci_v2024_03"
+D5 = D5_MANIFEST.parent
+CONTACTS = {"source", "drain", "gate", "substrate"}
+
+
+def stage_simplemos(work):
+    archive = SIMPLEMOS / "simplemos-n17-grid.tar.gz"
+    expected = (SIMPLEMOS / "fixture.sha256").read_text(encoding="ascii").strip()
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
+        raise ValueError("SimpleMOS fixture archive SHA-256 mismatch")
+    with tarfile.open(archive) as package:
+        for name in ("simplemos.grd", "simplemos.dat"):
+            entry = package.getmember(name)
+            if not entry.isfile():
+                raise ValueError(f"Expected a regular fixture file: {name}")
+            with package.extractfile(entry) as source, (work / name).open("wb") as target:
+                shutil.copyfileobj(source, target)
+    for name in ("simplemos_des.cmd", "models.par", "reference.csv", "numerics.json"):
+        shutil.copyfile(SIMPLEMOS / name, work / name)
+
+
+def stage_d5_mesh(work):
+    mesh = json.loads((D5 / "data/mesh.json").read_text(encoding="utf-8"))
+    materials = {"Si": (0, "Silicon"), "SiO2": (1, "Oxide")}
+    region_material = {row["id"]: materials[row["material"]][0] for row in mesh["regions"]}
+    triangles = [
+        dict(cell, dfise_id=index, material_id=region_material[cell["region_id"]])
+        for index, cell in enumerate(mesh["triangles"])
+    ]
+    incidence = Counter()
+    for cell in triangles:
+        a, b, c = cell["node_ids"]
+        incidence.update(tuple(sorted(edge)) for edge in ((a, b), (b, c), (c, a)))
+    contacts = [dict(contact, physical_tag=contact["id"]) for contact in mesh["contacts"]
+                if contact["name"] in CONTACTS]
+    if {contact["name"] for contact in contacts} != CONTACTS:
+        raise ValueError("Incomplete D5 terminal set")
+    lines = []
+    for contact in contacts:
+        nodes = set(contact["node_ids"])
+        edges = sorted(edge for edge, count in incidence.items() if count == 1 and nodes.issuperset(edge))
+        if {node for edge in edges for node in edge} != nodes:
+            raise ValueError(f"Incomplete D5 boundary for {contact['name']}")
+        lines.extend({"node_ids": edge, "physical_curve_tags": [contact["physical_tag"]]} for edge in edges)
+    with (D5 / "data/doping.csv").open(encoding="utf-8", newline="") as stream:
+        doping = list(csv.DictReader(stream))
+    ids = list(range(len(doping)))
+    if [row["id"] for row in mesh["nodes"]] != ids or [int(row["node_id"]) for row in doping] != ids:
+        raise ValueError("D5 geometry and doping must share global vertex numbering")
+    donors = [float(row["donors_cm3"]) for row in doping]
+    acceptors = [float(row["acceptors_cm3"]) for row in doping]
+    fields = {"DonorConcentration": donors, "AcceptorConcentration": acceptors,
+              "DopingConcentration": [n - p for n, p in zip(donors, acceptors, strict=True)]}
+    write_dfise(work / "ldmos.grd", work / "ldmos.dat", {
+        **mesh, "materials": [{"id": key, "name": name} for key, name in materials.values()],
+        "triangles": triangles, "contacts": contacts, "interfaces": [], "lines": lines,
+    }, nodal_datasets=fields)
+
+
+def d5_numerics(work):
+    original = json.loads((D5 / "config.json").read_text(encoding="utf-8"))
+    frozen = original["solver"]
+    solver = {key: frozen[key] for key in (
+        "abstol", "block_absolute_convergence", "contact_boundary_reconstruction", "damping_factor",
+        "reltol", "stall_residual_floor", "auger_with_generation",
+    )}
+    solver.update(
+        state_variables="potential_density",
+        primary_variable_coordinates="unit",
+        population_stopping_rule="native_approx",
+        population_derivative_recovery="after_protection",
+        recombination_volume_policy="material_local_box",
+        line_search=False,
+        quasi_fermi_reference="none",
+        quasi_fermi_update_limit_V=0.0,
+        continuity_row_scaling={"enabled": False},
+    )
+    mobility = frozen["mobility"]
+    solver["mobility"] = {key: mobility[key] for key in
+                          ("contact_electric_field_fallback", "jacobian_field_derivatives")}
+    solver["carrier_row_convergence"] = {
+        key: value for key, value in frozen["carrier_row_convergence"].items()
+        if key not in ("diagnostic_csv", "trace_first_iterations", "trace_every_iterations", "recovery")
+    }
+    return {
+        "schema": "vela.sdevice_sidecar.v1",
+        "high_field_gradient_discretization": "box_partial_layer",
+        "sentaurus_step_control": True,
+        "mesh_geometry": dict(original["mesh_geometry"],
+                              poisson_permittivity_policy="cell_material",
+                              cell_box_policy="average_intersection",
+                              external_averagebox_couples_file=str(work / "transport_couples.csv")),
+        "discretization": dict(original["discretization"], poisson_charge_volume_policy="material_local_box"),
+        "sweep": {"doping_well_current": True,
+                  "diagnostics": {"newton_history": {"enabled": True}},
+                  "continuation": {"predictor": {"retry_from_accepted_on_failure": True,
+                                                 "stabilize_population_extrapolation": True}}},
+        "solver": solver,
+    }
+
+
+def simulate(launcher, work, cmd, plt, controls=()):
+    env = dict(os.environ, VELA_PYTHON=sys.executable, VELA_BIN=str(launcher.parent),
+               VELA_LINEAR_SOLVER="umfpack", VELA_LINEAR_THREADS="1",
+               OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
+    args = [str(launcher), "--allow-lossy", "--exit-on-failure", "--keep-intermediate",
+            "--plot-final-only", "--threads", "1", "--physical-constants-profile", "sentaurus_u2022_12",
+            *controls, cmd]
+    log_path = work / "sd-sim.log"
+    with log_path.open("wb") as log:
+        result = subprocess.run(args, cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT)
+    if result.returncode:
+        tail = "\n".join(log_path.read_text(errors="replace").splitlines()[-12:])
+        raise RuntimeError(f"{cmd}: sd-sim exited {result.returncode} ({log_path})\n{tail}")
+    manifest = json.loads((work / f"{Path(cmd).stem}_vela/run_manifest.json").read_text(encoding="utf-8"))
+    stages = manifest["stages"]
+    if not stages or not all(s["runner_exit_code"] == 0 and s["goal_reached"] for s in stages):
+        raise ValueError(f"{cmd}: failed or incomplete stages")
+    names, rows = read_plt_document((work / plt).read_text(encoding="ascii"))
+    if set(names) != CONTACTS or not rows:
+        raise ValueError(f"{plt}: missing curve or terminal data")
+    if any(not math.isfinite(row[name]["total_current_A_per_um"]) for row in rows for name in names):
+        raise ValueError(f"{plt}: non-finite terminal current")
+    return rows
+
+
+def match_curve(rows, reference, swept, fixed, bias):
+    if len(rows) != len(reference):
+        raise ValueError(f"{swept}: expected {len(reference)} points, found {len(rows)}")
+    candidate = []
+    for row, (target, _) in zip(rows, reference, strict=True):
+        voltages = {"source": 0., "substrate": 0., swept: target, fixed: bias}
+        if any(not math.isclose(row[name]["outer_voltage_V"], voltage, rel_tol=0., abs_tol=1e-11)
+               for name, voltage in voltages.items()):
+            raise ValueError(f"{swept}: terminal bias does not match the reference at {target:g} V")
+        candidate.append((target, row["drain"]["total_current_A_per_um"]))
+    return candidate
+
+
+def simplemos(launcher, work):
+    stage_simplemos(work)
+    with (work / "reference.csv").open(encoding="ascii", newline="") as stream:
+        reference = [(float(row["gate_V"]), float(row["drain_A_per_um"])) for row in csv.DictReader(stream)]
+    if len(reference) != 51 or not all(math.isclose(v, i * 0.05, abs_tol=1e-12)
+                                       for i, (v, _) in enumerate(reference)):
+        raise ValueError("SimpleMOS fixture must include the 51 requested gate biases")
+    rows = simulate(launcher, work, "simplemos_des.cmd", "IdVg_simplemos.plt",
+                    ("--vela-config", "numerics.json"))
+    candidate = match_curve(rows, reference, "gate", "drain", 0.05)
+    scale = max(abs(i) for _, i in reference)
+    maximum = max(abs(ib - ia) / scale for (_, ia), (_, ib) in zip(reference, candidate, strict=True))
+    endpoint = abs(candidate[-1][1] / reference[-1][1] - 1)
+    report = {
+        "points": 51,
+        "max_full_scale_current_error": maximum,
+        "endpoint_relative_error": endpoint,
+        "opposite_current_sign_gate_V": [
+            vg for (vg, native), (_, measured) in zip(reference, candidate, strict=True)
+            if native * measured < 0
+        ],
+    }
+    (work / "comparison.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    if max(maximum, endpoint) > 0.02:
+        raise ValueError(f"SimpleMOS current error exceeds 2%: {report}")
+    return report
+
+
+def d5(launcher, work):
+    verify_fixture()
+    stage_d5_mesh(work)
+    reference, candidate, metrics = {}, {}, {}
+    kcl = []
+    failures = {}
+    template = (D5 / "sdevice_idvd.cmd.in").read_text(encoding="ascii")
+
+    def run_branch(gate):
+        key = f"Vg{gate}"
+        dest = work / key
+        dest.mkdir()
+        for name in ("ldmos.grd", "ldmos.dat"):
+            shutil.copyfile(work / name, dest / name)
+        shutil.copyfile(D5 / "sdevice_models.par", dest / "models.par")
+        shutil.copyfile(D5 / "data/transport_couples.csv", dest / "transport_couples.csv")
+        (dest / "numerics.json").write_text(json.dumps(d5_numerics(dest), indent=2), encoding="utf-8")
+        (dest / "idvd_des.cmd").write_text(template.replace("@GATE_V@", str(gate)), encoding="ascii")
+        return simulate(launcher, dest, "idvd_des.cmd", "curve_idvd.plt", ("--vela-config", "numerics.json"))
+
+    # The two cold starts use separate input, state, log and plot directories.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        branches = {gate: pool.submit(run_branch, gate) for gate in (4, 8)}
+    for gate, branch in branches.items():
+        key = f"Vg{gate}"
+        reference[key] = read_curve(D5 / "reference_curves" / f"vg{gate}.csv")
+        try:
+            rows = branch.result()
+        except RuntimeError as error:
+            failures[key] = str(error)
+            continue
+        candidate[key] = match_curve(rows, reference[key], "drain", "gate", gate)
+        # The existing D5 scorer compares magnitudes, so confirm the sign here.
+        if any(vd > 0 and expected * current <= 0
+               for (vd, expected), (_, current) in zip(reference[key], candidate[key], strict=True)):
+            failures[key] = "drain current sign differs from the reference at a nonzero bias"
+            continue
+        metrics[key] = curve_error(reference[key], candidate[key])
+        for row in rows:
+            currents = [row[name]["total_current_A_per_um"] for name in sorted(CONTACTS)]
+            kcl.append(100 * abs(math.fsum(currents)) / max(1e-30, *map(abs, currents)))
+    report_path = work / "comparison.json"
+    if failures:
+        metrics["failed_sweeps"] = failures
+        report_path.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+        raise RuntimeError("\n".join(f"{gate}: {error}" for gate, error in failures.items()))
+    metrics["gate_ratio_error_percent"] = ratio_error(reference, candidate)
+    metrics["max_normalized_kcl_percent"] = max(kcl)
+    metrics["verdict"] = verdict(metrics, "final")
+    report_path.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+    if metrics["verdict"]["status"] != "pass":
+        raise ValueError(f"Templates/LDMOS D5 comparison failed: {metrics['verdict']}")
+    return metrics
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("case", choices=("simplemos", "templates-ldmos"))
+    parser.add_argument("--launcher", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=f"{args.case}-", dir=output))
+    print(f"sd-sim comparison artifacts: {work}", flush=True)
+    func = simplemos if args.case == "simplemos" else d5
+    func(args.launcher.resolve(strict=True), work)
+
+
+if __name__ == "__main__":
+    main()

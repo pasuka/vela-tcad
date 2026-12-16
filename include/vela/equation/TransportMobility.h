@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vela/equation/SurfaceFields.h"
+#include "vela/equation/DrivingFields.h"
 #include "vela/equation/IalTransport.h"
 #include "vela/physics/DopingModel.h"
 #include "vela/physics/FieldMobility.h"
@@ -97,14 +98,15 @@ struct EdgeMobilityCarrierState {
 
 template <class ValueAt>
 inline Real localHighFieldMagnitude(const DeviceMesh& mesh, const Cell& cell,
-                                    ValueAt&& valueAt, Real fieldFactor)
+                                    ValueAt&& valueAt, Real fieldFactor,
+                                    const MobilityModelConfig* projectionConfig = nullptr)
 {
     bool valid = false;
     Real area = 0.;
     const Point2 gradient = cellScalarGradient(mesh, cell, std::forward<ValueAt>(valueAt), valid, area);
     if (!valid)
         throw std::invalid_argument("Cell-local high-field mobility requires a nondegenerate triangle.");
-    return gradient.norm() * fieldFactor;
+    return mobilityGradient(gradient, cell.id, projectionConfig).norm() * fieldFactor;
 }
 
 inline bool usesHighFieldMobility(const MobilityModelConfig& config)
@@ -146,7 +148,7 @@ inline Real cellHighFieldDrive(const MobilityModelConfig& config,
         throw std::invalid_argument("Cell-local high-field mobility requires nodal quasi-Fermi potentials.");
     return localHighFieldMagnitude(mesh, cell, [&](Index node) {
         return (*quasiFermi)(static_cast<Eigen::Index>(node));
-    }, config.surface.coordinateFieldFactor);
+    }, config.surface.coordinateFieldFactor, config.projectionFor(carrier == CarrierType::Electron));
 }
 
 // Derivatives of the plain PhuMob legacy endpoint average. Geometry weights
@@ -465,6 +467,8 @@ inline Real edgeMobility(const std::vector<std::vector<Index>>& edgeCells,
 
     const bool vertexMasetti = mobilityConfig && usesVertexSampledMasetti(*mobilityConfig);
     const bool boxMasetti = vertexMasetti && mobilityConfig->edgeAveraging == "element_box_masetti";
+    const bool carrierBox = mobilityConfig && mobilityConfig->projectsCarrier(carrier == CarrierType::Electron);
+    Real boxSum = 0.;
     Real sum = 0.0;
     Real boxWeight = 0.0;
     Index contributingCells = 0;
@@ -592,7 +596,15 @@ inline Real edgeMobility(const std::vector<std::vector<Index>>& edgeCells,
 
         sum += selectedMobility;
         ++contributingCells;
+        if (carrierBox) {
+            const Real weight = cellBoxEdgeCoefficient(mesh, c, edgeId);
+            boxWeight += weight;
+            boxSum += weight * selectedMobility;
+        }
     }
+    // Zero-measure edges can still have an external transport couple.
+    if (carrierBox && boxWeight > 0.)
+        return boxSum / boxWeight;
     if (boxMasetti)
         return boxWeight > 0.0 ? sum / boxWeight : 0.0;
     if (contributingCells == 0)

@@ -414,6 +414,7 @@ CoupledDDAssembler::CoupledDDAssembler(
             "without coupled impact ionization.");
     }
     highFieldMobilityEnabled_ = detail::usesHighFieldMobility(mobilityConfig_);
+    detail::prepareCarrierFieldProjectors(mobilityConfig_, mesh_, edgeCells_, cellMaterials_);
     if (usesMasettiElementHighField(mobilityConfig_)) {
         if (usesFermiDirac_ || impactIonizationEnabled_ || electronQuantumPotentialConfig_.enabled ||
             usesBvMethodsOperator())

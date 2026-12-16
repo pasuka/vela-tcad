@@ -302,6 +302,46 @@ TEST_CASE("Main population defaults remain scoped to BVMethods", "[legacy_popula
     CHECK(bv.populationMinimumDensity_cm3==1e-100);
 }
 
+TEST_CASE("Legacy field recovery changes only the protected tangent",
+          "[legacy_population][after_protection]")
+{
+    auto mesh = populationMesh();
+    MaterialDatabase db;
+    DopingModel doping(4);
+    for (Index i = 0; i < 4; ++i)
+        doping.setNodeDoping(i, 1e22, 0.);
+    auto config = newtonConfigFromJson({
+        {"state_variables", "potential_density"}, {"coupled_operator", "legacy"},
+        {"primary_variable_coordinates", "unit"}, {"line_search", false},
+        {"population_stopping_rule", "native_approx"},
+        {"population_derivative_recovery", "after_protection"},
+        {"carrier_statistics", {{"model","boltzmann"}}},
+        {"impact_ionization", "none"},
+        {"mobility", {{"model", "constant_field"}, {"jacobian_field_derivatives", true}}}
+    });
+    const std::unordered_map<std::string, Real> biases{{"source",0.},{"drain",.1}};
+    NewtonSolver solver(mesh, db, doping, biases, config);
+    const auto system = solver.makeArclengthSystem("drain");
+    REQUIRE(system.postProtectionDerivativeRecovery);
+    DDSolution state;
+    state.psi = VectorXd::LinSpaced(4, 0., .25);
+    state.phin = state.phip = VectorXd::Zero(4);
+    state.n = VectorXd::Constant(4, 1e22);
+    state.p = VectorXd::Constant(4, 1e10);
+    const auto x = solver.packArclengthState(state);
+    config.populationDerivativeRecovery = "full";
+    config.mobility.jacobianFieldDerivatives = false;
+    NewtonSolver fixed(mesh, db, doping, biases, config);
+    const auto reference = fixed.makeArclengthSystem("drain");
+    CHECK(system.residual(x, .1) == reference.residual(x, .1));
+    const SparseMatrixd tangent = system.protectedJacobian(x, .1);
+    CHECK(tangent.isApprox(reference.jacobian(x, .1)));
+    CHECK((system.jacobian(x,.1) - tangent).norm() > 0.);
+    const VectorXd columns = VectorXd::LinSpaced(x.size(), .5, 1.5);
+    CHECK(system.protectedJacobianInColumns(x, .1, columns).isApprox(
+        SparseMatrixd(tangent * columns.asDiagonal())));
+}
+
 TEST_CASE("Legacy Newton keeps its physical Jacobian for dilute populations",
           "[legacy_population][arclength]")
 {

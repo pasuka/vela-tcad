@@ -209,6 +209,26 @@ ArclengthSystem NewtonSolver::makeArclengthSystem(const std::string& activeConta
             system.bootstrapJacobian=[self,assembler,biasesAt](const VectorXd& x,Real v) {
                 return assembler->populationBootstrapJacobian(x,self->buildBoundaryConditions(*assembler,biasesAt(v)));
             };
+        } else if (cfg_.coupledOperator == "legacy" &&
+                   cfg_.populationDerivativeRecovery == "after_protection") {
+            // Change only the tangent after a protected population writeback.
+            // The residual and terminal current keep the full mobility law.
+            auto tangentConfig = cfg_;
+            tangentConfig.mobility.jacobianFieldDerivatives = false;
+            tangentConfig.populationDerivativeRecovery = "full";
+            const NewtonSolver tangentSolver(mesh_, matdb_, doping_, contactBiases_,
+                tangentConfig, fixedCharges_, sheetCharges_, contactSpecs_);
+            const auto tangent = tangentSolver.makeArclengthAssembler(referenceState);
+            system.postProtectionDerivativeRecovery = true;
+            system.protectedJacobian = [self, tangent, biasesAt](const VectorXd& x, Real v) {
+                return tangent->assembleJacobian(x, self->buildBoundaryConditions(*tangent, biasesAt(v)));
+            };
+            system.protectedJacobianInColumns = [jacobian = system.protectedJacobian](
+                const VectorXd& x, Real v, const VectorXd& columns) {
+                SparseMatrixd result = jacobian(x, v);
+                result = result * columns.asDiagonal();
+                return result;
+            };
         }
         const double vt=thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
         system.columnScales=[assembler,nodeCount,potentialScale,vt](const ArclengthState& state) {
@@ -541,7 +561,6 @@ NewtonSolver::DopingWellCurrent NewtonSolver::makeDopingWellCurrent(
         const Real net = doping_.netDoping(node);
         return (net > 0.0) - (net < 0.0);
     };
-    const int selectedPolarity = polarity(contact->node_ids.front());
     std::vector<std::vector<Index>> neighbors(mesh_.numNodes());
     for (const Cell& cell : mesh_.cells()) {
         const auto& material = matdb_.getMaterial(mesh_.getRegion(cell.region_id).material);
@@ -550,16 +569,26 @@ NewtonSolver::DopingWellCurrent NewtonSolver::makeDopingWellCurrent(
         for (std::size_t i = 0; i < cell.node_ids.size(); ++i) {
             const auto a = cell.node_ids[i];
             const auto b = cell.node_ids[(i + 1) % cell.node_ids.size()];
-            if (selectedPolarity && polarity(a) == selectedPolarity &&
-                polarity(b) == selectedPolarity) {
+            if (polarity(a) != 0 && polarity(a) == polarity(b)) {
                 neighbors[a].push_back(b);
                 neighbors[b].push_back(a);
             }
         }
     }
     std::vector<bool> well(mesh_.numNodes());
-    std::vector<Index> pending{contact->node_ids.front()};
-    well[pending.front()] = true;
+    // A shorted source/body contact can own several disconnected wells.
+    // Seed every contact vertex, but never traverse a junction. The union
+    // cancels flux between wells owned by this same terminal.
+    std::vector<Index> pending;
+    for (const Index node : contact->node_ids) {
+        if (polarity(node) == 0 || neighbors[node].empty())
+            throw std::invalid_argument("Doping-well contact requires doped semiconductor connectivity");
+        if (!well[node]) {
+            well[node] = true;
+            pending.push_back(node);
+        }
+    }
+    const auto seeds = pending.size();
     for (std::size_t i = 0; i < pending.size(); ++i) {
         for (const Index neighbor : neighbors[pending[i]]) {
             if (!well[neighbor]) {
@@ -568,10 +597,8 @@ NewtonSolver::DopingWellCurrent NewtonSolver::makeDopingWellCurrent(
             }
         }
     }
-    if (pending.size() <= contact->node_ids.size() ||
-        !std::all_of(contact->node_ids.begin(), contact->node_ids.end(),
-            [&](Index node) { return well[node]; }))
-        throw std::invalid_argument("Doping-well current requires one connected, single-polarity well");
+    if (pending.size() == seeds)
+        throw std::invalid_argument("Doping-well current requires interior semiconductor nodes");
     for (const auto& other : mesh_.contacts()) {
         if (other.name != contactName &&
             std::any_of(other.node_ids.begin(), other.node_ids.end(),

@@ -57,6 +57,41 @@ KCL 在结束后独立审计。完整曲线的工程/最终判据来自
 输出与性能文件保留在忽略的 `build/` 内。历史完整曲线资格与本次默认值验证
 分别记录于 [当前状态](../../../docs/validation/templates_ldmos_current_status.md)。
 
+## sd-sim CTest
+
+启用 `-DVELA_ENABLE_MOS_REFERENCE_CI=ON` 后，使用 SuiteSparse UMFPACK
+和 `sentaurus_u2022_12` 物理常数配置编译 `sd-sim`。用
+`ctest --test-dir <build> -R '^templates_ldmos_d5_idvd_sdevice$' --no-tests=error --output-on-failure`
+运行。此入口从零栅压、零漏压初始化，分别预扫到 4 V 和 8 V，
+然后对照各 31 个漏压点。漏压起步和上限沿用 linked 驱动的 2.5 mV
+和 0.2 V，增长系数为 1.35。适配脚本从冻结网格和掺杂生成 GRD/DAT，
+并通过显式数值选项加载相同的 AverageBox 传输权重。验收复用上述
+最终双曲线门限，输出位于 `<build>/mos-sdevice-reports`。
+
+此入口使用电势与浓度、Unit 缩放、全步 Newton、保正后下一轮省略迁移率导数
+和整阱端口电流。数值配置选择 `cell_material`、`average_intersection`、
+`material_local_box` 和 `box_partial_layer`。电子和空穴均使用边界切向投影与
+饱和后迁移率的盒法加权。接触单元按配置保留完整电场。Poisson 电荷和
+SRH/Auger 复合项分别选择材料局部盒体积分。原始 linked 输入和参考曲线保持不变。
+
+两支冷启动在独立目录中并行运行，各用一个 UMFPACK 线程。按 Newton 次数
+调步，外推失败时先用上一接受解在同一电压重试一次。该重试是本算例显式
+启用的 Vela 选项。核对 `stage*_newton_attempts.csv` 时，同电压的两次试算
+分别计入 Newton 开销，实际缩步才计作回退。保留 CMD 的 Fermi 统计映射。
+
+该算例显式启用 `stabilize_population_extrapolation`。金属栅预扫使用不同于
+上一接受态的外推初值时，首轮雅可比省略高场迁移率导数，残差仍使用完整
+迁移率。后续更新恢复原有的 `after_protection` 规则。漏压扫描从完整
+雅可比开始。两个阶段都可在外推停滞时提前退回上一接受态重试。初始化及
+重试均不使用这项首轮近似。这是 Vela 的数值策略，尚未通过逐轮矩阵对照
+确认 Sentaurus 是否采用相同的线性化方式。
+
+此前的仅电子 `electron_box_partial_layer` 对照在 Linux Release 环境
+直接运行本测试的 Python 驱动和 `sd-sim`，
+两支从冷启动到 40 V 均通过联合验收。漏压段各接受 223 点（含零偏），
+均无回退。与仓库参考曲线相比，4 V 和 8 V 栅压下的非零漏压最大电流
+相对差分别为 0.009754% 和 0.007373%。栅压预扫单独计数，8 V 分支有 3 次回退。
+
 ## 运行入口默认值同步
 
 `run_templates_ldmos_linked_d5.py` 与本 reference 入口均默认使用 UMFPACK、

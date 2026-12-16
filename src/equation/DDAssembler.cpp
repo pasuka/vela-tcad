@@ -164,6 +164,7 @@ DDAssembler::DDAssembler(const DeviceMesh&               mesh,
     if (mobilityConfig_.usesCellLocalHighField())
         mobilityConfig_.surface.coordinateFieldFactor =
             scaling_.enabled ? scaling_.fieldFromCoordinateDeltaFactor : 1.0;
+    detail::prepareCarrierFieldProjectors(mobilityConfig_, mesh_, edgeCells_, cellMaterials_);
     if (scaling_.poissonPerCellPermittivity)
         throw std::invalid_argument("per_cell Poisson permittivity is not supported by Gummel/DDAssembler");
     recombinationNodes_=detail::recombinationNodeMask(mesh_,cellMaterials_,recombinationConfig.activeMaterials);

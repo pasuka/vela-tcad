@@ -291,6 +291,7 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
     const std::vector<Material> cellMaterials =
         detail::buildCellMaterials(mesh_, matdb_, temperature_K);
     MobilityModelConfig evaluatedMobilityConfig = mobilityConfig_;
+    detail::prepareCarrierFieldProjectors(evaluatedMobilityConfig, mesh_, edgeCells_, cellMaterials);
     const bool masettiElementField = usesMasettiElementHighField(evaluatedMobilityConfig);
     if (masettiElementField)
         detail::updateElementHighFieldGeometry(evaluatedMobilityConfig, mesh_, edgeCells_, cellMaterials);
@@ -317,7 +318,7 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
                   ? solution.electronQuasiFermiReferenceAt(node) : 0.0; },
               [&](Index node) { return hasReferencedElectronQf
                   ? solution.phinIncrement(node) : solution.phin(node); },
-              fieldFactor)
+              fieldFactor, &evaluatedMobilityConfig)
         : std::vector<Real>{};
     const std::vector<Real> holeVectorMobilityFields = vectorQfMobility
         ? detail::cellReferencedHighFieldMagnitudes(
@@ -326,7 +327,7 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
                   ? solution.holeQuasiFermiReferenceAt(node) : 0.0; },
               [&](Index node) { return hasReferencedHoleQf
                   ? solution.phipIncrement(node) : solution.phip(node); },
-              fieldFactor)
+              fieldFactor, evaluatedMobilityConfig.projectionFor(false))
         : std::vector<Real>{};
     const std::function<Real(Index)> electronCellDrive =
         [&](Index cell) { return electronVectorMobilityFields[cell]; };

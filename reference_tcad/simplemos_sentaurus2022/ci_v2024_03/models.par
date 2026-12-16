@@ -1,0 +1,146 @@
+Material="Silicon" {
+Epsilon {
+ epsilon	= 11.7
+}
+Bandgap {
+ Chi0	= 4.05
+ Bgn2Chi	= 0.5
+ Eg0	= 1.16964
+ dEg0(Bennett)	= 0.0000e+00
+ dEg0(Slotboom)	= -4.7950e-03
+ dEg0(OldSlotboom)	= -1.5950e-02
+ dEg0(delAlamo)	= -1.4070e-02
+ alpha	= 4.7300e-04
+ beta	= 6.3600e+02
+ alpha2	= 0.0000e+00
+ beta2	= 0.0000e+00
+ EgMin	= 0.0000e+00
+ dEgMin	= 0.01
+ Tpar	= 0.0000e+00
+ FermiVelocity	= -1.0000e+00
+ CNTdiameter	= -1.0000e+00
+}
+OldSlotboom {
+ Ebgn	= 9.0000e-03
+ Nref	= 1.0000e+17
+ C	= 0.5
+}
+eDOSMass {
+ Formula	= 1
+ a	= 0.1905
+ ml	= 0.9163
+ mm	= 0.0000e+00
+}
+hDOSMass {
+ Formula	= 1
+ a	= 0.443587
+ b	= 0.003609528
+ c	= 0.0001173515
+ d	= 1.263218e-06
+ e	= 3.025581e-09
+ f	= 0.004683382
+ g	= 0.0002286895
+ h	= 7.469271e-07
+ i	= 1.727481e-09
+ mm	= 0
+}
+ConstantMobility {
+ mumax	= 1.4170e+03 ,	4.7050e+02
+ Exponent	= 2.5 ,	2.2
+ mutunnel	= 0.05 ,	0.05
+}
+PhuMob {
+ mumax_As  	= 1.4170e+03
+ mumin_As  	= 52.2
+ theta_As  	= 2.285
+ n_ref_As  	= 9.6800e+16
+ alpha_As  	= 0.68
+ mumax_P  	= 1.4140e+03
+ mumin_P  	= 68.5
+ theta_P  	= 2.285
+ n_ref_P  	= 9.2000e+16
+ alpha_P  	= 0.711
+ mumax_B   	= 4.7050e+02
+ mumin_B   	= 44.9
+ theta_B   	= 2.247
+ n_ref_B   	= 2.2300e+17
+ alpha_B   	= 0.719
+ nref_D    	= 4.0000e+20
+ nref_A    	= 7.2000e+20
+ cref_D    	= 0.21
+ cref_A    	= 0.5
+ me_over_m0	= 1
+ mh_over_m0	= 1.258
+ f_CW      	= 2.459
+ f_BH      	= 3.828
+ f_e       	= 1
+ f_h       	= 1
+}
+EnormalDependence {
+ B	= 4.7500e+07 ,	9.9250e+06
+ C	= 5.8000e+02 ,	2.9470e+03
+ N0	= 1 ,	1
+ N2	= 1 ,	1
+ lambda	= 0.125 ,	0.0317
+ k	= 1 ,	1
+ delta	= 5.8200e+14 ,	2.0546e+14
+ A	= 2 ,	2
+ alpha	= 0.0000e+00 ,	0.0000e+00
+ aother	= 0.0000e+00 ,	0.0000e+00
+ N1	= 1 ,	1
+ nu	= 1 ,	1
+ eta	= 5.8200e+30 ,	2.0546e+30
+ l_crit	= 1.0000e-06 ,	1.0000e-06
+ a_ac	= 1 ,	1
+ a_sr	= 1 ,	1
+}
+HighFieldDependence {
+ beta0	= 1.109 ,	1.213
+ betaexp	= 0.66 ,	0.17
+ alpha	= 0.0000e+00 ,	0.0000e+00
+ K_dT	= 0.2 ,	0.2
+ E0_TrEf	= 4.0000e+03 ,	4.0000e+03
+ Ksmooth_TrEf	= 1 ,	1
+ Vsat_Formula	= 1 ,	1
+ vsat0	= 1.0700e+07 ,	8.3700e+06
+ vsatexp	= 0.87 ,	0.52
+ ku	= 1 ,	1
+ kv	= 1 ,	1
+}
+}
+Material="Oxide" {
+Epsilon {
+ epsilon	= 3.9
+}
+Bandgap {
+ Chi0	= 0.9
+ Eg0	= 9
+ alpha	= 0.0000e+00
+ beta	= 0.0000e+00
+ alpha2	= 0.0000e+00
+ beta2	= 0.0000e+00
+ EgMin	= -1.0000e+01
+ dEgMin	= 0.0000e+00
+ Tpar	= 0.0000e+00
+ FermiVelocity	= -1.0000e+00
+ CNTdiameter	= -1.0000e+00
+}
+}
+Material="Nitride" {
+Epsilon {
+ epsilon	= 7.5
+}
+Bandgap {
+ Chi0	= 1.9
+ Eg0	= 5
+ alpha	= 0.0000e+00
+ beta	= 0.0000e+00
+ alpha2	= 0.0000e+00
+ beta2	= 0.0000e+00
+ EgMin	= -1.0000e+01
+ dEgMin	= 0.0000e+00
+ Tpar	= 0.0000e+00
+ FermiVelocity	= -1.0000e+00
+ CNTdiameter	= -1.0000e+00
+}
+}

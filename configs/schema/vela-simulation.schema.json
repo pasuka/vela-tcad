@@ -214,6 +214,18 @@
               "population_sg_current": {"const": "quasi_fermi"}},
              "anyOf": [
                {"properties": {"population_derivative_recovery": {"const": "full"}}},
+               {"required": ["population_derivative_recovery", "primary_variable_coordinates", "line_search",
+                             "mobility", "impact_ionization"], "properties": {
+                 "population_derivative_recovery": {"const": "after_protection"},
+                 "primary_variable_coordinates": {"const": "unit"},
+                 "arithmetic_precision": {"const": "double"},
+                 "line_search": {"const": false},
+                 "bank_rose": {"anyOf": [{"const": false}, {"type": "object", "properties": {"enabled": {"const": false}}}]},
+                 "electron_quantum_potential": {"properties": {"enabled": {"const": false}}},
+                 "population_update": {"properties": {"protection": {"const": "local_nonpositive"}}},
+                 "mobility": {"required": ["model", "jacobian_field_derivatives"], "properties": {
+                   "model": {"const": "constant_field"}, "jacobian_field_derivatives": {"const": true}}},
+                 "impact_ionization": {"required": ["model"], "properties": {"model": {"const": "none"}}}}},
                {"required": ["extended80_stage_profile", "arithmetic_precision", "require_end_to_end_precision",
                              "population_derivative_recovery", "population_update"], "properties": {
                  "extended80_stage_profile": {"enum": ["slot_population_bvds_v1", "sti_population_bv_v1"]},
@@ -543,7 +555,8 @@
                 "mode": {"enum": ["none", "constant", "linear", "secant", "boltzmann_log_secant"]},
                 "fields": {"type": "array", "items": {"enum": ["psi", "phin", "phip"]}},
                 "max_extrapolation_ratio": {"type": "number", "minimum": 1},
-                "retry_from_accepted_on_failure": {"type": "boolean", "default": false}
+                "retry_from_accepted_on_failure": {"type": "boolean", "default": false},
+                "stabilize_population_extrapolation": {"type": "boolean", "default": false}
               }
             }
           }
@@ -559,7 +572,7 @@
           "type": "string"
         },
         "doping_well_current": {
-          "description": "Use the selected ohmic contact's connected doping well for DC current and the coupled load line.",
+          "description": "Integrate each ohmic terminal over its connected doping wells, including shorted opposite-polarity wells. Also report direct contact currents.",
           "type": "boolean",
           "default": false
         },

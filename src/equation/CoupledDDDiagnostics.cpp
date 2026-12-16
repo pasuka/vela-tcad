@@ -1260,7 +1260,7 @@ CoupledDDAssembler::transportEdgeJacobianDiagnostics(
                                 : holeQuasiFermiReferenceAt(node);
                             return referencedValueRelativeTo(reference,
                                 x(qfpOffset + node) * potentialScale, qfpReference);
-                        }, fieldFactor);
+                        }, fieldFactor, mobilityConfig_.projectionFor(electron));
                 };
                 const detail::EdgeMobilityCarrierState populations{
                     localN(i), localN(j), localP(i), localP(j),

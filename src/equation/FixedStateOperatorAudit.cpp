@@ -203,6 +203,7 @@ FixedStateOperatorAuditResult evaluateFixedStateOperators(
         config.bandgapNarrowing, thermalVoltage);
     const auto& edgeCells = detail::buildEdgeCellMap(mesh);
     MobilityModelConfig mobilityConfig = config.mobility;
+    detail::prepareCarrierFieldProjectors(mobilityConfig, mesh, edgeCells, cellMaterials);
     if (isSurfaceMobilityModel(mobilityConfig)) {
         detail::updateSurfaceMobilityCellGeometry(
             mobilityConfig, mesh, edgeCells, state.psi,

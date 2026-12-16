@@ -907,6 +907,95 @@ Real csvReal(const std::vector<std::string>& row, std::size_t column)
     return std::stod(row.at(column));
 }
 
+TEST_CASE("Frozen population replay retains the effective-band Fermi current law",
+          "[dc_sweep][frozen_state][current]")
+{
+    const auto dir = makeUniqueSweepDir();
+    std::filesystem::create_directories(dir);
+    const ScopedDirectoryCleanup cleanup{dir};
+    const auto meshPath = writePNMesh(dir);
+    const auto statePath = dir / "fermi.h5";
+    const auto mesh = JsonMeshReader{}.read(meshPath.string());
+    DDSolution seed;
+    seed.stateVariables = "potential_density";
+    seed.psi = VectorXd::LinSpaced(4, 0., 0.12);
+    seed.n = VectorXd::LinSpaced(4, 1.e24, 3.e25);
+    seed.p = VectorXd::Constant(4, 1.e14);
+    // A uniform QF must give exactly zero effective-band SG flux even
+    // when the deliberately frozen density and potential vary.
+    seed.phin = seed.phip = VectorXd::Zero(4);
+    writeStateArchive(statePath, archiveDDSolution(seed, {{"mode","dd"},
+        {"mesh_sha256",stateMeshIdentity(mesh)},{"potential_origin_V",0.}}));
+    const auto cfg = writeSweepConfig(dir, meshPath, dir/"fermi.csv",
+        {{"stop",0.}, {"write_vtk",false}, {"initial_state_file",statePath.string()},
+         {"frozen_state_compute_current",true}},
+        {{"method","frozen_state"}, {"coupled_operator","legacy"},
+         {"state_variables","potential_density"}, {"impact_ionization","none"},
+         {"carrier_statistics",{{"model","fermi_dirac_joyce_dixon"},{"transport","effective_band_sg"}}},
+         {"bandgap_narrowing",{{"model","old_slotboom"},{"fermi_statistics_correction",true}}}});
+    DCSweep sweep;
+    const auto result = sweep.runWithResult(cfg.string());
+    REQUIRE(result.points.size() == 1);
+    REQUIRE(result.points.front().converged);
+    REQUIRE(result.points.front().totalCurrent == 0.);
+}
+
+TEST_CASE("Frozen sweep publishes both well and direct currents for every terminal",
+          "[dc_sweep][doping_well_current][terminal_balance]")
+{
+    const auto dir = makeUniqueSweepDir();
+    const ScopedDirectoryCleanup cleanup{dir};
+    std::filesystem::create_directories(dir);
+    const auto path = writePNMeshMicrometers(dir);
+    auto grid = nlohmann::json::parse(std::ifstream(path));
+    grid["contacts"][0]["node_ids"] = {0};
+    grid["contacts"][1]["node_ids"] = {1};
+    std::ofstream(path) << grid.dump();
+    const UnitScalingConfig scaling(UnitScalingMode::UnitScaling);
+    const auto mesh = JsonMeshReader{}.read(path.string(), scaling);
+    DDSolution state;
+    state.stateVariables = "potential_density";
+    state.psi = VectorXd::LinSpaced(4, 0., .12);
+    // Both contacts are grounded. Only the interior QF values differ.
+    state.phin = state.phip = (VectorXd(4) << 0., 0., .007, .01).finished();
+    state.n = VectorXd::LinSpaced(4, 1.e14, 1.e16);
+    state.p = VectorXd::Constant(4, 1.e8);
+    writeStateArchive(dir/"state.h5", archiveDDSolution(state, {{"mode","dd"},
+        {"mesh_sha256",stateMeshIdentity(mesh, scaling)},{"potential_origin_V",0.}}, scaling));
+    const auto file = writeUnitScalingSweepConfig(dir, path, dir/"out.csv", {
+        {"stop",0.}, {"write_vtk",false}, {"initial_state_file",(dir/"state.h5").string()},
+        {"frozen_state_compute_current",true}, {"csv_all_contacts",true},
+        {"doping_well_current",true},
+        {"diagnostics",{{"terminal_balance",{{"enabled",true},{"contacts",{"anode","cathode"}},
+            {"csv_file",(dir/"balance.csv").string()}}}}}},
+        {{"method","frozen_state"}, {"coupled_operator","legacy"},
+         {"state_variables","potential_density"}, {"impact_ionization","none"},
+         {"carrier_statistics",{{"model","boltzmann"}}}});
+    auto cfg = nlohmann::json::parse(std::ifstream(file));
+    cfg["node_doping_file"] = "doping.csv";
+    writeNodeDopingCsv(dir/"doping.csv", {{0,0.,1.e17},{1,1.e17,0.},{2,1.e17,0.},{3,0.,1.e17}});
+    std::ofstream(file) << cfg.dump();
+    const auto result = DCSweep{}.runWithResult(file.string());
+    REQUIRE(result.points.size() == 1);
+    INFO(result.points[0].failureReason << " " << result.points[0].validationDiagnostics);
+    REQUIRE(result.points[0].converged);
+    const auto rows = readCsvRows(dir/"out.csv");
+    const auto balance = readCsvRows(dir/"balance.csv");
+    REQUIRE(rows.size() == 2);
+    REQUIRE(balance.size() == 3);
+    const auto value = [&](const std::string& key) {
+        return csvReal(rows[1], csvColumnIndex(rows[0], key + "_total_A_per_um"));
+    };
+    CHECK(value("contact_anode") == value("current"));
+    CHECK(value("contact_cathode") == Catch::Approx(-value("current")));
+    CHECK(value("contact_cathode_direct") != value("contact_cathode"));
+    for (std::size_t i = 1; i < balance.size(); ++i) {
+        const auto name = balance[i].at(csvColumnIndex(balance[0], "contact"));
+        CHECK(value("contact_" + name) == csvReal(balance[i], csvColumnIndex(balance[0], "current_total_A_per_um")));
+        CHECK(value("contact_" + name + "_direct") == csvReal(balance[i], csvColumnIndex(balance[0], "direct_current_total_A_per_um")));
+    }
+}
+
 TEST_CASE("DCSweep: external resistor records a closed inner/outer load line",
           "[dc_sweep][external_circuit][integration]")
 {
@@ -5322,6 +5411,51 @@ TEST_CASE("DCSweep explicit targets preserve intermediate predictor history",
     const auto initial = csvColumnIndex(implicit.front(), "initial_state_hash");
     const auto parent = csvColumnIndex(implicit.front(), "parent_state_hash");
     REQUIRE(implicit[3][initial] != implicit[3][parent]);
+}
+
+TEST_CASE("DCSweep retries an extrapolated failure once at the same voltage before cutting back",
+          "[dc_sweep][continuation][predictor][retry]")
+{
+    const auto dir = makeUniqueSweepDir();
+    const ScopedDirectoryCleanup cleanup{dir};
+    std::filesystem::create_directories(dir);
+    const auto mesh = writePNMeshWithInterior(dir);
+    for (bool retry : {false, true}) {
+        CAPTURE(retry);
+        const auto trace = dir / (retry ? "retry.csv" : "default.csv");
+        // The jump guard permits the first small step, then rejects both
+        // seeds at the second point, independent of nonlinear convergence.
+        nlohmann::json settings = {
+            {"start", 0.}, {"stop", .04}, {"step", .04}, {"initial_step", .001},
+            {"max_step", .04}, {"min_step", .001}, {"growth_factor", 40.},
+            {"max_retries", 0}, {"stop_on_failure", true}, {"write_vtk", false},
+            {"continuation", {
+                {"predictor", {{"mode", "linear"}}},
+                {"branch_acceptance", {{"psi_phin_jump", true}, {"max_psi_phin_jump_V", .005}}}
+            }},
+            {"diagnostics", {{"newton_history", {
+                {"enabled", true}, {"attempts_csv_file", trace.string()}}}}}
+        };
+        if (retry)
+            settings["continuation"]["predictor"]["retry_from_accepted_on_failure"] = true;
+        const auto path = writeSweepConfig(dir, mesh, dir / "sweep.csv", settings,
+            {{"method", "newton"}, {"max_iter", 80}, {"verbose", false}});
+        const auto result = DCSweep().runWithResult(path.string());
+        const auto rows = readCsvRows(trace);
+        REQUIRE(rows.size() == (retry ? 5 : 4));
+        const auto col = [&](const char* name) { return csvColumnIndex(rows.front(), name); };
+        REQUIRE(rows[2][col("status")] == "accepted");
+        REQUIRE(rows[3][col("status")] == "rejected");
+        REQUIRE_FALSE(rows[3][col("predictor_state_hash")].empty());
+        if (retry) {
+            CHECK(rows[4][col("actual_target_bias_V")] == rows[3][col("actual_target_bias_V")]);
+            CHECK(rows[4][col("initial_state_hash")] == rows[3][col("parent_state_hash")]);
+            CHECK(rows[4][col("predictor_state_hash")].empty());
+            CHECK(rows[4][col("retry_number")] == "0");
+            CHECK(rows[4][col("status")] == "rejected");
+        }
+        REQUIRE_FALSE(result.points.back().converged);
+    }
 }
 
 TEST_CASE("DCSweep legacy predictor is equivalent to the canonical JSON field",

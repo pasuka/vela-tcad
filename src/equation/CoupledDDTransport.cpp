@@ -106,13 +106,14 @@ CoupledDDAssembler::TransportState::TransportState(
 
     if (dd.vectorQfMobilityEnabled_) {
         const auto cellFields = [&](bool replaced, const VectorXd& physical, int offset, auto reference) {
+            const auto* projectionConfig = dd.mobilityConfig_.projectionFor(offset == dd.phinOffset());
             if (replaced)
                 return detail::cellHighFieldMagnitudes(detail::computeCellScalarGradientCache(
-                    dd.mesh_, [&](Index i) { return physical(i); }), fieldFactor);
+                    dd.mesh_, [&](Index i) { return physical(i); }), fieldFactor, projectionConfig);
             // Keep the packed increment in the configured arithmetic precision.
             return detail::cellReferencedHighFieldMagnitudes(dd.mesh_, reference,
                 [&](Index i) { return static_cast<ArithmeticReal>(x(offset + i)) * potentialScale; },
-                fieldFactor);
+                fieldFactor, projectionConfig);
         };
         electronCellFields = cellFields(replaceN, phin, dd.phinOffset(),
             [&](Index i) { return dd.electronQuasiFermiReferenceAt(i); });

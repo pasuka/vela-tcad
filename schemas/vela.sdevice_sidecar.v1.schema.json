@@ -13,7 +13,7 @@
   "properties": {
     "schema": {"const": "vela.sdevice_sidecar.v1"},
     "high_field_gradient_discretization": {
-      "enum": ["edge_projection", "transport_cell_vector", "element_box_vertex", "element_box_cell"],
+      "enum": ["edge_projection", "transport_cell_vector", "element_box_vertex", "element_box_cell", "element_vertex_partial_layer", "electron_box_partial_layer", "box_partial_layer"],
       "description": "Numerical recovery of an active high-field mobility GradQuasiFermi drive. Sets only solver.mobility.high_field_gradient_discretization; models and coefficients remain owned by cmd/par."
     },
     "avalanche_current_support_profile": {
@@ -95,7 +95,13 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "edge_averaging": {"enum": ["auto", "legacy", "element_box", "element_box_masetti"]},
+            "edge_averaging": {"enum": ["auto", "legacy", "element_box", "element_box_phumob", "element_box_masetti"]},
+            "surface": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["discretization"],
+              "properties": {"discretization": {"const": "element_distance_gradient"}}
+            },
             "contact_electric_field_fallback": {"type": "boolean"},
             "jacobian_field_derivatives": {"type": "boolean"},
             "prepare_box_masetti_lombardi": {"type": "boolean"}
@@ -154,7 +160,7 @@
       "description": "Numerical diagnostics, explicit basic-state output selection and external-circuit solver controls only; physical resistance, electrodes, goals, step schedule and output names remain owned by cmd.",
       "anyOf": [{"required": ["diagnostics"]}, {"required": ["external_circuit"]},
                 {"required": ["voltage_to_current"]}, {"required": ["vtk_fields"]},
-                {"required": ["continuation"]}],
+                {"required": ["continuation"]}, {"required": ["doping_well_current"]}],
       "additionalProperties": false,
       "properties": {
         "vtk_fields": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["ElectrostaticPotential", "eDensity", "hDensity", "SpaceCharge", "DopingConcentration"]}, "description": "Explicit basic-state Plot projection, logged with W207. Does not change the CMD, physics, stop rules or output names; omitted fields are not qualified as exported."},
@@ -167,12 +173,13 @@
           "properties": {
             "predictor": {
               "type": "object",
-              "required": ["mode"],
+              "anyOf": [{"required": ["mode"]}, {"required": ["retry_from_accepted_on_failure"]}],
               "additionalProperties": false,
               "properties": {
                 "mode": {"const": "boltzmann_log_secant"},
                 "max_extrapolation_ratio": {"type": "number", "minimum": 1},
-                "retry_from_accepted_on_failure": {"type": "boolean"}
+                "retry_from_accepted_on_failure": {"type": "boolean"},
+                "stabilize_population_extrapolation": {"type": "boolean"}
               }
             }
           }

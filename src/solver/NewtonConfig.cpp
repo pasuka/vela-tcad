@@ -209,8 +209,13 @@ void validatePopulationNumerics(const NewtonConfig& c)
     reject(c.splitDDState ||
         (c.electronQuantumPotential.enabled && c.electronQuantumPotential.couplingMode != "monolithic_box"),
         "split or quantum state formulations");
+    const bool legacyFieldRecovery = c.populationDerivativeRecovery == "after_protection" &&
+        c.mobility.model == "constant_field" && c.mobility.jacobianFieldDerivatives &&
+        c.impactIonization.model == "none" && c.primaryVariableCoordinates == "unit" &&
+        c.populationUpdate.protection == "local_nonpositive" && !c.lineSearch &&
+        !c.bankRose.enabled && !c.electronQuantumPotential.enabled;
     reject(c.coupledOperator=="legacy" && (c.populationSgCurrent!="quasi_fermi" ||
-        c.populationDerivativeRecovery!="full"), "BVMethods-only SG or derivative recovery");
+        (c.populationDerivativeRecovery!="full" && !legacyFieldRecovery)), "unsupported legacy SG or derivative recovery");
     reject(c.poissonResidualPrecision!="double" || c.populationStepFraction!=0.,
         "QF Poisson arithmetic or QF population-step control");
     reject(c.bankRose.enabled && (c.coupledOperator != "legacy" ||

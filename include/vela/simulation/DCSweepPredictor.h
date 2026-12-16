@@ -57,7 +57,8 @@ inline std::optional<std::string> configuredDCSweepPredictorMode(const nlohmann:
         throw std::invalid_argument("DCSweep: sweep.continuation.predictor must be an object.");
     for (const auto& item : predictor.items()) {
         const auto& key = item.key();
-        if (key != "mode" && key != "fields" && key != "max_extrapolation_ratio")
+        if (key != "mode" && key != "fields" && key != "max_extrapolation_ratio" &&
+            key != "retry_from_accepted_on_failure" && key != "stabilize_population_extrapolation")
             throw std::invalid_argument("DCSweep: unknown sweep.continuation.predictor field: " + key);
     }
     if (predictor.contains("mode") && !predictor.at("mode").is_string())

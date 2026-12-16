@@ -399,24 +399,15 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             runtimeLogInfo(message.str());
         }
     };
-    const Real temperature_K = (solverMethod == SolverMethod::Newton ||
-                                solverMethod == SolverMethod::PoissonOnly ||
-                                solverMethod == SolverMethod::GummelNewton || frozenLegacyPopulation)
-        ? newton.temperature_K
-        : gummel.temperature_K;
+    const bool useNewtonPhysics = solverMethod == SolverMethod::Newton ||
+        solverMethod == SolverMethod::PoissonOnly ||
+        solverMethod == SolverMethod::GummelNewton || frozenLegacyPopulation;
+    const Real temperature_K = useNewtonPhysics ? newton.temperature_K : gummel.temperature_K;
     const Real sweepThermalVoltage = thermalVoltageForInputs(temperature_K, scalingRefs);
     const CarrierStatisticsConfig sweepCarrierStatistics =
-        (solverMethod == SolverMethod::Newton ||
-         solverMethod == SolverMethod::PoissonOnly ||
-         solverMethod == SolverMethod::GummelNewton)
-        ? newton.carrierStatistics
-        : gummel.carrierStatistics;
+        useNewtonPhysics ? newton.carrierStatistics : gummel.carrierStatistics;
     const DensityGradientQuantumPotentialConfig sweepQuantumPotential =
-        (solverMethod == SolverMethod::Newton ||
-         solverMethod == SolverMethod::PoissonOnly ||
-         solverMethod == SolverMethod::GummelNewton)
-        ? newton.electronQuantumPotential
-        : DensityGradientQuantumPotentialConfig{};
+        useNewtonPhysics ? newton.electronQuantumPotential : DensityGradientQuantumPotentialConfig{};
     if (sweep.initialization.mode == "poisson_block") {
         initializationNewton = newtonConfigFromJson(solverCfg, scaling);
         initializationNewton->unitScalingRefs = scalingRefs;
@@ -479,9 +470,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
     RecombinationModelConfig sweepRecombinationConfig;
     BandgapNarrowingConfig sweepBgnConfig;
     ImpactIonizationModelConfig sweepImpactIonizationConfig;
-    if (solverMethod == SolverMethod::Newton ||
-        solverMethod == SolverMethod::PoissonOnly ||
-        solverMethod == SolverMethod::GummelNewton) {
+    if (useNewtonPhysics) {
         sweepRecombinationConfig = newton.sourceConfig();
         sweepBgnConfig = newton.bandgapNarrowing;
         sweepImpactIonizationConfig = newton.impactIonization;
@@ -624,7 +613,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                                   ddScaling, sweepBgnConfig, sweepCarrierStatistics,
                                   sweepQuantumPotential);
     std::optional<NewtonSolver> wellOutputSolver;
-    if (sweep.dopingWellCurrent && !sweep.externalResistor.enabled)
+    if (sweep.dopingWellCurrent)
         wellOutputSolver.emplace(mesh, matdb, doping, baseBiases, newton,
             fixedChargeSpecs, sheetChargeSpecs, contactSpecs);
     CoupledDDAssembler terminalCurrentResidualAssembler(
@@ -797,6 +786,9 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             header.push_back("contact_" + contact.name + "_electron_A_per_um");
             header.push_back("contact_" + contact.name + "_hole_A_per_um");
             header.push_back("contact_" + contact.name + "_total_A_per_um");
+            if (sweep.dopingWellCurrent)
+                for (const char* part : {"electron", "hole", "total"})
+                    header.push_back("contact_" + contact.name + "_direct_" + part + "_A_per_um");
         }
     }
     const bool ionizationStopEnabled = sweep.diagnostics.pathIonizationIntegrals.enabled &&
@@ -885,6 +877,9 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             diagHeader.push_back("current_hole_long_double_reference_A_per_um");
             diagHeader.push_back("current_total_long_double_reference_A_per_um");
         }
+        if (sweep.dopingWellCurrent)
+            for (const char* part : {"electron", "hole", "total"})
+                diagHeader.push_back(std::string("direct_current_") + part + "_A_per_um");
         diagHeader.push_back("converged");
         diagHeader.push_back("solver_method");
         diagHeader.push_back("gummel_iterations");
@@ -1824,7 +1819,12 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
 
         DDSolution predicted = biasHistory.predict(
             sweep.continuation.predictor, *initial, voltage, retryCount, predictorLowDensityLimit);
-        SolvePointAttempt attempt = device.solvePoint(voltage, &predicted, false);
+        const auto& predictor = sweep.continuation.predictor;
+        const bool stabilize = predictor.stabilizePopulationExtrapolation &&
+            predictor.retryFromAcceptedOnFailure && detail::dcsweepModeExtrapolates(predictor.mode) &&
+            newton.coupledOperator == "legacy" && newton.populationDerivativeRecovery == "after_protection" &&
+            ddSolutionStateHash(predicted) != ddSolutionStateHash(*initial);
+        SolvePointAttempt attempt = device.solvePoint(voltage, &predicted, false, stabilize);
         if (sweep.diagnostics.contactCurrentQfFloor.enabled &&
             allowContactCurrentQfFloorCapture) {
             attempt.contactCurrentOverrides =
@@ -2190,6 +2190,32 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             }
             return it->second;
         };
+        std::optional<VectorXd> wellState;
+        std::unordered_map<std::string, ContactCurrentResult> wellByContact;
+        auto terminalForContact = [&](const std::string& name,
+                                      const ContactCurrentResult& direct) -> ContactCurrentResult {
+            const auto spec = contactSpecs.find(name);
+            if (!wellOutputSolver || (spec != contactSpecs.end() &&
+                spec->second.type != ContactType::Ohmic))
+                return direct;
+            if (auto it = wellByContact.find(name); it != wellByContact.end())
+                return it->second;
+            auto components = name == sweep.currentContact ? attempt.wellCurrents : std::nullopt;
+            if (!components) {
+                if (name == sweep.currentContact && sweep.externalResistor.enabled)
+                    throw std::logic_error("Accepted point is missing its doping-well current");
+                if (!wellState)
+                    wellState = wellOutputSolver->packArclengthState(sol, &sol);
+                const auto well = wellOutputSolver->makeDopingWellCurrent(
+                    name, ddScaling.currentDensityLineIntegralFactor, &sol);
+                components = well.components(*wellState);
+            }
+            const Real na = std::numeric_limits<Real>::quiet_NaN();
+            const ContactCurrentResult result{(*components)[0], na, na, (*components)[1],
+                                              na, na, (*components)[2]};
+            wellByContact.emplace(name, result);
+            return result;
+        };
         if (converged && solverMethod != SolverMethod::PoissonOnly &&
             (solverMethod != SolverMethod::FrozenState ||
              sweep.frozenStateComputeCurrent)) {
@@ -2206,17 +2232,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             if (sweep.dopingWellCurrent) {
                 directCurrent = std::array<Real, 3>{
                     current.electronCurrent, current.holeCurrent, current.totalCurrent};
-                auto wellCurrents = attempt.wellCurrents;
-                if (!wellCurrents && wellOutputSolver) {
-                    const auto well = wellOutputSolver->makeDopingWellCurrent(
-                        sweep.currentContact, ddScaling.currentDensityLineIntegralFactor, &sol);
-                    wellCurrents = well.components(wellOutputSolver->packArclengthState(sol, &sol));
-                }
-                if (!wellCurrents)
-                    throw std::logic_error("Accepted point is missing its doping-well current");
-                const Real unavailable = std::numeric_limits<Real>::quiet_NaN();
-                current = {(*wellCurrents)[0], unavailable, unavailable,
-                           (*wellCurrents)[1], unavailable, unavailable, (*wellCurrents)[2]};
+                current = terminalForContact(sweep.currentContact, current);
             }
         }
 
@@ -2398,7 +2414,9 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 const ContactCurrentResult contactResult =
                     contact.name == sweep.currentContact
                         ? current
-                        : recordContactCurrent.compute(sol, contact.name);
+                        : sweep.dopingWellCurrent
+                            ? terminalForContact(contact.name, detailedForContact(contact.name).totals)
+                            : recordContactCurrent.compute(sol, contact.name);
                 point.contactCurrents.emplace_back(
                     contact.name,
                     std::array<Real, 3>{contactResult.electronCurrent, contactResult.holeCurrent,
@@ -3398,6 +3416,15 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 }
                 for (const Real value : values)
                     row.push_back(formatReal(currentPerInternalDepthToAPerUm(sweep.scaling, value)));
+                if (sweep.dopingWellCurrent) {
+                    if (currentsAvailable) {
+                        const auto& direct = detailedForContact(contactName).totals;
+                        for (Real value : {direct.electronCurrent, direct.holeCurrent, direct.totalCurrent})
+                            row.push_back(formatReal(currentPerInternalDepthToAPerUm(sweep.scaling, value)));
+                    } else {
+                        row.insert(row.end(), 3, "");
+                    }
+                }
             }
         }
         if (ionizationStopEnabled) {
@@ -3546,8 +3573,8 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
         if (converged && terminalBalanceCsv != nullptr) {
             const std::size_t pointIndex = points.size();
             for (const std::string& contactName : terminalBalanceContacts) {
-                const ContactCurrentResult& terminalCurrent =
-                    detailedForContact(contactName).totals;
+                const auto& direct = detailedForContact(contactName).totals;
+                const auto terminalCurrent = terminalForContact(contactName, direct);
                 const ContactCurrentPrecisionDiagnostic& precision =
                     detailedForContact(contactName).precision;
                 const Real electronMinusHole =
@@ -3583,6 +3610,9 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                     diagRow.push_back(formatReal(currentPerInternalDepthToAPerUm(sweep.scaling, precision.holeCurrentLongDoubleReference)));
                     diagRow.push_back(formatReal(currentPerInternalDepthToAPerUm(sweep.scaling, precision.totalCurrentLongDoubleReference)));
                 }
+                if (sweep.dopingWellCurrent)
+                    for (Real value : {direct.electronCurrent, direct.holeCurrent, direct.totalCurrent})
+                        diagRow.push_back(formatReal(currentPerInternalDepthToAPerUm(sweep.scaling, value)));
                 diagRow.push_back(point.converged ? "1" : "0");
                 diagRow.push_back(point.solverMethod);
                 diagRow.push_back(std::to_string(point.gummelIterations));
@@ -3599,13 +3629,14 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                     mesh, sweepCellMaterials, temperature_K, sol, sweepBands, doping,
                     sweepCarrierStatistics, sweepRecombinationConfig,
                     srhCfg.material, sweep.scaling);
-            const ContactCurrentResult& drainCurrent =
-                detailedForContact(srhCfg.drainContact).totals;
-            const ContactCurrentResult& substrateCurrent =
-                detailedForContact(srhCfg.substrateContact).totals;
+            const auto drainCurrent = terminalForContact(
+                srhCfg.drainContact, detailedForContact(srhCfg.drainContact).totals);
+            const auto substrateCurrent = terminalForContact(
+                srhCfg.substrateContact, detailedForContact(srhCfg.substrateContact).totals);
             Real kclResidual = 0.0;
             for (const std::string& contactName : srhBalanceKclContacts)
-                kclResidual += detailedForContact(contactName).totals.totalCurrent;
+                kclResidual += terminalForContact(
+                    contactName, detailedForContact(contactName).totals).totalCurrent;
 
             const Real sourceCurrentLineFactor = sweep.scaling.isUnitScaling()
                 ? sweep.scaling.unitSystem().currentDensityAM2PerInternal()
@@ -6016,6 +6047,36 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
         return finishResult();
     }
 
+    // Each seed gets a trace row. A same-voltage retry does not consume
+    // a cutback or replace the accepted solution in the predictor history.
+    auto solveVoltageStep = [&](Real voltage, const DDSolution& parent, Real parentBias,
+                                Real targetBias, int stepRetryCount) {
+        const auto trySeed = [&](bool fromAccepted) {
+            SolvePointAttempt candidate = fromAccepted
+                ? device.solvePoint(voltage, &parent, false)
+                : solvePointWithContinuation(voltage, &parent, false, stepRetryCount);
+            if (fromAccepted)
+                applyBranchAcceptance(candidate);
+            candidate = enforceQfBounds(voltage, &parent, false, stepRetryCount,
+                std::move(candidate), points.size());
+            writeNonlinearTrace(candidate, points.size(), &parent, parentBias,
+                targetBias, voltage, voltage - parentBias, stepRetryCount);
+            return candidate;
+        };
+        SolvePointAttempt attempt = trySeed(false);
+        const auto& predictor = sweep.continuation.predictor;
+        const bool retrySeed = !attempt.ok && attempt.predictedInitialState &&
+            predictor.retryFromAcceptedOnFailure && detail::dcsweepModeExtrapolates(predictor.mode) &&
+            attempt.initialStateHash != ddSolutionStateHash(parent);
+        if (retrySeed) {
+            runtimeLogInfo("dc_sweep: retry from accepted state at bias_V=" +
+                formatReal(voltage) + " after " + std::to_string(attempt.newtonIterations) +
+                " Newton updates: " + attempt.failureReason);
+            attempt = trySeed(true);
+        }
+        return std::make_pair(std::move(attempt), retrySeed);
+    };
+
     if (!sweep.biasPoints.empty()) {
         const DDSolution* initial = initialState.get();
         Real previousBias = 0.0;
@@ -6087,25 +6148,8 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                         pointStepControl,
                         [&](Real voltage, Real, int stepRetryCount) -> detail::DCSweepStepAttemptResult {
                             try {
-                                SolvePointAttempt pointAttempt =
-                                    solvePointWithContinuation(
-                                        voltage, &localPreviousSolution, false, stepRetryCount);
-                                pointAttempt = enforceQfBounds(
-                                    voltage,
-                                    &localPreviousSolution,
-                                    false,
-                                    stepRetryCount,
-                                    std::move(pointAttempt),
-                                    points.size());
-                                writeNonlinearTrace(
-                                    pointAttempt,
-                                    points.size(),
-                                    &localPreviousSolution,
-                                    localPreviousBias,
-                                    bias,
-                                    voltage,
-                                    voltage - localPreviousBias,
-                                    stepRetryCount);
+                                auto [pointAttempt, retrySeed] = solveVoltageStep(
+                                    voltage, localPreviousSolution, localPreviousBias, bias, stepRetryCount);
                                 const bool pointOk = pointAttempt.ok;
                                 lastPointAttempt = std::move(pointAttempt);
                                 lastPointFailureReason = pointOk
@@ -6114,7 +6158,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                                 lastPointValidationDiagnostics =
                                     lastPointAttempt.validationDiagnostics;
                                 return {pointOk, lastPointAttempt.newtonIterations,
-                                    lastPointAttempt.qfBoundsRecovered ||
+                                    retrySeed || lastPointAttempt.qfBoundsRecovered ||
                                     lastPointAttempt.carrierRowRecoveryAttempted};
                             } catch (const std::exception& ex) {
                                 if (sweep.mode == CurveSweepMode::BVReverse &&
@@ -6496,29 +6540,13 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             try {
                 if (stepRetryCount == 0)
                     activeRequestedTargetBias = voltage;
-                SolvePointAttempt attempt = solvePointWithContinuation(
-                    voltage, &previousSolution, false, stepRetryCount);
-                attempt = enforceQfBounds(
-                    voltage,
-                    &previousSolution,
-                    false,
-                    stepRetryCount,
-                    std::move(attempt),
-                    points.size());
-                writeNonlinearTrace(
-                    attempt,
-                    points.size(),
-                    &previousSolution,
-                    biasHistory.currentBias(),
-                    activeRequestedTargetBias,
-                    voltage,
-                    voltage - biasHistory.currentBias(),
-                    stepRetryCount);
+                auto [attempt, retrySeed] = solveVoltageStep(voltage, previousSolution,
+                    biasHistory.currentBias(), activeRequestedTargetBias, stepRetryCount);
                 lastStepAttempt = std::move(attempt);
                 lastStepFailureReason = lastStepAttempt.ok ? std::string() : lastStepAttempt.failureReason;
                 lastStepValidationDiagnostics = lastStepAttempt.validationDiagnostics;
                 return {lastStepAttempt.ok, lastStepAttempt.newtonIterations,
-                    lastStepAttempt.qfBoundsRecovered || lastStepAttempt.carrierRowRecoveryAttempted};
+                    retrySeed || lastStepAttempt.qfBoundsRecovered || lastStepAttempt.carrierRowRecoveryAttempted};
             } catch (const std::exception&) {
                 if (sweep.mode == CurveSweepMode::BVReverse &&
                     sweep.breakdown.nonConvergenceBreakdown) {

@@ -383,6 +383,10 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                                                   : holeQuasiFermiReferenceAt(node); },
                 [&](Index node) { return static_cast<vela::ArithmeticReal>(x(offset + node)) * potentialScale; },
                 valid, area);
+            // For a symmetric tangent projector P, the derivative of |P g|
+            // along a basis gradient b uses (P g) dot b / |P g|.
+            if (valid && mobilityConfig_.projectsCarrier(electron))
+                cache.gradients[cell] = detail::mobilityGradient(cache.gradients[cell], cell, &mobilityConfig_);
             cache.areas[cell] = area;
             return valid;
         };
@@ -778,7 +782,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             ? std::abs((qfB - qfA) / edge.length) * fieldFactor : electricField;
         const std::function<Real(Index)> cellDrive = [&](Index id) {
             return useBaseVectorMobilityField ? electronVectorMobilityFields[id] :
-                detail::localHighFieldMagnitude(mesh_, mesh_.getCell(id), phinAt, fieldFactor);
+                detail::localHighFieldMagnitude(mesh_, mesh_.getCell(id), phinAt, fieldFactor, &mobilityConfig_);
         };
         const Real mobility = cachedEdgeMobility(
             edgeId, CarrierType::Electron, mobilityField, psiForMobility,
@@ -832,7 +836,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             ? std::abs((qfB - qfA) / edge.length) * fieldFactor : electricField;
         const std::function<Real(Index)> cellDrive = [&](Index id) {
             return useBaseVectorMobilityField ? holeVectorMobilityFields[id] :
-                detail::localHighFieldMagnitude(mesh_, mesh_.getCell(id), phipAt, fieldFactor);
+                detail::localHighFieldMagnitude(mesh_, mesh_.getCell(id), phipAt, fieldFactor, mobilityConfig_.projectionFor(false));
         };
         const Real mobility = cachedEdgeMobility(
             edgeId, CarrierType::Hole, mobilityField, psiForMobility,
@@ -1036,13 +1040,13 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         const Real electronQfMobilityField = electronQfField;
         const std::function<Real(Index)> trialElectronCellDrive = [&](Index id) {
             return electronVectorMobilityFieldAffected
-                ? detail::localHighFieldMagnitude(mesh_, mesh_.getCell(id), phinAt, fieldFactor)
+                ? detail::localHighFieldMagnitude(mesh_, mesh_.getCell(id), phinAt, fieldFactor, &mobilityConfig_)
                 : electronVectorMobilityFields[id];
         };
         const Real holeQfMobilityField = holeQfField;
         const std::function<Real(Index)> trialHoleCellDrive = [&](Index id) {
             return holeVectorMobilityFieldAffected
-                ? detail::localHighFieldMagnitude(mesh_, mesh_.getCell(id), phipAt, fieldFactor)
+                ? detail::localHighFieldMagnitude(mesh_, mesh_.getCell(id), phipAt, fieldFactor, mobilityConfig_.projectionFor(false))
                 : holeVectorMobilityFields[id];
         };
         const Real electronMobilityField = evaluateElectronCarrier

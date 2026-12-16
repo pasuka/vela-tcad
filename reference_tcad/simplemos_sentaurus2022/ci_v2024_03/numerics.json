@@ -1,0 +1,39 @@
+{
+  "schema": "vela.sdevice_sidecar.v1",
+  "sentaurus_step_control": true,
+  "high_field_gradient_discretization": "element_vertex_partial_layer",
+  "mesh_geometry": {
+    "poisson_permittivity_policy": "cell_material",
+    "cell_box_policy": "delaunay_transfer"
+  },
+  "solver": {
+    "state_variables": "potential_density",
+    "primary_variable_coordinates": "unit",
+    "population_stopping_rule": "native_approx",
+    "population_linear_defect": "eft",
+    "quasi_fermi_reference": "none",
+    "quasi_fermi_update_limit_V": 0.0,
+    "mobility": {
+      "edge_averaging": "element_box_phumob",
+      "surface": {"discretization": "element_distance_gradient"}
+    },
+    "srh_density_coupling": "sentaurus_default",
+    "region_resolved_interface_assembly": {
+      "poisson_charge_node_volume": "signed_transport",
+      "transport_edge_geometry": "element_box",
+      "srh_signed_transport_volume_fraction": 1.0
+    },
+    "continuity_row_scaling": {
+      "enabled": false
+    },
+    "carrier_row_convergence": {
+      "mode": "report"
+    },
+    "global_continuity_closure": {
+      "mode": "report",
+      "tolerance": 0.01,
+      "source_floor": 1e-14
+    },
+    "line_search": false
+  }
+}

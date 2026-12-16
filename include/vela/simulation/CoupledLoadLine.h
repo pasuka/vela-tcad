@@ -28,6 +28,7 @@
 namespace vela {
 
 struct CoupledLoadLineConfig {
+    derivative_recovery::PredictorPolicy predictorPolicy = derivative_recovery::PredictorPolicy::None;
     int maxIterations = 40;
     /// Default-off bounded diagnostic: suppress early convergence for at most
     /// three accepted updates. Residual tolerances and line search still apply.

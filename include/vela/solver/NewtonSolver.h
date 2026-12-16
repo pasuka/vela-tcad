@@ -15,6 +15,7 @@
 #include "vela/physics/ImpactIonizationModel.h"
 #include "vela/physics/MobilityModel.h"
 #include "vela/simulation/PseudoArclength.h"
+#include "vela/solver/DerivativeRecovery.h"
 #include "vela/simulation/CarrierReducedLoadLine.h"
 #include "vela/solver/GummelSolver.h"
 #include "vela/solver/DensityUpdateConvergence.h"
@@ -306,6 +307,7 @@ struct NewtonConfig {
     // BVMethods uses population/Unit/event recovery; legacy operators retain QF.
     std::string stateVariables;
     std::string populationDerivativeRecovery;
+    derivative_recovery::PredictorPolicy predictorPolicy = derivative_recovery::PredictorPolicy::None;
     std::string primaryVariableCoordinates;
     std::string populationStoppingRule;
     DensityUpdateConvergenceConfig populationUpdateConvergence;

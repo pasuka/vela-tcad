@@ -3858,6 +3858,7 @@ void writeEdgeMobilityProbeCsv(const std::filesystem::path& path,
     const auto effectiveCoupling = vela::detail::computeEffectiveTransportEdgeCouplings(
         mesh, edgeCells, cellMaterials, newton.regionResolvedInterfaceAssembly);
     vela::MobilityModelConfig mobilityConfig = newton.mobility;
+    vela::detail::prepareCarrierFieldProjectors(mobilityConfig, mesh, edgeCells, cellMaterials);
     vela::detail::updateSurfaceMobilityCellGeometry(
         mobilityConfig, mesh, edgeCells, state.psi,
         mobilityConfig.surface.coordinateFieldFactor, &cellMaterials);
@@ -3993,6 +3994,8 @@ void writeEdgeMobilityProbeCsv(const std::filesystem::path& path,
         };
         const std::string driveProvenance = driveOverride
             ? driveOverrideProvenance
+            : mobilityConfig.projectsCarrier(false) ? "box_partial_layer_grad_qf"
+            : mobilityConfig.usesBoxPartialLayer() ? "electron_box_partial_layer_grad_qf"
             : cellLocalDrive ? "element_box_cell_grad_qf"
             : mobilityConfig.highFieldDrivingForce == "quasi_fermi_gradient"
                 ? "edge_projection_grad_qf"

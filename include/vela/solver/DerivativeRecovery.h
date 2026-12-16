@@ -8,6 +8,9 @@
 #include <string>
 
 namespace vela::derivative_recovery {
+// Scoped to one extrapolated fixed-voltage attempt. A retry gets a fresh policy.
+enum class PredictorPolicy { None, RetryOnStall, FreezeFirstAndRetryOnStall };
+
 // A fresh target starts with the full tangent. Only accepted writes advance it.
 class PostProtectionRecovery {
 public:

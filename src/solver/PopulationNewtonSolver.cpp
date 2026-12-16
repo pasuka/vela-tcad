@@ -112,6 +112,7 @@ NewtonResult NewtonSolver::solvePopulation(const DDSolution& initial) const {
             ResidualNorm::computeBlocks(f,mesh_.numNodes()),scales,weights);
     };
     CoupledLoadLineConfig c;
+    c.predictorPolicy = cfg_.predictorPolicy;
     c.maxIterations=cfg_.maxIter;
     // Enforced block ceilings replace scalar relative/absolute stopping, as in
     // ordinary Newton. Do not add an unrelated initial-state-dependent gate.
