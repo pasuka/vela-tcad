@@ -80,3 +80,5 @@ PYTHONPATH=scripts python scripts/diagnostics/audit_trenchgate_aluminum.py \
 * 使用同一偏压的 HDF5 状态，设置实际漏极内压，分别执行 phumob_source_probe 和 newton_carrier_term_probe，后者开启 solved_equation_terms。用[投影脚本](../../scripts/diagnostics/project_trenchgate_fields.py)的 --avalanche 选项还原产生率。对方程项先撤销连续性源项缩放，再按相同硅区域和顶点面积比较。
 * 新增的[单元测试](../../tests/test_element_box_transport.cpp)在均匀浓度及掺杂下固定诊断用准费米势，独立验证接触单元的 SG 漂移幅值和零场极限。旧代码在非零漂移断言处失败。修改后新增用例 15 条断言全部通过，test_element_box_transport 完整运行 45 个用例、9696 条断言全部通过。该用例针对通用探针路径，没有注册四个未通过局部场验收的器件测试。
 * 从干净的 Linux Release 快照重新编译（GCC 16.2、Eigen 5、HDF5 状态支持、SuiteSparse UMFPACK），再次执行 test_element_box_transport 和 test_bv_process_probe，分别通过 45 和 5 个用例、9696 和 202 条断言。正式 vela_example_runner 对三个 HDF5 状态的逐节点投影输出均与修正后的实验构建完全相同。整个 CTest 套件单独后台执行，不能用前一轮通过数替代本次结果。
+
+后续的[选边、写回和电离系数验证](trenchgate_nmos_2d_edges.md)记录了同一输入下的逐边计算、参考长度变更和同电流复算。
