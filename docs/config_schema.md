@@ -2378,7 +2378,11 @@ Notes:
   This mode requires a single fixed-voltage point and the classical Boltzmann
   Unit population solver. The CMD emitter selects it for the independent
   `Poisson`, `Poisson Electron`, and full DD initialization sequence on the
-  qualified three-terminal Si/SiO2 PhuMob path. If Bank--Rose can activate in
+  qualified three-terminal Si/SiO2 PhuMob path. For a projected conductor and a
+  doped semiconductor gate, the resistor breakdown profile can retain Van
+  Overstraeten avalanche during the middle stage with interface-parallel
+  PhuMob, GradQuasiFermi, paired element SG and local AD. The other carrier
+  initialization restrictions remain in force. If Bank--Rose can activate in
   the middle stage, the emitter uses that stage's effective `NotDamped` and
   maps an explicit nonunit `LineSearchDamping` to the minimum trial damping.
 - `electron_quantum_potential` enables the electron density-gradient quantum
@@ -4137,8 +4141,9 @@ Output and current fields:
   net doping sign. A shorted source/body terminal owns the union of its
   n-type and p-type wells. A well shared between terminals is rejected.
   Non-ohmic terminals retain their direct currents. The sweep, current stop,
-  coupled load line, all-contact CSV and terminal balance use the same
-  terminal convention. Well components include volume sources and have no
+  all-contact CSV and terminal balance use the same terminal convention.
+  The coupled load line follows this setting unless explicitly overridden
+  with `sweep.external_circuit.coupled_current`. Well components include volume sources and have no
   drift/diffusion decomposition. Total current is electron minus hole.
   Direct diagnostics are `direct_current_{electron,hole,total}_A_per_um`
   in the sweep and terminal balance, and
@@ -4880,6 +4885,14 @@ outer retry numbers, and rejected parent/initial/final states when configured.
 Successful bracket evaluations are device trials, not independently accepted
 outer/load-line points. Earlier behavior and matched-bias probes are documented
 in the [BVmethods controller comparison](validation/bvmethods_loadline_biased_derivatives_2026-10-08.md).
+
+With `external_circuit.solver="coupled_newton"`, set `external_circuit.coupled_current`
+to `direct` or `doping_well` to select the current for the Newton residual,
+Jacobian and accepted load check independently of the reported current.
+For example, use `coupled_current="direct"` with `sweep.doping_well_current=true`
+to integrate wells only for reporting and stop decisions. Read the signed
+`directed_circuit_current_A_per_um` and both conventions in the acceptance
+diagnostics when checking the load equation.
 
 `external_circuit.solver` defaults to `nested_scalar`. The opt-in
 `coupled_newton` mode augments the device unknown vector with the inner

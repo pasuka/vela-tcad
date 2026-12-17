@@ -1369,6 +1369,57 @@ TEST_CASE("DCSweep: coupled external resistor closes device and circuit residual
         REQUIRE(std::stod(coupledRows[i][outerColumn]) == result.points[i - 1].outerVoltage_V);
     }
 
+    // Reporting a well integral must not change the contact-based Newton solve.
+    auto comparison = nlohmann::json::parse(std::ifstream(cfgPath));
+    comparison["sweep"].erase("write_state_file");
+    // Give each terminal an interior node of the same doping sign.
+    auto wellMesh = nlohmann::json::parse(std::ifstream(meshPath));
+    wellMesh["contacts"][0]["node_ids"] = {0};
+    wellMesh["contacts"][1]["node_ids"] = {1};
+    std::ofstream(dir / "well_mesh.json") << wellMesh.dump();
+    comparison["mesh_file"] = (dir / "well_mesh.json").string();
+    comparison["node_doping_file"] = "doping.csv";
+    writeNodeDopingCsv(dir / "doping.csv",
+        {{0,0.,1.e17},{1,1.e17,0.},{2,1.e17,0.},{3,0.,1.e17}});
+    comparison["output_csv"] = (dir / "direct.csv").string();
+    auto& circuit = comparison["sweep"]["external_circuit"];
+    const auto separate = dir / "separate.json";
+    circuit["coupled_current"] = "unsupported";
+    std::ofstream(separate) << comparison.dump();
+    REQUIRE_THROWS_WITH(DCSweep{}.runWithResult(separate.string()),
+        Catch::Matchers::ContainsSubstring("coupled_current requires"));
+    circuit["coupled_current"] = "direct";
+    std::ofstream(separate) << comparison.dump();
+    const auto direct = DCSweep{}.runWithResult(separate.string());
+    REQUIRE(direct.points.size() > 2);
+    comparison["sweep"]["doping_well_current"] = true;
+    comparison["output_csv"] = (dir / "separate.csv").string();
+    std::ofstream(separate) << comparison.dump();
+    const auto reported = DCSweep{}.runWithResult(separate.string());
+    REQUIRE(reported.points.size() == direct.points.size());
+    // DCSweepPoint stores internal depth units. Use the physical CSV columns
+    // to check both the circuit and the independent reporting convention.
+    const auto directRows = readCsvRows(dir / "direct.csv");
+    const auto wellRows = readCsvRows(dir / "separate.csv");
+    REQUIRE(directRows.size() == direct.points.size() + 1);
+    REQUIRE(wellRows.size() == directRows.size());
+    const auto currentCol = csvColumnIndex(directRows.front(), "current_total_A_per_um");
+    const auto contactCol = csvColumnIndex(wellRows.front(), "direct_current_total_A_per_um");
+    for (std::size_t i = 0; i < reported.points.size(); ++i) {
+        const auto& p = reported.points[i];
+        const auto check = nlohmann::json::parse(p.validationDiagnostics);
+        REQUIRE(check.at("coupled_current") == "direct");
+        REQUIRE(check.at("reported_current") == "doping_well");
+        REQUIRE(p.converged);
+        REQUIRE(p.innerVoltage_V == direct.points[i].innerVoltage_V);
+        REQUIRE(p.iterations == direct.points[i].iterations);
+        REQUIRE(p.loadLineResidual_V == direct.points[i].loadLineResidual_V);
+        const auto contact = csvReal(directRows[i + 1], currentCol);
+        REQUIRE(csvReal(wellRows[i + 1], contactCol) == contact);
+        REQUIRE(check.at("directed_circuit_current_A_per_um").get<double>() ==
+                Catch::Approx(contact).margin(1.e-20));
+    }
+
     nlohmann::json noPredictor;
     std::ifstream(cfgPath) >> noPredictor;
     const auto restartCsvPath = dir / "coupled_external_resistor_restart.csv";

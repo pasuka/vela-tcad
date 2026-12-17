@@ -185,17 +185,26 @@ void validatePopulationNumerics(const NewtonConfig& c)
             c.impactIonization.model != "none" || c.bandToBand.model != "none")
             throw std::invalid_argument("monolithic_box requires legacy DD with the global fitted DG box, no avalanche/BTBT or enforced DD block diagnostics, and Unit scaling for population coordinates");
     }
+    const bool pairedAvalancheInitialization =
+        c.poissonElectronInitialization &&
+        c.impactIonization.model == "van_overstraeten" &&
+        c.impactIonization.drivingForce == "quasi_fermi_gradient" &&
+        c.impactIonization.currentApproximation == "phumob_element_sg_best_vertex" &&
+        c.impactIonization.sourceJacobianMode == "local_ad" &&
+        c.mobility.model == "phumob_field_lombardi" &&
+        c.mobility.edgeAveraging == "element_box_phumob" &&
+        c.mobility.usesInterfaceParallelHighField();
     if (c.poissonElectronInitialization &&
         (c.stateVariables != "potential_density" || c.coupledOperator != "legacy" ||
          c.primaryVariableCoordinates != "unit" || !c.inputScaling.isUnitScaling() ||
          c.carrierStatistics.model != "boltzmann" || c.compensatedPopulationState ||
          c.splitDDState || c.electronQuantumPotential.enabled ||
-         c.impactIonization.model != "none" || c.bandToBand.model != "none" ||
-         c.populationWriteback != "independent" || c.populationStoppingRule != "native_approx" ||
+         (c.impactIonization.model != "none" && !pairedAvalancheInitialization) ||
+         c.bandToBand.model != "none" || c.populationWriteback != "independent" || c.populationStoppingRule != "native_approx" ||
          c.blockAbsoluteConvergence.mode == "enforce" || c.carrierRowConvergence.mode == "enforce" ||
          c.globalContinuityClosure.mode == "enforce"))
         throw std::invalid_argument("poisson_electron_initialization requires classical legacy Boltzmann "
-            "Unit population Newton without avalanche, BTBT or enforced continuity gates");
+            "Unit population Newton without BTBT or enforced continuity gates. Only the interface-parallel PhuMob paired SG avalanche profile is supported");
     if (c.stateVariables != "potential_density")
         return;
     for(double v:{c.populationMinimumDensity_cm3,c.populationPredictorLowDensity_cm3})
@@ -221,7 +230,7 @@ void validatePopulationNumerics(const NewtonConfig& c)
     reject(c.bankRose.enabled && (c.coupledOperator != "legacy" ||
         c.carrierStatistics.model != "boltzmann" || c.primaryVariableCoordinates != "unit" ||
         c.compensatedPopulationState || c.electronQuantumPotential.enabled ||
-        c.impactIonization.model != "none" ||
+        (c.impactIonization.model != "none" && !pairedAvalancheInitialization) ||
         c.populationStoppingRule != "native_approx"),
         "Bank-Rose outside the classical Unit fixed-voltage path");
     reject(c.globalContinuityClosure.linearSystemStabilization!="off" ||

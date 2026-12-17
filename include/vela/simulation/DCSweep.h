@@ -270,6 +270,8 @@ struct ExternalResistorControlConfig {
     bool enabled = false;
     bool prescribedCurrent = false;
     std::string solver = "nested_scalar";
+    // An absent override retains the terminal report convention.
+    std::optional<std::string> coupledCurrent;
     Real resistance_ohm_um = 0.0;
     /// Authoritative physical resistance for the coupled population residual.
     std::optional<ArithmeticReal> decimalResistance_ohm_um;

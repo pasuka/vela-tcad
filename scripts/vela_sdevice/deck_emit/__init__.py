@@ -414,7 +414,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     if (electron_initialization is not None and not split_electron_initialization
             and active_bank_rose_threshold(electron_initialization, math_cfg) is not None):
         raise DeckEmitError("E120", detail="The independent Poisson+Electron initialization requires "
-                            "classical Boltzmann Si/SiO2 interface-parallel PhuMob without avalanche or BTBT")
+                            "classical Boltzmann Si/SiO2 interface-parallel PhuMob without BTBT and either "
+                            "no avalanche or the projected doped-gate SG breakdown profile")
     if split_electron_initialization or igbt_breakdown:
         solver["contact_boundary_reconstruction"] = "legacy_node_local"
         _decision(decisions, "Ohmic contacts", "local signed doping",

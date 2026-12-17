@@ -65,13 +65,17 @@ def select_voltage_strategies(ir, solver, mesh, contacts, series_contacts, *,
     voltage_sweeps = [stage for stage in source_stages if stage["kind"] == "sweep"]
     coupled_dd = {"Poisson", "Electron", "Hole"}
     electron_initialization = electron_initialization_stage(source_stages, ir["electrodes"])
-    classical_voltage_stages = bool(voltage_sweeps) and all(
-        not stage.get("current_mode_contacts")
-        and ((stage["kind"] == "initial" and set(stage["equations"]) in ({"Poisson"}, coupled_dd))
-             or (stage["kind"] == "sweep" and "voltage_V" in stage.get("goal", {})
-                 and set(stage["equations"]) == coupled_dd))
-        for stage in source_stages
-    )
+
+    def classical_stage(stage):
+        return (
+            not stage.get("current_mode_contacts")
+            and ((stage["kind"] == "initial" and set(stage["equations"]) in ({"Poisson"}, coupled_dd))
+                 or (stage["kind"] == "sweep" and "voltage_V" in stage.get("goal", {})
+                     and set(stage["equations"]) == coupled_dd))
+        )
+
+    classical_voltage_stages = bool(voltage_sweeps) and all(classical_stage(s) for s in source_stages)
+    # BVMethods and bipolar profiles still require the original stage sequence.
     bvmethods_strategy = (
         not slot_context and sidecar is None
         and classical_voltage_stages
@@ -106,8 +110,17 @@ def select_voltage_strategies(ir, solver, mesh, contacts, series_contacts, *,
     criteria = math_cfg.get("break_criteria", [])
     if not criteria and len(voltage_sweeps) == 1:
         criteria = voltage_sweeps[0].get("break_criteria", [])
+    # Only the projected, doped-gate device can keep its independent
+    # Poisson+Electron stage with the paired SG avalanche model enabled.
+    reduced_bv = (
+        doped_gate and electron_initialization is not None
+        and not electron_initialization.get("current_mode_contacts")
+        and solver["impact_ionization"].get("driving_force") == "quasi_fermi_gradient"
+        and bool(voltage_sweeps)
+        and all(classical_stage(s) for s in source_stages if s is not electron_initialization)
+    )
     igbt_breakdown = (
-        classical_igbt and classical_voltage_stages and len(series_contacts) == 1
+        classical_igbt and (classical_voltage_stages or reduced_bv) and len(series_contacts) == 1
         and all(stage["goal"]["contact"] in series_contacts for stage in voltage_sweeps)
         and all(contact["type"] == "ohmic" for contact in contacts if contact["name"] in series_contacts)
         and solver["impact_ionization"]["model"] == "van_overstraeten"
@@ -118,6 +131,8 @@ def select_voltage_strategies(ir, solver, mesh, contacts, series_contacts, *,
         and criteria[0]["contact"] in series_contacts
         and criteria[0].get("abs_val_A_per_um") is not None
     )
+    if igbt_breakdown and reduced_bv:
+        split_electron_initialization = True
     population_strategy = None
     if (not slot_context and set(mesh["materials"]) == {"Si"}
             and solver.get("arithmetic_precision", "double") == "double"

@@ -731,6 +731,13 @@ DCSweepConfig dcSweepConfigFromJson(const nlohmann::json& cfg,
                 "DCSweep: sweep.external_circuit.solver must be "
                 "'nested_scalar' or 'coupled_newton'.");
         }
+        if (circuit.contains("coupled_current")) {
+            const auto& mode = circuit.at("coupled_current");
+            if (!sweep.externalResistor.enabled || sweep.externalResistor.solver != "coupled_newton" ||
+                (mode != "direct" && mode != "doping_well"))
+                throw std::invalid_argument("coupled_current requires coupled_newton and direct or doping_well");
+            sweep.externalResistor.coupledCurrent = mode.get<std::string>();
+        }
         sweep.externalResistor.coupledStepControl = detail::externalResistorStepControl(circuit);
         const bool quasistationary = sweep.externalResistor.solver == "coupled_newton" &&
             sweep.externalResistor.coupledStepControl == "quasistationary";

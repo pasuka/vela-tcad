@@ -1323,6 +1323,17 @@ Material="Silicon" {
                          {"mode": "poisson_block", "poisson_max_iter": 12})
         self.assertEqual(reduced["solver"]["max_iter"], 100)
         self.assertTrue(reduced["solver"]["poisson_electron_initialization"])
+        paired = deepcopy(reduced)
+        paired["solver"]["impact_ionization"] = {
+            "model": "van_overstraeten", "driving_force": "quasi_fermi_gradient",
+            "current_approximation": "phumob_element_sg_best_vertex", "source_jacobian": "local_ad"}
+        schema = sv.load_schema(REPO / "configs/schema/vela-simulation.schema.json")
+        sv.validate(schema, paired)
+        paired["solver"]["poisson_electron_initialization"] = False
+        self.assertFalse(sv.is_valid(schema, paired))
+        paired["solver"]["poisson_electron_initialization"] = True
+        paired["solver"]["impact_ionization"]["source_jacobian"] = "frozen"
+        self.assertFalse(sv.is_valid(schema, paired))
         self.assertEqual(reduced["solver"]["bank_rose"],
                          {"enabled": True, "not_damped": 50, "min_damping": 1e-4})
         self.assertEqual(reduced["sweep"]["bias_points"], [0.0])
@@ -1370,6 +1381,40 @@ Material="Silicon" {
                 decisions = [d["value"] for d in emitted.decisions
                              if d.get("stage") == 4 and d["keyword"] == "LineSearchDamping/NotDamped"]
                 self.assertEqual(decisions, [effective])
+
+    def test_projected_gate_breakdown_retains_the_independent_electron_stage(self):
+        ir = parse_cmd_text("""
+            File { Grid="mesh.grd" Parameter="models.par" }
+            Electrode { {Name="drain" Voltage=0 Resist=1e13} {Name="source" Voltage=0}
+                        {Name="gate" Voltage=0} }
+            Math { NotDamped=50 }
+            Solve { Coupled { Poisson }
+                    Coupled(Iterations=100 LineSearchDamping=1e-4) { Poisson Electron }
+                    Coupled { Poisson Electron Hole }
+                    Quasistationary(Goal {Name="drain" Voltage=10000}
+                                    BreakCriteria {Current (Contact="drain" Absval=1e-4)})
+                        { Coupled { Poisson Electron Hole } } }
+        """, path_name="projected.cmd")
+        self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+        solver = {"impact_ionization": {"model": "van_overstraeten",
+                                       "driving_force": "quasi_fermi_gradient"},
+                  "bandgap_narrowing": {"model": "old_slotboom"}}
+        contacts = [{"type": "ohmic", "name": k} for k in ("drain", "source", "gate")]
+        contacts.append({"type": "metal_gate", "name": "projected", "bias_from": "source"})
+
+        def select(gates=("gate",)):
+            return select_voltage_strategies(
+                ir, solver, qualification(ir, ("Si", "SiO2", "Si")), contacts, {"drain"},
+                interface_parallel_hfs=True, two_terminal=False, slot_context=None,
+                sidecar=None, semiconductor_gates=gates)
+
+        self.assertTrue(select().split_electron)
+        self.assertTrue(select().igbt_breakdown)
+        self.assertFalse(select().bvmethods)
+        self.assertFalse(select(()).split_electron)
+        solver["impact_ionization"]["driving_force"] = "electric_field"
+        self.assertFalse(select().split_electron)
+        self.assertFalse(select().igbt_breakdown)
 
     def test_igbt_bv_cmd_selects_coupled_load_line_and_current_stop(self):
         from run_trenchgate_igbt_ci import stage_inputs
@@ -1773,6 +1818,7 @@ Material="Silicon" {
                        "solver": "coupled_newton", "coupled_linear_solver": "direct_bordered",
                        "coupled_extended_precision_fallback": True,
                        "coupled_preserve_contact_potential": True,
+                       "coupled_current": "direct",
                    }}}
         result = emit(ir, sidecar=sidecar, mesh_qualification=qualification(ir, ("Si", "SiO2")),
                       materials_report=material_result(ir, ("Si", "SiO2")).report)
@@ -1780,6 +1826,12 @@ Material="Silicon" {
         self.assertEqual(sweep["external_circuit"]["solver"], "coupled_newton")
         self.assertTrue(sweep["external_circuit"]["coupled_extended_precision_fallback"])
         self.assertTrue(sweep["external_circuit"]["coupled_preserve_contact_potential"])
+        self.assertEqual(sweep["external_circuit"]["coupled_current"], "direct")
+        self.assertNotIn("external_circuit", result.decks[0]["sweep"])
+        sidecar["sweep"]["external_circuit"]["coupled_current"] = "invalid"
+        self.assert_error("E409", emit, ir, sidecar=sidecar,
+                          mesh_qualification=qualification(ir, ("Si", "SiO2")),
+                          materials_report=material_result(ir, ("Si", "SiO2")).report)
         self.assertEqual(sweep["step_growth_mode"], "newton_iterations")
         self.assertNotIn("adaptive_outer_continuation", sweep.get("boundary_control", {}))
 

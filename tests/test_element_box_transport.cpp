@@ -11,6 +11,10 @@
 #include "vela/equation/BVProcessProbe.h"
 #include "vela/simulation/ConfigParsing.h"
 #include "vela/solver/NewtonSolver.h"
+#include "vela/solver/GummelSolver.h"
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include "vela/post/ContactCurrent.h"
 #include "vela/equation/SplitDDRuntime.h"
 
@@ -805,6 +809,46 @@ TEST_CASE("Element box Newton derivatives retain all state-independent mobility 
     REQUIRE_THROWS(DDAssembler(mesh,db,doping,.02585,mobilityConfig(),recombination));
 }
 
+TEST_CASE("VTU PhuMob uses inverse triangle areas at shared vertices",
+          "[element_box][phumob_box][vtu]") {
+    auto mesh = pairMesh(.9, false, false, .3);
+    mesh.buildBoxGeometry(options());
+    MaterialDatabase db;
+    DopingModel doping(4);
+    for (Index i = 0; i < 4; ++i)
+        doping.setNodeDoping(i, i == 3 ? 5.e24 : 1.e22, 0.);
+    DDSolution state;
+    state.psi = state.phin = state.phip = VectorXd::Zero(4);
+    state.n = VectorXd::Constant(4, 1.e22);
+    state.p = VectorXd::Constant(4, 1.e16);
+    const auto cfg = mobilityModelConfigFromJson(nlohmann::json{{"model","phumob"},
+        {"edge_averaging","element_box_phumob"},{"doping_concentration_basis","total_impurity"}});
+    DDSolutionVtkOptions output;
+    output.format = "vtu";
+    output.fields = {"eMobility","hMobility"};
+    const auto path = std::filesystem::temp_directory_path() / "vela_element_box_transport_mu.vtu";
+    writeDDSolutionVTK(path.string(), mesh, db, doping, state, cfg,
+                       {}, {}, {}, 300., {}, {}, nullptr, false, &output);
+    std::ifstream input(path);
+    const std::string xml{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    input.close();
+    std::filesystem::remove(path);
+    for (const std::string name : {"eMobility", "hMobility"}) {
+        CAPTURE(name);
+        const auto start = xml.find("Name=\"" + name + "\"");
+        REQUIRE(start != std::string::npos);
+        std::istringstream values(xml.substr(xml.find('>', start) + 1));
+        double a, b, top, bottom;
+        REQUIRE(bool(values >> a >> b >> top >> bottom));
+        REQUIRE(top > bottom);
+        const auto carrier = name == "eMobility" ? CarrierType::Electron : CarrierType::Hole;
+        const auto uniform = evaluatePhuMobScalar(carrier, {1.e22, 0., 1.e22, 1.e16, 300.}, cfg.phuMob);
+        REQUIRE(top == Catch::Approx(uniform.mobility * 1.e4).epsilon(1.e-11));
+        REQUIRE(a == Catch::Approx(.75 * top + .25 * bottom).epsilon(1.e-11));
+        REQUIRE(b == a);
+    }
+}
+
 TEST_CASE("PhuMob box candidate requires explicit geometry and complete live populations", "[element_box][phumob_box]")
 {
     auto mesh=pairMesh();mesh.buildBoxGeometry(options());MaterialDatabase db;DopingModel doping(4);
@@ -1444,6 +1488,40 @@ TEST_CASE("Paired SG source reads the physical concentration reference from a V2
     CHECK(detail::phumobSgReferenceDensity(materialReference, {}, material) == material.ni);
     source[key] = -1.;
     REQUIRE_THROWS_WITH(parse(), Catch::Matchers::ContainsSubstring(key));
+}
+
+TEST_CASE("Reduced population initialization keeps paired avalanche and restricts Bank-Rose",
+          "[phumob_avalanche][bank_rose]") {
+    const UnitScalingConfig units(UnitScalingMode::UnitScaling);
+    nlohmann::json input = {
+        {"state_variables","potential_density"}, {"primary_variable_coordinates","unit"},
+        {"coupled_operator","legacy"}, {"carrier_statistics",{{"model","boltzmann"}}},
+        {"population_stopping_rule","native_approx"}, {"line_search",false},
+        {"poisson_electron_initialization",true}, {"bank_rose",{{"enabled",true}}},
+        {"mobility", {{"model","phumob_field_lombardi"},
+            {"high_field_driving_force","electric_field_parallel_to_interface"},
+            {"high_field_gradient_discretization","element_vertex_partial_layer"},
+            {"edge_averaging","element_box_phumob"}, {"doping_concentration_basis","total_impurity"},
+            {"surface",{{"discretization","element_distance_gradient"}}}}},
+        {"impact_ionization", {{"model","van_overstraeten"}, {"generation","current_density"},
+            {"current_approximation","phumob_element_sg_best_vertex"},
+            {"driving_force","quasi_fermi_gradient"},
+            {"quasi_fermi_gradient_discretization","cell_gradient"},
+            {"source_mapping_mode","element_vertex_box_measure"}, {"source_jacobian","local_ad"}}}
+    };
+    const auto parse = [&] { return newtonConfigFromJson(input, units); };
+    const auto config = parse();
+    REQUIRE(config.bankRose.enabled);
+    REQUIRE(config.poissonElectronInitialization);
+    REQUIRE(config.impactIonization.model == "van_overstraeten");
+    SECTION("full coupled Newton retains the existing Bank-Rose restriction") {
+        input["poisson_electron_initialization"] = false;
+        REQUIRE_THROWS_AS(parse(), std::invalid_argument);
+    }
+    SECTION("frozen avalanche source is outside the reduced profile") {
+        input["impact_ionization"]["source_jacobian"] = "frozen";
+        REQUIRE_THROWS_AS(parse(), std::invalid_argument);
+    }
 }
 
 TEST_CASE("SG source keeps the first local vertex for an exact maximum-angle tie",

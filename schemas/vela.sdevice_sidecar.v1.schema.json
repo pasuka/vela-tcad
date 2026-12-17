@@ -227,6 +227,13 @@
               "type": "number",
               "minimum": 1
             },
+            "coupled_current": {
+              "description": "Current used by coupled Newton and the load check. Defaults to the reporting convention.",
+              "enum": [
+                "direct",
+                "doping_well"
+              ]
+            },
             "coupled_linear_solver": {
               "enum": [
                 "direct_bordered",

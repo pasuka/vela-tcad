@@ -286,9 +286,24 @@
           "damping_factor": {"const": 1},
           "compensated_population_state": {"const": false},
           "carrier_statistics": {"properties": {"model": {"const": "boltzmann"}}},
-          "impact_ionization": {"properties": {"model": {"const": "none"}}},
           "electron_quantum_potential": {"properties": {"enabled": {"const": false}}}
-        }}]},
+        }, "anyOf": [
+          {"properties": {"impact_ionization": {"properties": {"model": {"const": "none"}}}}},
+          {"required": ["poisson_electron_initialization", "mobility", "impact_ionization"], "properties": {
+            "poisson_electron_initialization": {"const": true},
+            "mobility": {"required": ["model", "edge_averaging", "high_field_driving_force"], "properties": {
+              "model": {"const": "phumob_field_lombardi"},
+              "edge_averaging": {"const": "element_box_phumob"},
+              "high_field_driving_force": {"const": "electric_field_parallel_to_interface"}
+            }},
+            "impact_ionization": {"required": ["model", "driving_force", "current_approximation", "source_jacobian"], "properties": {
+              "model": {"const": "van_overstraeten"},
+              "driving_force": {"const": "quasi_fermi_gradient"},
+              "current_approximation": {"const": "phumob_element_sg_best_vertex"},
+              "source_jacobian": {"const": "local_ad"}
+            }}
+          }}
+        ]}]},
         {"anyOf": [
           {"not": {"required": ["primary_variable_coordinates"], "properties": {"primary_variable_coordinates": {"const": "unit"}}}},
           {"anyOf": [{"required": ["state_variables"], "properties": {"state_variables": {"const": "potential_density"}}}, {"not": {"required": ["state_variables"]}, "required": ["coupled_operator"], "properties": {"coupled_operator": {"const": "bvmethods_tri3_qf"}}}]}
@@ -728,6 +743,13 @@
               "enum": [
                 "nested_scalar",
                 "coupled_newton"
+              ]
+            },
+            "coupled_current": {
+              "description": "Current used by coupled Newton and the load check. Defaults to the reporting convention.",
+              "enum": [
+                "direct",
+                "doping_well"
               ]
             },
             "coupled_linear_solver": {

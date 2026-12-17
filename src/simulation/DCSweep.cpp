@@ -654,6 +654,10 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
     ContactCurrent contactCurrent(mesh, matdb, doping, mobilityConfig, temperature_K,
                                   ddScaling, sweepBgnConfig, sweepCarrierStatistics,
                                   sweepQuantumPotential);
+    // Keep the circuit residual, Jacobian and acceptance check on the same
+    // functional. The report may integrate the well on the accepted state.
+    const std::string coupledCurrentMode = sweep.externalResistor.coupledCurrent.value_or(
+        sweep.dopingWellCurrent ? "doping_well" : "direct");
     std::optional<NewtonSolver> wellOutputSolver;
     if (sweep.dopingWellCurrent)
         wellOutputSolver.emplace(mesh, matdb, doping, baseBiases, newton,
@@ -5224,13 +5228,16 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                     sweep.scaling,
                     ddScaling.currentDensityLineIntegralFactor);
             std::optional<NewtonSolver::DopingWellCurrent> coupledWell;
-            if (sweep.dopingWellCurrent) {
+            if (sweep.dopingWellCurrent || coupledCurrentMode == "doping_well") {
                 coupledWell = coupledDeviceSolver.makeDopingWellCurrent(
                     sweep.currentContact, coupledCurrentScale, &coupledReferenceState);
                 runtimeLogInfo("external_circuit: doping_well_contact=" + sweep.currentContact +
                     " nodes=" + std::to_string(coupledWell->nodeCount));
             }
-            ArclengthScalarFunctional coupledCurrent = coupledWell
+            const bool coupleThroughWell = coupledCurrentMode == "doping_well";
+            runtimeLogInfo("external_circuit: coupled_current=" + coupledCurrentMode +
+                           " reported_current=" + (sweep.dopingWellCurrent ? "doping_well" : "direct"));
+            ArclengthScalarFunctional coupledCurrent = coupleThroughWell
                 ? coupledWell->functional
                 : coupledDeviceSolver.makeArclengthContactCurrentFunctional(
                       sweep.currentContact, coupledCurrentScale, &coupledReferenceState);
@@ -5445,7 +5452,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                             if (contact.name == sweep.currentContact)
                                 actualDirectedCurrent = sweep.externalResistor.currentDirection * current;
                         }
-                        if (coupledWell)
+                        if (coupleThroughWell)
                             actualDirectedCurrent = coupledCurrentValue(
                                 pendingCoupled.state.x, pendingCoupled.state.lambda);
                         const Real kclLimit = std::max(Real{1e-12},
@@ -5472,6 +5479,9 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                             std::isfinite(pendingConvergence.globalContinuity.hole.ratio);
                         pendingAcceptanceDiagnostics = nlohmann::json{
                             {"coupled_acceptance_checked", true},
+                            {"coupled_current", coupledCurrentMode},
+                            {"reported_current", sweep.dopingWellCurrent ? "doping_well" : "direct"},
+                            {"directed_circuit_current_A_per_um", actualDirectedCurrent},
                             {"coupled_seed", pendingUsedSecant ? "secant" : "accepted_state"},
                             {"external_step_control", sweep.externalResistor.coupledStepControl},
                             {"newton_inner_voltage_limit_enabled", coupledConfig.applyVoltageUpdateLimit},
@@ -5683,7 +5693,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 SolvePointAttempt attempt;
                 attempt.ok = true;
                 attempt.solution = coupledStateUnpacker(pendingCoupled.state.x);
-                if (coupledWell) {
+                if (sweep.dopingWellCurrent) {
                     attempt.wellCurrents = coupledWell->components(pendingCoupled.state.x);
                     const Real scale = sweep.externalResistor.currentDirection *
                         currentPerInternalDepthToAPerUm(sweep.scaling, 1.0);

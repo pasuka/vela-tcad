@@ -2133,6 +2133,40 @@ void writeDDSolutionVTK(const std::string& filename,
     vector("hCurrentDensity", sentaurusHoleCurrentDensity_A_cm2);
     vector("TotalCurrentDensity", sentaurusTotalCurrentDensity_A_cm2);
     vector("ConductionCurrentDensity", sentaurusTotalCurrentDensity_A_cm2);
+    // Export the element transport mobility separately from the historical
+    // nodal fields used by the current and velocity diagnostics above.
+    if (resolvedMobilityConfig.edgeAveraging == "element_box_phumob" &&
+        (selection.wantsScalar("eMobility") || selection.wantsScalar("hMobility"))) {
+        const detail::EdgeMobilityCarrierState state{
+            0., 0., 0., 0., &sol.n, &sol.p, &sol.phin, &sol.phip};
+        std::vector<Real> weights(N), electrons(N), holes(N);
+        for (Index cid = 0; cid < mesh.numCells(); ++cid) {
+            const Material& material = cellMaterials[cid];
+            if (!detail::isTransportMaterial(material)) continue;
+            const Cell& cell = mesh.getCell(cid);
+            const Real area = detail::triangleArea(mesh, cell);
+            if (!(area > 0.) || !std::isfinite(area))
+                throw std::invalid_argument("VTU mobility requires positive finite triangle areas");
+            const Real w = 1. / area;
+            auto value = [&](CarrierType carrier) {
+                const Real mu = detail::elementBoxCellMobility(
+                    mesh, doping, *mobility, material, cid, carrier,
+                    &resolvedMobilityConfig, &state, &sol.psi);
+                return units.internalMobilityToM2PerVS(mu) * 1.e4;
+            };
+            const Real mn = value(CarrierType::Electron), mp = value(CarrierType::Hole);
+            for (Index i : cell.node_ids) {
+                weights[i] += w;
+                electrons[i] += w * mn;
+                holes[i] += w * mp;
+            }
+        }
+        for (Index i = 0; i < N; ++i) {
+            if (weights[i] == 0.) continue;
+            electronMobility_cm2_V_s[i] = electrons[i] / weights[i];
+            holeMobility_cm2_V_s[i] = holes[i] / weights[i];
+        }
+    }
     scalar("eMobility", electronMobility_cm2_V_s);
     scalar("hMobility", holeMobility_cm2_V_s);
     scalar("eVelocity", electronVelocity_cm_s);
