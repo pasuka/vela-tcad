@@ -123,6 +123,16 @@ def project(mesh, edges=None, boxes=None, avalanche=None, local=None):
         mask, index = vertices(c, nodes)
         # Order by cell ID. Each cell probe repeats a single scalar on its three vertices.
         cell = c[mask].astype(int)
+        # Vertex mobility in the TrenchGate plots uses inverse geometric
+        # triangle area. The control volume measure below is for integration.
+        left, right = (xy[si[:, k]] - xy[si[:, 0]] for k in (1, 2))
+        twice_area = np.abs(left[:, 0]*right[:, 1] - left[:, 1]*right[:, 0])
+        if not np.isfinite(twice_area).all() or (twice_area <= 0).any():
+            raise ValueError("invalid silicon triangle area")
+        weight = np.zeros(len(tri))
+        weight[region["cell_ids"]] = twice_area.min() / twice_area
+        inverse = weight[cell]
+        inverse_sum = np.bincount(index, inverse)[ids]
         area = measure[mask]
         den = np.bincount(index, area)[ids]
         if (den <= 0).any() or (area < 0).any():
@@ -140,6 +150,8 @@ def project(mesh, edges=None, boxes=None, avalanche=None, local=None):
                     by_cell = np.zeros(len(tri))
                     by_cell[region["cell_ids"]] = field
                     result[key+"_cell_J"+axis+"_A_cm2"] = np.bincount(index, area*by_cell[cell])[ids]/den
+            result[key+"_inverse_area_mu_cm2_Vs"] = (
+                np.bincount(index, inverse*mu[mask]*1e4)[ids] / inverse_sum)
             result[key+"_box_mu_cm2_Vs"] = np.bincount(index, area*mu[mask]*1e4)[ids]/den
             result[key+"_cell_mu_cm2_Vs"] = (np.bincount(index, mu[mask]*1e4)[ids] /
                                              np.bincount(index)[ids])
