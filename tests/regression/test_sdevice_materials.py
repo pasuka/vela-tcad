@@ -231,8 +231,23 @@ class NativeDosMassRegressionTest(unittest.TestCase):
         self.assertAlmostEqual(nc/2.8582520073866568e19, 1., delta=1e-9)
         self.assertAlmostEqual(nv/3.104628932474839e19, 1., delta=1e-9)
 
+    def test_isothermal_silicon_against_closed_form(self):
+        for t in (250., 300., 350., 400.):
+            for narrow in (False, True):
+                with self.subTest(temperature=t, narrow=narrow):
+                    out = mat.emit_materials(mat.default_models_par_path(), constants_profile="codata2018",
+                                             active_models=["OldSlotboom"] if narrow else [],
+                                             temperature_K=t, mesh_materials=["Si"])
+                    material = _material(out, "Si")
+                    expected = pn2d_silicon_closed_form(narrow, t)
+                    for name, key in (("bandgap_eV", "bandgap_eV"),
+                                      ("conduction_band_density_of_states_cm3", "Nc"),
+                                      ("valence_band_density_of_states_cm3", "Nv"),
+                                      ("intrinsic_carrier_density_cm3", "ni")):
+                        self.assertAlmostEqual(material[name] / expected[key], 1., delta=1e-8)
+
     def test_offset_follows_active_model_and_temperature(self):
-        for temperature in (250., 300., 350.):
+        for temperature in (250., 300., 350., 400.):
             for models in ([], ["OldSlotboom"]):
                 result = mat.emit_materials(mat.default_models_par_path(), active_models=models,
                                            temperature_K=temperature, mesh_materials=["Si"])
@@ -254,7 +269,7 @@ class NativeDosMassRegressionTest(unittest.TestCase):
 
     def test_dg_affinity_uses_temperature_at_fixed_bgn_reference(self):
         defaults = mat.default_models_par_path()
-        for temperature in (250., 300., 350.):
+        for temperature in (250., 300., 350., 400.):
             result = mat.emit_materials(defaults, active_models=["eQuantumPotential", "OldSlotboom"],
                                         temperature_K=temperature, mesh_materials=["Si"])
             silicon = _material(result, "Si")
@@ -409,7 +424,7 @@ class FailClosedTest(unittest.TestCase):
             result = mat.emit_materials(par, active_models=[], temperature_K=300.0, mesh_materials=["Si"])
             self.assertIn("inactive", result.report["counts"])
 
-    def test_approximated_needs_allow_lossy(self) -> None:
+    def test_carrier_specific_mobility_is_frozen_at_device_temperature(self) -> None:
         text = 'Material = "Silicon" {\nConstantMobility:\n{\n  mumax = 1417 , 470.5  # [cm^2/(Vs)]\n' \
                '  Exponent = 2.5 , 2.2  # [1]\n}\n}\n'
         with _tmpdir() as tmp:
@@ -417,16 +432,16 @@ class FailClosedTest(unittest.TestCase):
             # At 300 K the exponent is inert whatever its value.
             ok = mat.emit_materials(par, active_models=[], temperature_K=300.0, mesh_materials=["Si"])
             self.assertIn(("ConstantMobility", "Exponent"), {(x["section"], x["parameter"]) for x in ok.report["inert"]})
-            with self.assertRaises(mat.MaterialsError) as ctx:
-                mat.emit_materials(par, active_models=[], temperature_K=350.0, mesh_materials=["Si"])
-            self.assertEqual("E404", ctx.exception.message_id)
-            self.assertIn("(approximated)", ctx.exception.message)
-            lossy = mat.emit_materials(par, active_models=[], temperature_K=350.0, mesh_materials=["Si"],
-                                       allow_lossy=True)
-            self.assertEqual([("ConstantMobility", "Exponent")],
-                             [(x["section"], x["parameter"]) for x in lossy.report["lossy"]])
-            self.assertTrue(lossy.report["allow_lossy"])
-            self.assertEqual(1417.0, _material(lossy, "Si")["electron_mobility_cm2_per_V_s"])
+            for temperature in (250, 350, 400):
+                result = mat.emit_materials(par, active_models=[], temperature_K=temperature,
+                                            mesh_materials=["Si"], extended80_temperature_literal=str(temperature))
+                self.assertFalse(result.report["lossy"])
+                si = _material(result, "Si")
+                decimal_mu = si["decimal_mobility_cm2_per_V_s"]
+                for i, (carrier, mu, power) in enumerate((("electron", 1417, 2.5), ("hole", 470.5, 2.2))):
+                    self.assertAlmostEqual(float(decimal_mu[i]) / (mu * (300 / temperature)**power), 1., delta=1e-12)
+                    expected = mu * math.exp(-power * math.log(temperature / 300))
+                    self.assertAlmostEqual(si[carrier + "_mobility_cm2_per_V_s"] / expected, 1., delta=1e-10)
 
     def test_bgn2chi_is_lossy_when_band_edges_are_observable(self) -> None:
         ir = _ir(IV_IR)

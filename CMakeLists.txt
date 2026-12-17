@@ -2607,6 +2607,22 @@ if(VELA_ENABLE_TRENCHGATE_IGBT_CI OR VELA_ENABLE_TRENCHGATE_IGBT_IV_CI)
     endforeach()
 endif()
 
+option(VELA_ENABLE_ISOTHERMAL_CI "Register PN, BJT and MOS sd-sim temperature sweeps" OFF)
+if(VELA_ENABLE_ISOTHERMAL_CI)
+    if(NOT TARGET PkgConfig::UMFPACK OR NOT VELA_PHYSICAL_CONSTANTS_PROFILE STREQUAL "sentaurus_u2022_12")
+        message(FATAL_ERROR "Isothermal regressions require SuiteSparse UMFPACK and sentaurus_u2022_12 constants")
+    endif()
+    add_dependencies(sd-sim vela_example_runner)
+    foreach(_thermal_case IN ITEMS pn bjt mos)
+        add_test(NAME isothermal_${_thermal_case}_sdevice
+            COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/regression/isothermal_devices.py"
+                ${_thermal_case} --launcher $<TARGET_FILE:sd-sim>
+                --output "${CMAKE_CURRENT_BINARY_DIR}/isothermal-reports")
+        set_tests_properties(isothermal_${_thermal_case}_sdevice PROPERTIES LABELS "isothermal;sdevice" TIMEOUT 3600)
+        vela_set_windows_msys2_test_path(isothermal_${_thermal_case}_sdevice)
+    endforeach()
+endif()
+
 option(VELA_ENABLE_MOS_REFERENCE_CI "Register SimpleMOS Id-Vg and Templates LDMOS D5 Id-Vd sd-sim regressions" OFF)
 if(VELA_ENABLE_MOS_REFERENCE_CI)
     if(NOT TARGET PkgConfig::UMFPACK)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from ..materials.isothermal import REFERENCE_K, lattice_mobility
 from .common import DeckEmitError, _decision
 from .coefficients import _set, apply_parameters
 from .slot import apply_idvd_population
@@ -70,15 +71,30 @@ def _model_defaults(physics, decisions):
     return deck
 
 
+def silicon_lattice(report):
+    silicon = next(m for m in report["materials"] if m["name"] == "Si")
+    return {p["parameter"]: p["values"] for p in silicon["parameters"]
+            if p["section"] == "ConstantMobility"}
+
+
+def bind_masetti_lattice(solver, params):
+    # The Masetti kernel reads mu_const, not the material mobility.
+    if solver["mobility"]["model"].startswith("masetti") and "mumax" in params:
+        n, p = lattice_mobility(params["mumax"], params.get("Exponent", [2.2, 2.2]), solver["temperature_K"])
+        solver["mobility"].update(electron_mu_const_cm2_V_s=n, hole_mu_const_cm2_V_s=p)
+
+
 def emit_physics(ir: dict, report: dict, decisions: list) -> dict:
     deck = _model_defaults(ir["physics"], decisions)
     apply_parameters(deck, report)
     if report.get("slot_idvd_population_coordinates"):
         apply_idvd_population(deck, report, ir["physics"]["temperature_K"] or 300, decisions)
     solver = deck["solver"]
-    solver["temperature_K"] = ir["physics"]["temperature_K"] or 300.0
+    solver["temperature_K"] = ir["physics"]["temperature_K"]
     if report.get("temperature_K") != solver["temperature_K"]:
         raise DeckEmitError("E407", detail="IR and materials temperatures differ")
+    if solver["temperature_K"] != REFERENCE_K and solver["mobility"]["model"].startswith("masetti"):
+        bind_masetti_lattice(solver, silicon_lattice(report))
     # OldSlotboom dEg0 is already in the material ni; retain only the doping law here.
     return solver
 

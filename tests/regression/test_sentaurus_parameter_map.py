@@ -390,10 +390,10 @@ class KnownOverstatementTest(unittest.TestCase):
         self.assertEqual(mutunnel.status, pmap.STATUS_UNSUPPORTED_MODEL)
         self.assertIsNone(mutunnel.target)
 
-    def test_constant_mobility_exponent_is_approximated(self):
-        """Vela hardcodes -2.2 for both carriers; .par has 2.5 and 2.2."""
+    def test_constant_mobility_exponent_is_frozen(self):
         result = pmap.classify("ConstantMobility", "Exponent")
-        self.assertEqual(result.status, pmap.STATUS_APPROXIMATED)
+        self.assertEqual(result.status, pmap.STATUS_FROZEN)
+        self.assertEqual(result.entry.target, pmap.lookup("ConstantMobility", "mumax").target)
 
     def test_high_field_temperature_exponents_are_approximated(self):
         for name in ("betaexp", "vsatexp"):

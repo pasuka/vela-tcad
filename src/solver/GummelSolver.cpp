@@ -233,6 +233,7 @@ GummelConfig gummelConfigFromJson(const nlohmann::json& json, UnitScalingConfig 
         if (value.is_string()) {
             cfg.impactIonization = impactIonizationModelConfig(
                 value.get<std::string>(), scaling);
+            cfg.impactIonization.temperature_K = cfg.temperature_K;
         } else if (value.is_object()) {
             cfg.impactIonization = impactIonizationModelConfig(
                 value.value("model", cfg.impactIonization.model), scaling);
@@ -363,7 +364,7 @@ GummelConfig gummelConfigFromJson(const nlohmann::json& json, UnitScalingConfig 
             cfg.impactIonization.referenceTemperature_K = value.value(
                 "reference_temperature_K", cfg.impactIonization.referenceTemperature_K);
             cfg.impactIonization.temperature_K = value.value(
-                "temperature_K", cfg.impactIonization.temperature_K);
+                "temperature_K", cfg.temperature_K);
             cfg.impactIonization.carrierVelocity = value.value(
                 "carrier_velocity_m_s", cfg.impactIonization.carrierVelocity);
         } else {
@@ -378,7 +379,7 @@ GummelConfig gummelConfigFromJson(const nlohmann::json& json, UnitScalingConfig 
     detail::validateImpactIonizationDrivingForce(cfg.impactIonization, "gummelConfigFromJson");
     (void)BandToBandTunnelingModel(cfg.bandToBand);
 
-    if (cfg.temperature_K <= 0.0)
+    if (!std::isfinite(cfg.temperature_K) || cfg.temperature_K <= 0.0)
         throw std::invalid_argument("gummelConfigFromJson: temperature_K must be positive.");
     (void)usesFermiDirac(cfg.carrierStatistics);
     if (cfg.carrierFloor < 0.0 || !std::isfinite(cfg.carrierFloor))

@@ -565,6 +565,8 @@ def parse_physics_block(block: Block, ctx: ParseContext) -> PhysicsScope:
                 value = stream.take_value()
                 if head.value.lower() == "temperature":
                     scope.temperature_K = parse_number(value, "Temperature")
+                    if not 0 < scope.temperature_K < float("inf"):
+                        raise SyntaxIssue("Temperature must be finite and positive", value.line, value.value)
                     scope.temperature_literal = value.value
                 elif head.value.lower() == "areafactor":
                     factor = parse_number(value, "AreaFactor")
@@ -602,6 +604,7 @@ def combine_physics(scopes: List[PhysicsScope], ctx: ParseContext) -> dict:
             global_scope.effective.update(scope.effective)
             if scope.temperature_K is not None:
                 global_scope.temperature_K = scope.temperature_K
+                global_scope.temperature_literal = scope.temperature_literal
             if scope.area_factor is not None:
                 global_scope.area_factor = scope.area_factor
     # Several blocks can contribute independent models to a single target.

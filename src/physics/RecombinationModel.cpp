@@ -181,16 +181,16 @@ RecombinationModel::RecombinationModel(RecombinationModelConfig config)
         }
         validateLifetimeParameters(config_.srhDopingDependence.electron, "electron");
         validateLifetimeParameters(config_.srhDopingDependence.hole, "hole");
-        if (config_.srhDopingDependence.temperatureDependence &&
-            (!std::isfinite(config_.srhDopingDependence.temperature_K) ||
-             config_.srhDopingDependence.temperature_K <= 0.0 ||
-             !std::isfinite(config_.srhDopingDependence.referenceTemperature_K) ||
-             config_.srhDopingDependence.referenceTemperature_K <= 0.0 ||
-             !std::isfinite(config_.srhDopingDependence.electronTemperatureExponent) ||
-             !std::isfinite(config_.srhDopingDependence.holeTemperatureExponent))) {
-            throw std::invalid_argument(
-                "RecombinationModel: invalid SRH temperature-dependence parameters.");
-        }
+    }
+    if (config_.srhDopingDependence.temperatureDependence &&
+        (!std::isfinite(config_.srhDopingDependence.temperature_K) ||
+         config_.srhDopingDependence.temperature_K <= 0.0 ||
+         !std::isfinite(config_.srhDopingDependence.referenceTemperature_K) ||
+         config_.srhDopingDependence.referenceTemperature_K <= 0.0 ||
+         !std::isfinite(config_.srhDopingDependence.electronTemperatureExponent) ||
+         !std::isfinite(config_.srhDopingDependence.holeTemperatureExponent))) {
+        throw std::invalid_argument(
+            "RecombinationModel: invalid SRH temperature-dependence parameters.");
     }
     if (augerEnabled_ && (config_.augerCn < 0.0 || config_.augerCp < 0.0))
         throw std::invalid_argument("RecombinationModel: Auger coefficients cannot be negative.");
@@ -202,18 +202,23 @@ RecombinationModel::RecombinationModel(RecombinationModelConfig config)
         throw std::invalid_argument("RecombinationModel: invalid Auger density dependence.");
 }
 
+template<class Scalar>
+static Scalar lifetimeAtTemperature(Scalar base, const SRHDopingDependenceConfig& cfg,
+                                    Real exponent)
+{
+    if (!cfg.temperatureDependence)
+        return base;
+    return base * std::pow(Scalar(cfg.temperature_K) / cfg.referenceTemperature_K, Scalar(exponent));
+}
+
 Real RecombinationModel::electronLifetime(Real dopingConcentration) const
 {
     const Real base = config_.srhDopingDependence.enabled
         ? dopingDependentLifetime(
             dopingConcentration, config_.srhDopingDependence.electron)
         : config_.taun;
-    if (!config_.srhDopingDependence.temperatureDependence)
-        return base;
-    return base * std::pow(
-        config_.srhDopingDependence.temperature_K /
-            config_.srhDopingDependence.referenceTemperature_K,
-        config_.srhDopingDependence.electronTemperatureExponent);
+    const auto& cfg = config_.srhDopingDependence;
+    return lifetimeAtTemperature(base, cfg, cfg.electronTemperatureExponent);
 }
 
 Real RecombinationModel::holeLifetime(Real dopingConcentration) const
@@ -222,12 +227,8 @@ Real RecombinationModel::holeLifetime(Real dopingConcentration) const
         ? dopingDependentLifetime(
             dopingConcentration, config_.srhDopingDependence.hole)
         : config_.taup;
-    if (!config_.srhDopingDependence.temperatureDependence)
-        return base;
-    return base * std::pow(
-        config_.srhDopingDependence.temperature_K /
-            config_.srhDopingDependence.referenceTemperature_K,
-        config_.srhDopingDependence.holeTemperatureExponent);
+    const auto& cfg = config_.srhDopingDependence;
+    return lifetimeAtTemperature(base, cfg, cfg.holeTemperatureExponent);
 }
 
 Real RecombinationModel::srhDopingConcentration(
@@ -515,11 +516,8 @@ BoltzmannRecombinationLinearization RecombinationModel::populationLinearization(
             ? std::abs(donors-acceptors) : donors+acceptors;
         auto taun = cfg.enabled ? dopingDependentLifetime(impurities, coefficients.lifetime[0]) : coefficients.taun;
         auto taup = cfg.enabled ? dopingDependentLifetime(impurities, coefficients.lifetime[1]) : coefficients.taup;
-        if (cfg.temperatureDependence) {
-            const auto ratio = Scalar(cfg.temperature_K)/cfg.referenceTemperature_K;
-            taun *= std::pow(ratio,Scalar(cfg.electronTemperatureExponent));
-            taup *= std::pow(ratio,Scalar(cfg.holeTemperatureExponent));
-        }
+        taun = lifetimeAtTemperature(taun, cfg, cfg.electronTemperatureExponent);
+        taup = lifetimeAtTemperature(taup, cfg, cfg.holeTemperatureExponent);
         const auto denominator = taup*(n+electronTrap)+taun*(p+holeTrap);
         if (std::abs(denominator) >= static_cast<Scalar>(1.0e-100L)) {
             const auto exact = fermi ? fermiExcess : excess(n,p);

@@ -445,3 +445,82 @@ TEST_CASE("A path crossing a disabled region accumulates only the active length"
         std::reverse(path.begin(), path.end());
     }
 }
+
+TEST_CASE("Isothermal silicon populations invert and differentiate over four temperatures",
+          "[isothermal][statistics]")
+{
+    const MaterialDatabase database;
+    for (Real t : {250., 300., 350., 400.}) {
+        CAPTURE(t);
+        const Real vt = constants::kb * t / constants::q;
+        const auto si = database.getMaterial("Si", t);
+        const Real ni = si.ni, nc = *si.Nc_m3, nv = *si.Nv_m3;
+        const auto ref = database.getMaterial("Si");
+        CHECK(nc / *ref.Nc_m3 == Catch::Approx(std::pow(t / 300., 1.5)).epsilon(1.e-10));
+        CHECK(nv / *ref.Nv_m3 == Catch::Approx(std::pow(t / 300., 1.5)).epsilon(1.e-10));
+        CHECK(ni == Catch::Approx(std::sqrt(nc * nv) * std::exp(-*si.bandgap_eV / (2 * vt))).epsilon(1.e-8));
+        for (const auto model : {"boltzmann", "fermi_dirac"}) {
+            CarrierStatisticsConfig cfg;
+            cfg.model = model;
+            for (Real eta : {-22., -2., 0., 5.}) {
+                CAPTURE(model, eta);
+                const Real qn = vt * (std::log(ni / nc) - eta);
+                const Real qp = vt * (eta - std::log(ni / nv));
+                auto n = [&](Real x) { return electronDensity(ni, nc, 0., x, vt, cfg); };
+                auto p = [&](Real x) { return holeDensity(ni, nv, 0., x, vt, cfg); };
+                CHECK(electronQuasiFermiPotential(ni, nc, 0., n(qn), vt, cfg) == Catch::Approx(qn).margin(1.e-10));
+                CHECK(holeQuasiFermiPotential(ni, nv, 0., p(qp), vt, cfg) == Catch::Approx(qp).margin(1.e-10));
+                const Real h = vt * 1.e-4;
+                CHECK(-electronDensityDerivativeEta(ni, nc, 0., qn, vt, cfg) / vt ==
+                      Catch::Approx((n(qn + h) - n(qn - h)) / (2 * h)).epsilon(1.e-5));
+                CHECK(holeDensityDerivativeEta(ni, nv, 0., qp, vt, cfg) / vt ==
+                      Catch::Approx((p(qp + h) - p(qp - h)) / (2 * h)).epsilon(1.e-5));
+                if (eta == -22.) {
+                    CHECK(n(qn) == Catch::Approx(nc * std::exp(eta)).epsilon(1.e-8));
+                    CHECK(p(qp) == Catch::Approx(nv * std::exp(eta)).epsilon(1.e-8));
+                }
+            }
+            for (Real net : {-1.e26, 1.e26}) {
+                const auto eq = equilibriumCarrierState(net, ni, nc, nv, vt, cfg);
+                CHECK(eq.n - eq.p == Catch::Approx(net).epsilon(1.e-8));
+                CHECK(eq.n > 0.);
+                CHECK(eq.p > 0.);
+            }
+        }
+    }
+}
+
+TEST_CASE("Regional SRH lifetime and ionization use the same lattice temperature",
+          "[region_physics][isothermal]")
+{
+    for (Real t : {250., 300., 350., 400.}) {
+        CAPTURE(t);
+        auto json = regionalAvalanche();
+        json["temperature_K"] = t;
+        json["srh_doping_dependence"] = {{"enabled", false}, {"temperature_dependence", true},
+            {"electron_temperature_exponent", -1.5}, {"hole_temperature_exponent", 2.}};
+        json["region_physics"][0]["srh_doping_dependence"] = {{"electron_temperature_exponent", -1.}};
+        const auto cfg = newtonConfigFromJson(json);
+        CHECK(cfg.regionalRecombination.at("right").srhDopingDependence.electronTemperatureExponent == -1.5);
+        const auto& left = cfg.regionalRecombination.at("left");
+        auto law = cfg.sourceConfig();
+        law.regions.clear();
+        law.taun = left.taun;
+        law.taup = left.taup;
+        law.srhDopingDependence = left.srhDopingDependence;
+        const RecombinationModel srh(law);
+        CHECK(srh.electronLifetime(0.) == Catch::Approx(2.e-9 * 300. / t).epsilon(1.e-8));
+        CHECK(srh.holeLifetime(0.) == Catch::Approx(3.e-9 * t * t / 90000.).epsilon(1.e-8));
+        const Real scale = .063 * constants::q / (2 * constants::kb);
+        const Real gamma = std::tanh(scale / 300.) / std::tanh(scale / t);
+        const auto& av = cfg.impactIonization;
+        CHECK(av.temperature_K == t);
+        CHECK(av.regionalModels.at("left")->electronCoefficient(1.e4) ==
+              Catch::Approx(1.e6 * gamma * std::exp(-gamma)).epsilon(1.e-8));
+        auto inactive = json;
+        inactive["srh_doping_dependence"]["temperature_dependence"] = false;
+        CHECK_THROWS_AS(newtonConfigFromJson(inactive), std::invalid_argument);
+        json["impact_ionization"]["temperature_K"] = t + 1.;
+        CHECK_THROWS_AS(newtonConfigFromJson(json), std::invalid_argument);
+    }
+}

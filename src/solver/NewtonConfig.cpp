@@ -326,8 +326,21 @@ static SRHDopingDependenceConfig regionalLifetime(const nlohmann::json& row,
 {
     auto result = cfg.srhDopingDependence;
     if (!row.contains("srh_doping_dependence")) return result;
-    const auto& local = row.at("srh_doping_dependence");
-    if (!result.enabled || !local.is_object() || local.empty())
+    auto local = row.at("srh_doping_dependence");
+    if (!local.is_object() || local.empty())
+        throw std::invalid_argument("Expected regional SRH parameters");
+    auto readExponent = [&](const char* name, Real& exponent) {
+        if (!local.contains(name)) return;
+        const auto& value = local.at(name);
+        if (!result.temperatureDependence || !value.is_number() || !std::isfinite(value.get<Real>()))
+            throw std::invalid_argument("Regional SRH exponent requires active temperature dependence and a finite number");
+        exponent = value.get<Real>();
+        local.erase(name);
+    };
+    readExponent("electron_temperature_exponent", result.electronTemperatureExponent);
+    readExponent("hole_temperature_exponent", result.holeTemperatureExponent);
+    if (local.empty()) return result;
+    if (!result.enabled)
         throw std::invalid_argument("Regional SRH coefficients require SRH(DopingDep)");
     if (!local.value("enabled", true)) {
         if (local.size() != 1)
@@ -433,12 +446,13 @@ static void parseRegionPhysics(const nlohmann::json& parent, NewtonConfig& cfg, 
     require("transport", "state_variables", cfg.stateVariables);
     require("transport", "coupled_operator", cfg.coupledOperator);
     require("transport", "split_dd_state", cfg.splitDDState);
-    require("transport", "temperature_K", cfg.temperature_K);
+    if (impact.model != "none" && impact.temperature_K != cfg.temperature_K)
+        throw std::invalid_argument("region_physics requires one isothermal avalanche temperature");
     require("transport", "recombination_volume_policy", cfg.recombinationVolumePolicy);
     if (cfg.electronQuantumPotential.enabled || usesFermiDirac(cfg.carrierStatistics) ||
         !cfg.mobility.supportsRegionalMobility() || cfg.carrierDiagonalFloor.enabled ||
         cfg.bandToBand.model != "none" || !cfg.recombinationMaterials.empty())
-        throw std::invalid_argument("region_physics requires classical 300 K Newton QF with constant or Masetti SG mobility");
+        throw std::invalid_argument("region_physics requires classical isothermal Newton QF with constant or Masetti SG mobility");
     for (const auto& row : rows) {
         if (!row.is_object() || !row.contains("name") || !row.at("name").is_string())
             throw std::invalid_argument("region_physics requires named region objects");
@@ -1461,6 +1475,7 @@ NewtonConfig newtonConfigFromJson(const nlohmann::json& json, UnitScalingConfig 
         if (value.is_string()) {
             cfg.impactIonization = impactIonizationModelConfig(
                 value.get<std::string>(), scaling);
+            cfg.impactIonization.temperature_K = cfg.temperature_K;
         } else if (value.is_object()) {
             cfg.impactIonization = impactIonizationModelConfig(
                 value.value("model", cfg.impactIonization.model), scaling);
@@ -1556,7 +1571,7 @@ NewtonConfig newtonConfigFromJson(const nlohmann::json& json, UnitScalingConfig 
             cfg.impactIonization.referenceTemperature_K = value.value(
                 "reference_temperature_K", cfg.impactIonization.referenceTemperature_K);
             cfg.impactIonization.temperature_K = value.value(
-                "temperature_K", cfg.impactIonization.temperature_K);
+                "temperature_K", cfg.temperature_K);
             cfg.impactIonization.carrierVelocity = value.value(
                 "carrier_velocity_m_s", cfg.impactIonization.carrierVelocity);
         } else {
@@ -1773,7 +1788,7 @@ NewtonConfig newtonConfigFromJson(const nlohmann::json& json, UnitScalingConfig 
         cfg.residualWeightPhin,
         cfg.residualWeightPhip,
         "newtonConfigFromJson");
-    if (cfg.temperature_K <= 0.0)
+    if (!std::isfinite(cfg.temperature_K) || cfg.temperature_K <= 0.0)
         throw std::invalid_argument("newtonConfigFromJson: temperature_K must be positive.");
     if (cfg.electronQuantumPotential.couplingMode != "outer" &&
         cfg.electronQuantumPotential.couplingMode != "frozen" &&

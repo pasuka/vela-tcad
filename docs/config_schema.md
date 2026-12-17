@@ -5986,7 +5986,7 @@ Region = "right" {
 ```
 
 - The supported path uses a silicon-only Tri3 mesh with barycentric volumes,
-  300 K, double precision, Boltzmann statistics, edge SG mobility and
+  one uniform lattice temperature, double precision, Boltzmann statistics, edge SG mobility and
   coupled Newton in quasi-Fermi coordinates. Poisson initialization is
   supported. Tunneling, quantum corrections, surface mobility,
   population operators, sidecars and special device profiles are excluded.
@@ -5999,7 +5999,8 @@ Region = "right" {
   `tau_n_s` and `tau_p_s` are in seconds. These names also work at solver
   level as alternatives to `taun` and `taup`. Do not specify both spellings
   for one carrier. Nonnegative `auger_cn_cm6_per_s` and `auger_cp_cm6_per_s`
-  include the sum of the inherited or overridden A, B and C at 300 K.
+  use the inherited or overridden polynomial `A + B r + C r²`, where
+  `r = T / 300 K`.
 - Shared nodes retain a single electrical state. Each adjacent cell
   contributes its rate times one third of its area. On a shared edge the
   constant SG mobility is the arithmetic mean over adjacent cells, as for
@@ -6010,6 +6011,43 @@ Region = "right" {
   one section gives a small-signal current ratio of 2/3. The
   [assembly tests](../tests/test_region_physics.cpp) additionally cover
   unequal cell areas, region selection and Jacobian consistency.
+
+#### Isothermal material evaluation
+
+Set `Physics { Temperature=350 }` once for the whole device. A scoped
+temperature must equal the global value. The default remains 300 K.
+For each new temperature, re-emit the CMD and PAR. The material compiler
+evaluates the Varshni gap, Formula 1 DOS masses, Nc, Nv and intrinsic
+density at that temperature, folding the selected constant BGN offset
+once. The bulk reference affinity and dielectric constant stay fixed.
+The solver handles local doping-dependent narrowing and carrier statistics.
+A native material supplied at another reference temperature still uses
+the legacy fixed-gap scaling law. That path cannot recover the original
+PAR operands from a frozen material file.
+
+Example PAR block for carrier-specific temperature dependence
+
+```text
+ConstantMobility {
+  mumax = 1000, 400
+  Exponent = 2.5, 2
+}
+```
+
+Each mobility at T equals its 300 K
+reference times `r^(-Exponent)`. The built-in pair remains 2.2, 2.2.
+For `Recombination(SRH(TempDependence))` the solver multiplies the
+constant or doping-dependent lifetime by `r^Talpha`. In a regional
+PAR, each pair can inherit or replace the material pair. The emitted
+`srh_doping_dependence` object uses `electron_temperature_exponent` and
+`hole_temperature_exponent`, independent of the doping-law switch.
+Van Overstraeten inherits the solver temperature. A different explicit
+temperature is rejected for regional avalanche.
+
+The [four-temperature checks](../tests/regression/README.md#isothermal-device-sweeps)
+cover 250, 300, 350 and 400 K. Calibrated device profiles retain their
+own temperature restrictions. Regional models retain the Boltzmann
+restriction. Uniform Fermi statistics are covered separately.
 
 #### Nonlinear silicon transport and lifetimes
 

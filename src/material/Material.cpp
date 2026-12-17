@@ -7,11 +7,11 @@ namespace vela {
 
 Material Material::atTemperature(Real targetTemperature_K) const
 {
-    if (targetTemperature_K <= 0.0)
+    if (!std::isfinite(targetTemperature_K) || targetTemperature_K <= 0.0)
         throw std::invalid_argument("Material::atTemperature: temperature_K must be positive.");
 
     const Real referenceTemperature = temperature_K.value_or(constants::T0);
-    if (referenceTemperature <= 0.0)
+    if (!std::isfinite(referenceTemperature) || referenceTemperature <= 0.0)
         throw std::invalid_argument("Material::atTemperature: reference temperature_K must be positive.");
 
     Material adjusted = *this;

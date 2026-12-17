@@ -480,52 +480,62 @@ double holeDensity(double ni, double psi, double phip, double Vt)
     return ni * std::exp(arg);
 }
 
-Real electronDensity(Real ni, Real Nc, Real psi, Real phin, Real Vt,
-                     CarrierStatisticsModel model)
+namespace {
+
+// Both carriers use the same population law. Only the sign of the
+// electrostatic to quasi-Fermi potential difference depends on the carrier.
+template<bool derivative>
+Real population(Real ni, Real dos, Real difference, Real vt, CarrierStatisticsModel model)
 {
-    validateDensityArguments(ni, Nc, Vt, model);
+    validateDensityArguments(ni, dos, vt, model);
     if (ni == 0.0)
         return 0.0;
     if (!usesFermiDirac(model))
-        return ni * limitedExp((psi - phin) / Vt);
-    const Real eta = (psi - phin) / Vt + std::log(ni / Nc);
-    return model==CarrierStatisticsModel::FermiDiracJoyceDixon
-        ? experimental::JoyceDixonStatistics::density(eta,Nc) : scaledFermiHalf(Nc, eta);
+        return ni * limitedExp(difference / vt);
+    const Real eta = difference / vt + std::log(ni / dos);
+    return scaledFermiHalf<derivative>(dos, eta, model);
+}
+
+Real inversePopulation(Real ni, Real dos, Real density, Real vt,
+                       const CarrierStatisticsConfig& config, Real* etaOut)
+{
+    const auto model = carrierStatisticsModel(config);
+    validateDensityArguments(ni, dos, vt, model);
+    if (!(density > 0.0) || !std::isfinite(density) || ni == 0.0)
+        throw std::invalid_argument("Quasi-Fermi inversion requires positive finite densities.");
+    const bool fermi = usesFermiDirac(model);
+    const Real eta = !fermi ? std::log(density / ni)
+        : model == CarrierStatisticsModel::FermiDiracJoyceDixon
+            ? experimental::JoyceDixonStatistics::inverseDensity(density, dos)
+            : inverseFermiDiracHalf(density / dos, model);
+    if (etaOut) *etaOut = eta;
+    return vt * (fermi ? eta - std::log(ni / dos) : eta);
+}
+
+} // namespace
+
+Real electronDensity(Real ni, Real Nc, Real psi, Real phin, Real Vt,
+                     CarrierStatisticsModel model)
+{
+    return population<false>(ni, Nc, psi - phin, Vt, model);
 }
 
 Real holeDensity(Real ni, Real Nv, Real psi, Real phip, Real Vt,
                  CarrierStatisticsModel model)
 {
-    validateDensityArguments(ni, Nv, Vt, model);
-    if (ni == 0.0)
-        return 0.0;
-    if (!usesFermiDirac(model))
-        return ni * limitedExp((phip - psi) / Vt);
-    const Real eta = (phip - psi) / Vt + std::log(ni / Nv);
-    return model==CarrierStatisticsModel::FermiDiracJoyceDixon
-        ? experimental::JoyceDixonStatistics::density(eta,Nv) : scaledFermiHalf(Nv, eta);
+    return population<false>(ni, Nv, phip - psi, Vt, model);
 }
 
 Real electronDensityDerivativeEta(Real ni, Real Nc, Real psi, Real phin, Real Vt,
                                   CarrierStatisticsModel model)
 {
-    const Real n = electronDensity(ni, Nc, psi, phin, Vt, model);
-    if (!usesFermiDirac(model) || n == 0.0)
-        return n;
-    const Real eta = (psi - phin) / Vt + std::log(ni / Nc);
-    return model==CarrierStatisticsModel::FermiDiracJoyceDixon
-        ? experimental::JoyceDixonStatistics::densityDerivativeEta(eta,Nc) : scaledFermiHalf<true>(Nc, eta);
+    return population<true>(ni, Nc, psi - phin, Vt, model);
 }
 
 Real holeDensityDerivativeEta(Real ni, Real Nv, Real psi, Real phip, Real Vt,
                               CarrierStatisticsModel model)
 {
-    const Real p = holeDensity(ni, Nv, psi, phip, Vt, model);
-    if (!usesFermiDirac(model) || p == 0.0)
-        return p;
-    const Real eta = (phip - psi) / Vt + std::log(ni / Nv);
-    return model==CarrierStatisticsModel::FermiDiracJoyceDixon
-        ? experimental::JoyceDixonStatistics::densityDerivativeEta(eta,Nv) : scaledFermiHalf<true>(Nv, eta);
+    return population<true>(ni, Nv, phip - psi, Vt, model);
 }
 
 Real electronDensity(Real ni, Real Nc, Real psi, Real phin, Real Vt,
@@ -557,37 +567,13 @@ Real holeDensityDerivativeEta(Real ni, Real Nv, Real psi, Real phip, Real Vt,
 Real electronQuasiFermiPotential(Real ni, Real Nc, Real psi, Real n, Real Vt,
                                  const CarrierStatisticsConfig& config, Real* etaOut)
 {
-    const CarrierStatisticsModel model = carrierStatisticsModel(config);
-    validateDensityArguments(ni, Nc, Vt, model);
-    if (!(n > 0.0) || ni == 0.0)
-        throw std::invalid_argument("electronQuasiFermiPotential: densities must be positive.");
-    if (!usesFermiDirac(model)) {
-        const Real eta = std::log(n / ni);
-        if (etaOut) *etaOut = eta;
-        return psi - Vt * eta;
-    }
-    const Real eta=model==CarrierStatisticsModel::FermiDiracJoyceDixon
-        ? experimental::JoyceDixonStatistics::inverseDensity(n,Nc) : inverseFermiDiracHalf(n / Nc, model);
-    if (etaOut) *etaOut = eta;
-    return psi - Vt * (eta - std::log(ni / Nc));
+    return psi - inversePopulation(ni, Nc, n, Vt, config, etaOut);
 }
 
 Real holeQuasiFermiPotential(Real ni, Real Nv, Real psi, Real p, Real Vt,
                              const CarrierStatisticsConfig& config, Real* etaOut)
 {
-    const CarrierStatisticsModel model = carrierStatisticsModel(config);
-    validateDensityArguments(ni, Nv, Vt, model);
-    if (!(p > 0.0) || ni == 0.0)
-        throw std::invalid_argument("holeQuasiFermiPotential: densities must be positive.");
-    if (!usesFermiDirac(model)) {
-        const Real eta = std::log(p / ni);
-        if (etaOut) *etaOut = eta;
-        return psi + Vt * eta;
-    }
-    const Real eta=model==CarrierStatisticsModel::FermiDiracJoyceDixon
-        ? experimental::JoyceDixonStatistics::inverseDensity(p,Nv) : inverseFermiDiracHalf(p / Nv, model);
-    if (etaOut) *etaOut = eta;
-    return psi + Vt * (eta - std::log(ni / Nv));
+    return psi + inversePopulation(ni, Nv, p, Vt, config, etaOut);
 }
 
 EquilibriumCarrierState equilibriumCarrierState(

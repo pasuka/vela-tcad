@@ -755,3 +755,25 @@ Vela baseline. The regression does not establish agreement for that option.
 Parameter declaration. The test inserts one into a private copy, uses the
 equipotential metal projection, and verifies all 12 stage goals through
 150 V with `--check`. It does not measure the series-resistor BV.
+
+## Isothermal device sweeps
+
+Configure with `-DVELA_ENABLE_ISOTHERMAL_CI=ON`, SuiteSparse UMFPACK and
+`-DVELA_PHYSICAL_CONSTANTS_PROFILE=sentaurus_u2022_12`. Build `sd-sim` and
+`test_recombination`. Run `ctest --test-dir <build> -R '^isothermal_.*_sdevice$' --no-tests=error --output-on-failure`
+and `<build>/test_recombination '[isothermal]'`.
+
+The [driver](isothermal_devices.py) creates a fresh input for every
+temperature (250, 300, 350 and 400 K). It checks the two-region silicon
+PN junction at 0.2 V, the BJTcurrentBC grid with reported doping at
+0.4 V base bias, and the SimpleMOS n17 grid at 0.05 V drain bias.
+These are short generic transport sweeps. They check temperature binding,
+regional overrides, bias completion and finite, temperature-sensitive
+terminal currents. The absolute sum of terminal currents at the final
+bias must be at most 1% of the largest absolute terminal current.
+The MOS case uses 1 V gate bias and the fixture's population and
+interface discretization with constant mobility and SRH only.
+PN covers Auger, BJT covers Fermi statistics and OldSlotboom.
+These tests do not establish agreement with external
+reference curves at uncalibrated temperatures. See `isothermal-reports`
+for the emitted CMD files, logs and final current summaries in A/um.

@@ -282,6 +282,14 @@ Solve { Quasistationary(Goal {Name="drain" Voltage=10}) {
         self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
         self.assertEqual([m["key"] for m in ir["physics"]["effective"]],
                          ["Mobility.DopingDependence", "Recombination.SRH"])
+        warm = text + 'Physics { Temperature=350 }'
+        for value, accepted in (("350.0", True), ("300", False), ("350.000000000000001", False)):
+            parsed = parse_cmd_text(warm + f'Physics(Region="body") {{ Temperature={value} }}',
+                                    path_name="temperature.cmd")
+            self.assertEqual(parsed["verdict"]["accepted"], accepted, parsed["errors"])
+        for value in ("0", "-1", "1e999"):
+            parsed = parse_cmd_text(text + f'Physics {{ Temperature={value} }}', path_name="invalid.cmd")
+            self.assertFalse(parsed["verdict"]["accepted"])
         for block in ('Physics(Region="body") { Temperature=350 }',
                       'Physics(Material="Si") { Recombination(SRH(DopingDep)) }'):
             bad = parse_cmd_text(text + block, path_name="conflict.cmd")

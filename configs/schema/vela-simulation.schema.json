@@ -162,6 +162,8 @@
                 "type": "object", "minProperties": 1, "additionalProperties": false,
                 "properties": {
                   "enabled": {"type": "boolean"},
+                  "electron_temperature_exponent": {"type": "number"},
+                  "hole_temperature_exponent": {"type": "number"},
                   "electron": {"$ref": "#/$defs/srhLifetime"},
                   "hole": {"$ref": "#/$defs/srhLifetime"}
                 }

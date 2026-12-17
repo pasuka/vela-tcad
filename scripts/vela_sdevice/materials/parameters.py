@@ -172,10 +172,10 @@ class ParameterLibrary:
 
 _REGIONAL_PAIRS = {
     "vanOverstraetendeMan": {"a(low)", "a(high)", "b(low)", "b(high)", "E0"},
-    "ConstantMobility": {"mumax"},
+    "ConstantMobility": {"mumax", "Exponent"},
     "DopingDependence": {"mumin1", "mumin2", "mu1", "Pc", "Cr", "Cs", "alpha", "beta"},
     "HighFieldDependence": {"vsat0", "beta0"},
-    "Scharfetter": {"taumin", "taumax", "Nref", "gamma"},
+    "Scharfetter": {"taumin", "taumax", "Nref", "gamma", "Talpha"},
     "Auger": {"A", "B", "C"},
 }
 
@@ -189,6 +189,8 @@ def valid_regional_pair(section, parameter, values):
         if parameter == "E0":
             return values[0] == values[1] and values[0] > 0
         return min(values) >= 0 if parameter.startswith("a(") else min(values) > 0
+    if parameter in ("Talpha", "Exponent"):
+        return True  # Signed powers are permitted.
     if section == "Auger":
         return True  # Check the combined polynomial at the device temperature.
     if parameter in ("taumin", "mumin1", "mumin2", "mu1", "Pc"):

@@ -2,7 +2,6 @@
   "transport": {
     "state_variables": ["potential_quasi_fermi"],
     "coupled_operator": ["legacy"],
-    "temperature_K": [300],
     "split_dd_state": [false],
     "recombination_volume_policy": ["legacy_node"]
   },

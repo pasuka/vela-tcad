@@ -407,6 +407,45 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(result["tau_n_s"], 1.e-6)
         self.assertEqual(effective_region(solver, {"name": "left"})["mobility"]["electron_cr_cm3"], 4.e16)
 
+    def test_regional_temperature_inheritance(self):
+        cmd = nonlinear_junction(self.root)
+        rest = cmd.read_text().split("\n", 1)[1]
+        (self.root / "models.par").write_text("""Material = "Silicon" {
+ConstantMobility {
+ mumax = 1200, 500
+ Exponent = 2, 1
+}
+}
+Region = "left" {
+ConstantMobility {
+ Exponent = 3, 0
+}
+Scharfetter {
+ Talpha = -2, 0
+}
+}
+""")
+        for model in ("SRH(TempDependence)", "SRH"):
+            cmd.write_text("Physics { Temperature=400 Mobility(DopingDep) Recombination("
+                           + model + ") }\n" + rest)
+            result = self.call(str(cmd), "--check")
+            self.assert_exit(0, result)
+            solver = json.loads((self.work / "simulation_stage01.json").read_text())["solver"]
+            left, right = solver["region_physics"]
+            if model == "SRH":
+                # Inactive PAR operands must not activate a temperature law.
+                self.assertNotIn("srh_doping_dependence", left)
+                self.assertFalse(solver.get("srh_doping_dependence", {}).get("temperature_dependence"))
+                continue
+            self.assertAlmostEqual(solver["mobility"]["electron_mu_const_cm2_V_s"], 675)
+            self.assertAlmostEqual(solver["mobility"]["hole_mu_const_cm2_V_s"], 375)
+            self.assertAlmostEqual(left["mobility"]["electron_mu_const_cm2_V_s"], 506.25)
+            self.assertEqual(left["mobility"]["hole_mu_const_cm2_V_s"], 500)
+            self.assertEqual(left["srh_doping_dependence"]["hole_temperature_exponent"], 0)
+            self.assertEqual(right["mobility"]["electron_mu_const_cm2_V_s"],
+                             solver["mobility"]["electron_mu_const_cm2_V_s"])
+            self.assertEqual(right["srh_doping_dependence"]["hole_temperature_exponent"], -1.5)
+
     def test_regional_capability_matrix(self):
         from copy import deepcopy
         from vela_sdevice.deck_emit.regional import validate_regional_stage
@@ -422,7 +461,9 @@ class OrchestratorTests(unittest.TestCase):
                     solver["mobility"]["model"] = mobility
                     solver["impact_ionization"]["driving_force"] = drive
                     validate_regional_stage(solver, diagnostics)
-        for field, value in (("method", "gummel"), ("temperature_K", 350),
+        for temperature in (250, 300, 350, 400):
+            validate_regional_stage(dict(model, temperature_K=temperature), diagnostics)
+        for field, value in (("method", "gummel"), ("temperature_K", 0), ("temperature_K", float("nan")),
                              ("state_variables", "potential_density"), ("split_dd_state", True),
                              ("arithmetic_precision", "extended80"), ("carrier_statistics", {"model": "fermi"}),
                              ("electron_quantum_potential", {"enabled": True}),

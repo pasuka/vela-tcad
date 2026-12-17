@@ -245,25 +245,12 @@ def _rows() -> list[MappingEntry]:
         ))
 
     # -- Mobility --------------------------------------------------------
-    # ConstantMobility mumax is the lattice mobility at Tpar.
-    rows.append(MappingEntry(
-        section="ConstantMobility", parameter="mumax",
-        status=STATUS_FROZEN, target="materials[].mun / materials[].mup",
-        note=(
-            "Vela scales both carriers by the same hardcoded (T/T0)^-2.2, "
-            "while .par carries separate electron/hole exponents; only the "
-            "value at the reference temperature is trustworthy"
-        ),
-    ))
-    rows.append(MappingEntry(
-        section="ConstantMobility", parameter="Exponent",
-        status=STATUS_APPROXIMATED, target=None,
-        note=(
-            "Material::atTemperature applies pow(ratio, -2.2) to electrons "
-            "and holes alike; the per-carrier exponents (2.5, 2.2) cannot be "
-            "represented"
-        ),
-    ))
+    for parameter in ("mumax", "Exponent"):
+        rows.append(MappingEntry(
+            section="ConstantMobility", parameter=parameter,
+            status=STATUS_FROZEN, target="materials[].mun / materials[].mup",
+            note="Freeze each carrier's mumax (T/300 K)^(-Exponent) at the isothermal device temperature.",
+        ))
     rows.append(MappingEntry(
         section="ConstantMobility", parameter="mutunnel",
         status=STATUS_UNSUPPORTED_MODEL, target=None,
