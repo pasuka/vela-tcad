@@ -313,6 +313,63 @@ TEST_CASE("Population potential archive retains nonzero normalized bits and vali
     s.psi[0]+=1.;REQUIRE_FALSE(s.hasConsistentPopulationPotential());REQUIRE_THROWS(archiveDDSolution(s,example().metadata));
 }
 
+TEST_CASE("Normalized population checkpoint retains exact high and low coordinates", "[state_archive][population]") {
+    using namespace vela;
+    Workspace w;
+    DDSolution s;
+    s.stateVariables = "potential_density";
+    s.populationPotentialScale_V = .025851999786435535;
+    s.populationPsi.resize(3);
+    s.populationPsi << 21.200072448909626, -17., 0.;
+    s.psi = s.populationPsi * s.populationPotentialScale_V;
+    s.phin = s.phip = VectorXd::Zero(3);
+    s.n.resize(3);
+    s.p.resize(3);
+    s.n << 1e19, 1e-12, 0.;
+    s.p << 1e-12, 1e19, 0.;
+    VectorXd low(9);
+    low << 1e-16, -std::numeric_limits<double>::denorm_min(), 0.,
+           -1., 1e-30, 0., -1e-30, 1., 0.;
+    UnitScalingConfig scaling;
+    scaling.physicalUnitSystem = PhysicalUnitSystem::tcadInternal();
+    auto a = archiveNormalizedPopulationCheckpoint(s, low, example().metadata, scaling);
+    writeStateArchive(w.root/"normalized.h5", a);
+    const auto disk = readStateArchive(w.root/"normalized.h5", 3, std::string(64, 'a'));
+    const auto out = restoreNormalizedPopulationCheckpoint(disk, scaling);
+    REQUIRE(out.solution.populationPsi == s.populationPsi);
+    REQUIRE(out.solution.n == s.n);
+    REQUIRE(out.solution.p == s.p);
+    REQUIRE(out.low == low);
+    REQUIRE(out.solution.populationLow.size() == 0);
+    const auto next = archiveNormalizedPopulationCheckpoint(out.solution, out.low, disk.metadata, scaling);
+    REQUIRE(next.metadata.at("authoritative_fields") == disk.metadata.at("authoritative_fields"));
+    REQUIRE(restoreNormalizedPopulationCheckpoint(next, scaling).low == low);
+    REQUIRE_THROWS(restoreDDSolution(disk, scaling));
+    REQUIRE_THROWS(restoreNormalizedPopulationCheckpoint(disk));
+    REQUIRE_THROWS(restoreNormalizedPopulationCheckpoint(archiveDDSolution(s, example().metadata, scaling), scaling));
+    REQUIRE_THROWS(archiveNormalizedPopulationCheckpoint(s, low.head(8), example().metadata, scaling));
+    for (const char* field : {"population_psi_low_normalized", "population_electrons_low_internal",
+                              "population_holes_low_internal"}) {
+        auto bad = a;
+        bad.fields.erase(field);
+        REQUIRE_THROWS(validateStateArchive(bad));
+    }
+    auto bad = a;
+    bad.fields["population_psi_low_V"] = {0., 0., 0.};
+    REQUIRE_THROWS(validateStateArchive(bad));
+    bad = a;
+    bad.metadata["normalized_population_low_schema"] = "invalid";
+    REQUIRE_THROWS(validateStateArchive(bad));
+    bad = a;
+    bad.metadata.erase("authoritative_fields");
+    REQUIRE_THROWS(validateStateArchive(bad));
+    low[5] = 1e-30;
+    REQUIRE_THROWS(archiveNormalizedPopulationCheckpoint(s, low, example().metadata, scaling));
+    low[5] = 0.;
+    low[0] = 1.;
+    REQUIRE_THROWS(archiveNormalizedPopulationCheckpoint(s, low, example().metadata, scaling));
+}
+
 TEST_CASE("Compensated population HDF5 restart preserves all low components", "[state_archive][population]") {
     Workspace workspace;
     const auto original = example();

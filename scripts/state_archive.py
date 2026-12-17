@@ -26,9 +26,11 @@ PACKED = ('packed_psi', 'packed_electron_qf_increment', 'packed_hole_qf_incremen
 PACKED_LOW = tuple(name+'_low' for name in PACKED)
 UNITS.update({name:'1' for name in PACKED+PACKED_LOW})
 UNITS['population_psi_normalized'] = '1'
+UNITS['population_psi_low_normalized'] = '1'
 POPULATION = ('population_electrons_internal', 'population_holes_internal')
 POPULATION_LOW = ('population_psi_low_V', 'population_electrons_low_internal',
                   'population_holes_low_internal')
+NORMALIZED_LOW = ('population_psi_low_normalized',) + POPULATION_LOW[1:]
 UNITS[POPULATION_LOW[0]] = 'V'
 UNITS.update({name:'internal_concentration' for name in POPULATION + POPULATION_LOW[1:]})
 
@@ -107,6 +109,8 @@ def translate(source, destination, subtract, active_nodes, expected_nodes, expec
     if not math.isfinite(subtract): raise ValueError('Invalid frame offset')
     if Path(destination).exists(): raise FileExistsError(destination)
     fields, metadata = read(source, expected_nodes, expected_mesh_sha256)
+    if NORMALIZED_LOW[0] in fields:
+        raise ValueError('Normalized population tails require an explicit frame transformation')
     if any(name in fields for name in PACKED):
         raise ValueError('Packed DD frame translation requires an explicit coordinate transformation')
     active = set(active_nodes)
@@ -236,7 +240,23 @@ def validate(fields, metadata):
             physical = np.asarray(fields['population_psi_normalized'], dtype='<f8') * scale
         if not np.all(np.isfinite(physical)) or not np.array_equal(physical, np.asarray(fields['psi'], dtype='<f8')):
             raise ValueError('Population potential disagrees with physical field')
-    if any(name in fields for name in POPULATION_LOW):
+    normalized_low = NORMALIZED_LOW[0] in fields
+    if normalized_low != ('normalized_population_low_schema' in metadata):
+        raise ValueError('Missing or stale normalized population tail schema')
+    if normalized_low:
+        highs = ('population_psi_normalized',) + POPULATION
+        if (not potential or POPULATION_LOW[0] in fields or not set(NORMALIZED_LOW) <= fields.keys()
+                or metadata['normalized_population_low_schema'] != 'vela.normalized-population-low.v1'
+                or metadata.get('authoritative_fields') != list(highs + NORMALIZED_LOW)):
+            raise ValueError('Invalid normalized population tail metadata')
+        for primary, correction in zip(highs, NORMALIZED_LOW):
+            high = np.asarray(fields[primary], dtype='<f8')
+            tail = np.asarray(fields[correction], dtype='<f8')
+            if np.any(high + tail != high):
+                raise ValueError('Invalid normalized population coordinate pair')
+        if np.any((np.asarray(fields[POPULATION[0]]) == 0) != (np.asarray(fields[POPULATION[1]]) == 0)):
+            raise ValueError('Inconsistent inactive population')
+    elif any(name in fields for name in POPULATION_LOW):
         if not all(name in fields for name in POPULATION_LOW) or not population[0] or potential:
             raise ValueError('Incomplete compensated population coordinates')
         for block, (primary, correction) in enumerate(zip(('psi',) + POPULATION, POPULATION_LOW)):

@@ -31,7 +31,7 @@ const std::map<std::string, std::string> units{
     {"electron_qf_reference_V", "V"}, {"hole_qf_reference_V", "V"},
     {"packed_psi", "1"}, {"packed_electron_qf_increment", "1"}, {"packed_hole_qf_increment", "1"},
     {"packed_psi_low", "1"}, {"packed_electron_qf_increment_low", "1"}, {"packed_hole_qf_increment_low", "1"},
-    {"population_psi_normalized", "1"}, {"population_psi_low_V", "V"},
+    {"population_psi_normalized", "1"}, {"population_psi_low_normalized", "1"}, {"population_psi_low_V", "V"},
     {"population_electrons_low_internal", "internal_concentration"},
     {"population_holes_low_internal", "internal_concentration"},
     {"population_electrons_internal", "internal_concentration"},
@@ -174,13 +174,24 @@ void validateStateArchive(const StateArchive& s) {
             if(!std::isfinite(physical) || physical!=s.fields.at("psi")[i])bad("population potential disagrees with physical field");
         }
     }
-    const char* highs[] = {"psi","population_electrons_internal","population_holes_internal"};
-    const char* tails[] = {"population_psi_low_V","population_electrons_low_internal",
+    const bool normalizedLow = s.fields.contains("population_psi_low_normalized");
+    if (normalizedLow != s.metadata.contains("normalized_population_low_schema"))
+        bad("missing or stale normalized population tail schema");
+    const char* highs[] = {normalizedLow ? "population_psi_normalized" : "psi","population_electrons_internal","population_holes_internal"};
+    const char* tails[] = {normalizedLow ? "population_psi_low_normalized" : "population_psi_low_V","population_electrons_low_internal",
                            "population_holes_low_internal"};
+    if (normalizedLow) {
+        if (s.fields.contains("population_psi_low_V") ||
+            s.metadata.at("normalized_population_low_schema") != "vela.normalized-population-low.v1" ||
+            !s.metadata.contains("authoritative_fields") ||
+            s.metadata.at("authoritative_fields") != nlohmann::json::array(
+                {highs[0], highs[1], highs[2], tails[0], tails[1], tails[2]}))
+            bad("invalid normalized population tail metadata");
+    }
     const int tailCount = std::count_if(std::begin(tails),std::end(tails),
         [&](const char* name) { return s.fields.contains(name); });
     if (tailCount) {
-        if (tailCount != 3 || !en || potential) bad("incomplete compensated population coordinates");
+        if (tailCount != 3 || !en || potential != normalizedLow) bad("incomplete compensated population coordinates");
         for (int block = 0; block < 3; ++block) {
             const auto& high = s.fields.at(highs[block]);
             const auto& tail = s.fields.at(tails[block]);

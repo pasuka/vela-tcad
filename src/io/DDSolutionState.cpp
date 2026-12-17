@@ -111,8 +111,15 @@ StateArchive archiveDDSolution(const DDSolution& solution, nlohmann::json metada
     return s;
 }
 
-DDSolution restoreDDSolution(const StateArchive& archive, UnitScalingConfig scaling) {
+namespace {
+constexpr const char* normalizedLowFields[] = {
+    "population_psi_low_normalized", "population_electrons_low_internal",
+    "population_holes_low_internal"};
+
+DDSolution restoreSolution(const StateArchive& archive, UnitScalingConfig scaling, bool normalizedLow) {
     validateStateArchive(archive);
+    if (archive.fields.contains(normalizedLowFields[0]) != normalizedLow)
+        throw std::invalid_argument("Normalized population tails require a matching checkpoint reader");
     if (archive.metadata.at("mode") != "dd") throw std::invalid_argument("DDSolution requires dd archive mode");
     DDSolution s;
     s.stateVariables=archive.metadata.value("state_variables",std::string{"potential_quasi_fermi"});
@@ -216,5 +223,45 @@ DDSolution restoreDDSolution(const StateArchive& archive, UnitScalingConfig scal
     }
     s.converged = true; s.iters = 0;
     return s;
+}
+} // namespace
+
+DDSolution restoreDDSolution(const StateArchive& archive, UnitScalingConfig scaling) {
+    return restoreSolution(archive, scaling, false);
+}
+
+StateArchive archiveNormalizedPopulationCheckpoint(
+    const DDSolution& solution, const VectorXd& low, nlohmann::json metadata,
+    UnitScalingConfig scaling) {
+    const auto count = solution.psi.size();
+    if (solution.stateVariables != "potential_density" || !solution.hasConsistentPopulationPotential() ||
+        solution.populationLow.size() || low.size() != 3 * count)
+        throw std::invalid_argument("Incomplete normalized population checkpoint");
+    // A resumed run can reuse the previous checkpoint metadata. The base
+    // archive is validated before we attach the new tails.
+    metadata.erase("normalized_population_low_schema");
+    auto archive = archiveDDSolution(solution, std::move(metadata), scaling);
+    archive.metadata["normalized_population_low_schema"] = "vela.normalized-population-low.v1";
+    for (int block = 0; block < 3; ++block) {
+        const auto* begin = low.data() + block * count;
+        archive.fields[normalizedLowFields[block]].assign(begin, begin + count);
+        archive.metadata["authoritative_fields"].push_back(normalizedLowFields[block]);
+    }
+    validateStateArchive(archive);
+    return archive;
+}
+
+NormalizedPopulationCheckpoint restoreNormalizedPopulationCheckpoint(
+    const StateArchive& archive, UnitScalingConfig scaling) {
+    auto solution = restoreSolution(archive, scaling, true);
+    if (solution.populationRestoreMode != "exact_internal")
+        throw std::invalid_argument("Normalized population checkpoint requires matching internal units");
+    const auto count = solution.psi.size();
+    VectorXd low(3 * count);
+    for (int block = 0; block < 3; ++block) {
+        const auto& values = archive.fields.at(normalizedLowFields[block]);
+        low.segment(block * count, count) = Eigen::Map<const VectorXd>(values.data(), count);
+    }
+    return {std::move(solution), std::move(low)};
 }
 } // namespace vela

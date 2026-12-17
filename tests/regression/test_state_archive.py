@@ -131,6 +131,39 @@ class StateArchiveTest(unittest.TestCase):
                        dict(population_potential_unit='mV'),dict(potential_origin_V=29.)):
             with self.assertRaises(ValueError):archive.validate(self.fields,dict(self.meta,**update))
 
+    def test_normalized_tails_round_trip_and_frame_guard(self):
+        self.population_state()
+        scale = .025851999786435535
+        self.fields['population_psi_normalized'] = [21.200072448909626, -17., 0.]
+        self.fields['psi'] = [x * scale for x in self.fields['population_psi_normalized']]
+        self.fields[archive.NORMALIZED_LOW[0]] = [1e-16, -1e-30, 0.]
+        for key in archive.NORMALIZED_LOW[1:]:
+            self.fields[key] = [-1e-30, 0., 0.]
+        self.meta.update(population_potential_schema='vela.population-potential.v1',
+                         population_potential_scale_V=scale, population_potential_unit='V',
+                         population_potential_origin_V=self.meta['potential_origin_V'],
+                         normalized_population_low_schema='vela.normalized-population-low.v1',
+                         authoritative_fields=['population_psi_normalized', *archive.POPULATION,
+                                               *archive.NORMALIZED_LOW])
+        archive.write(self.path, self.fields, self.meta)
+        self.assertFields(archive.read(self.path, 3, 'a'*64)[0])
+        tool = os.environ.get('VELA_STATE_ARCHIVE_TOOL')
+        if tool:
+            result = subprocess.check_output([tool, 'decode', str(self.path), '3', 'a'*64], text=True)
+            self.assertFields(json.loads(result)['fields'])
+        with self.assertRaisesRegex(ValueError, 'explicit frame'):
+            archive.translate(self.path, self.path.with_name('moved.h5'), 1., {0, 1}, 3, 'a'*64)
+        for key in archive.NORMALIZED_LOW:
+            incomplete = dict(self.fields)
+            del incomplete[key]
+            with self.assertRaises(ValueError):
+                archive.validate(incomplete, self.meta)
+        with self.assertRaises(ValueError):
+            archive.validate(self.fields, dict(self.meta, authoritative_fields=[]))
+        self.fields[archive.NORMALIZED_LOW[1]][2] = 1e-30
+        with self.assertRaises(ValueError):
+            archive.validate(self.fields, self.meta)
+
     def test_compensated_population_restart_and_frame_translation(self):
         self.population_state()
         self.fields['psi'] = [1., -1., 0.5]
