@@ -427,6 +427,16 @@ BVProcessProbeResult evaluateBVProcessProbe(
     const std::vector<bool> contactNodes = detail::contactNodeMask(mesh);
 
     if (detail::usesPhuMobElementAvalancheSource(impactConfig)) {
+        // Match CoupledDDAssembler when the deck selects separate SG band offsets.
+        // The probe receives the input configuration, before assembler setup.
+        auto sourceConfig = impactConfig;
+        if (bandgapNarrowing.sentaurusSgAffinity_eV &&
+            impactConfig.currentApproximation == "phumob_element_sg_best_vertex") {
+            sourceConfig.sgBandOffsets =
+                std::make_shared<const std::vector<detail::SgBandOffset>>(
+                    detail::buildSeparateSgBandOffsets(mesh, doping, cellMaterials,
+                                                       bandgapNarrowing, thermalVoltage));
+        }
         // A standalone diagnostic receives configuration, not the assembler's
         // populated geometry cache. Build the same material/contact support
         // before evaluating HFS and recording contact adjacency.
@@ -452,7 +462,7 @@ BVProcessProbeResult evaluateBVProcessProbe(
             }
             detail::PhuMobElementAvalancheDiagnostics diagnostic;
             const auto evaluated=detail::phumobElementAvalancheSourceIntegralsLocal(
-                impactConfig,mobilityConfig,mesh,doping,cellMaterials,cell.id,psi,fn,fp,n,p,&diagnostic,false,
+                sourceConfig,mobilityConfig,mesh,doping,cellMaterials,cell.id,psi,fn,fp,n,p,&diagnostic,false,
                 normalizedPopulation ? &normalizedN : nullptr, normalizedPopulation ? &normalizedP : nullptr);
             const auto measures=impactConfig.sourceVolumePolicy=="clipped_element_voronoi"
                 ? BoxGeometryBuilder::clippedVoronoiVertexVolumes(mesh,cell)

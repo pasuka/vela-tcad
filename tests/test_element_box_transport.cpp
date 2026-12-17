@@ -1626,3 +1626,56 @@ TEST_CASE("Separate SG bands linearize both PhuMob population equations",
         CHECK((derivative.segment<5>(offset) - expected).norm() / expected.norm() < 3e-5);
     }
 }
+
+TEST_CASE("Separate SG bands in the PhuMob probe use the saved potential and populations",
+          "[element_box][phumob_avalanche][sg_source]")
+{
+    auto mesh = surfaceMesh();
+    MaterialDatabase materials;
+    DopingModel doping(mesh.numNodes());
+    for (Index i = 0; i < mesh.numNodes(); ++i)
+        doping.setNodeDoping(i, 1e24, 1e23);
+    auto mobility = elementLombardiConfig();
+    mobility.model = "phumob_field_lombardi";
+    mobility.highFieldDrivingForce = "quasi_fermi_gradient";
+    mobility.highFieldGradientDiscretization = "element_vertex_partial_layer";
+    ImpactIonizationModelConfig impact;
+    impact.model = "van_overstraeten";
+    impact.generation = "current_density";
+    impact.drivingForce = "quasi_fermi_gradient";
+    impact.currentApproximation = "phumob_element_sg_best_vertex";
+    impact.quasiFermiGradientDiscretization = "cell_gradient";
+    impact.sourceMappingMode = "element_vertex_box_measure";
+    impact.sourceJacobianMode = "local_ad";
+    impact.contactElectricFieldFallback = true;
+    impact.sgBernoulliUseMaterialNi = true;
+    BandgapNarrowingConfig narrowing;
+    narrowing.model = "old_slotboom";
+    narrowing.sentaurusSgAffinity_eV = 4.05;
+
+    // Freeze the diagnostic QF inputs to isolate electrostatic drift. At
+    // uniform doping and density the SG flux is pure drift on a contact cell.
+    DDSolution state;
+    state.psi = VectorXd::LinSpaced(5, 0., 0.8);
+    state.phin = state.phip = VectorXd::Zero(5);
+    state.n = VectorXd::Constant(5, 2e22);
+    state.p = VectorXd::Constant(5, 3e21);
+    const auto probe = evaluateBVProcessProbe(
+        mesh, doping, state, mobility, impact, narrowing, materials, 300., 1.);
+    REQUIRE(probe.totalSourceIntegral > 0.);
+    int checked = 0;
+    for (const auto& record : probe.records) {
+        if (!record.contactAdjacent)
+            continue;
+        const auto density = record.carrier == "electron" ? state.n[0] : state.p[0];
+        const auto drift = density * record.finalMobility * record.electricFieldVector.norm();
+        REQUIRE(drift > 0.);
+        CHECK(record.currentVector.norm() == Catch::Approx(drift).epsilon(2e-12));
+        ++checked;
+    }
+    CHECK(checked > 0);
+    state.psi.setZero();
+    const auto equilibrium = evaluateBVProcessProbe(
+        mesh, doping, state, mobility, impact, narrowing, materials, 300., 1.);
+    CHECK(equilibrium.totalSourceIntegral == 0.);
+}
