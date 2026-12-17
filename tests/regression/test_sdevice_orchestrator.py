@@ -407,6 +407,25 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(result["tau_n_s"], 1.e-6)
         self.assertEqual(effective_region(solver, {"name": "left"})["mobility"]["electron_cr_cm3"], 4.e16)
 
+    def test_uniform_masetti_custom_mobility_across_reference_temperature(self):
+        original = self.cmd.read_text()
+        (self.root / "models.par").write_text("""Material = "Silicon" {
+ConstantMobility {
+ mumax = 1000, 400
+ Exponent = 2.5, 2
+}
+}
+""")
+        for t in (299.999, 300, 300.001):
+            with self.subTest(temperature=t):
+                self.cmd.write_text(f"Physics {{ Temperature={t} Mobility(DopingDep) }}\n" + original)
+                self.assert_exit(0, self.call(str(self.cmd), "--check"))
+                solver = json.loads((self.work / "simulation_stage01.json").read_text())["solver"]
+                self.assertNotIn("region_physics", solver)
+                mu = solver["mobility"]
+                self.assertAlmostEqual(mu["electron_mu_const_cm2_V_s"], 1000 * (300 / t)**2.5)
+                self.assertAlmostEqual(mu["hole_mu_const_cm2_V_s"], 400 * (300 / t)**2)
+
     def test_regional_temperature_inheritance(self):
         cmd = nonlinear_junction(self.root)
         rest = cmd.read_text().split("\n", 1)[1]

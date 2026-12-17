@@ -93,8 +93,12 @@ def emit_physics(ir: dict, report: dict, decisions: list) -> dict:
     solver["temperature_K"] = ir["physics"]["temperature_K"]
     if report.get("temperature_K") != solver["temperature_K"]:
         raise DeckEmitError("E407", detail="IR and materials temperatures differ")
-    if solver["temperature_K"] != REFERENCE_K and solver["mobility"]["model"].startswith("masetti"):
-        bind_masetti_lattice(solver, silicon_lattice(report))
+    if solver["mobility"]["model"].startswith("masetti"):
+        lattice = silicon_lattice(report)
+        # Only omit values already supplied by the 300 K silicon defaults
+        # in MobilityModel.h. A custom mumax must also apply at T = Tref.
+        if solver["temperature_K"] != REFERENCE_K or lattice.get("mumax") != [1417.0, 470.5]:
+            bind_masetti_lattice(solver, lattice)
     # OldSlotboom dEg0 is already in the material ni; retain only the doping law here.
     return solver
 

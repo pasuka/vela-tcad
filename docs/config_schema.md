@@ -6090,10 +6090,10 @@ Region = "left" {
 
 | PAR section | Regional carrier pairs | Units |
 | --- | --- | --- |
-| ConstantMobility | mumax | cm²/(V s), also the Masetti lattice value |
+| ConstantMobility | mumax, Exponent | cm²/(V s) for the 300 K lattice mobility (including Masetti), dimensionless exponent |
 | DopingDependence (Formula 1) | mumin1, mumin2, mu1, Pc, Cr, Cs, alpha, beta | mobilities in cm²/(V s), concentrations in cm⁻³, dimensionless exponents |
 | HighFieldDependence | vsat0, beta0 | cm/s, dimensionless exponent |
-| Scharfetter | taumin, taumax, Nref, gamma | seconds, reference concentration in cm⁻³, dimensionless exponent |
+| Scharfetter | taumin, taumax, Nref, gamma, Talpha | seconds, reference concentration in cm⁻³, dimensionless exponents |
 
 In format 2, each `solver.region_physics` row can supply `mobility.model`
 (`constant`, `masetti`, `constant_field` or `masetti_field`) and individual
