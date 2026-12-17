@@ -1757,3 +1757,66 @@ TEST_CASE("Separate SG bands in the PhuMob probe use the saved potential and pop
         mesh, doping, state, mobility, impact, narrowing, materials, 300., 1.);
     CHECK(equilibrium.totalSourceIntegral == 0.);
 }
+
+TEST_CASE("VTU SG avalanche integrates to the transport source at an oxide interface",
+          "[element_box][phumob_avalanche][vtu]")
+{
+    auto mesh = surfaceMesh();
+    MaterialDatabase db;
+    DopingModel doping(mesh.numNodes());
+    for (Index i = 0; i < mesh.numNodes(); ++i)
+        doping.setNodeDoping(i, 1e24, 1e23);
+    auto mobility = elementLombardiConfig();
+    mobility.model = "phumob_field_lombardi";
+    mobility.highFieldDrivingForce = "electric_field_parallel_to_interface";
+    mobility.highFieldGradientDiscretization = "element_vertex_partial_layer";
+    ImpactIonizationModelConfig impact;
+    impact.model = "van_overstraeten";
+    impact.generation = "current_density";
+    impact.drivingForce = "quasi_fermi_gradient";
+    impact.currentApproximation = "phumob_element_sg_best_vertex";
+    impact.quasiFermiGradientDiscretization = "cell_gradient";
+    impact.sourceMappingMode = "element_vertex_box_measure";
+    impact.sourceJacobianMode = "local_ad";
+    impact.contactElectricFieldFallback = true;
+    DDSolution state;
+    state.stateVariables = "potential_density";
+    state.psi = VectorXd::LinSpaced(5, 0., 0.8);
+    const Real ni = db.getMaterial("Si", 300.).ni;
+    state.phin = state.psi.array() - constants::Vt_300 * std::log(2e22 / ni);
+    state.phip = state.psi.array() + constants::Vt_300 * std::log(3e21 / ni);
+    state.n = VectorXd::Constant(5, 2e22);
+    state.p = VectorXd::Constant(5, 3e21);
+    const auto probe = evaluateBVProcessProbe(mesh, doping, state, mobility, impact, {}, db, 300., 1.);
+    REQUIRE(probe.totalSourceIntegral > 0.);
+    std::array<Real, 5> areas{}, sources{};
+    for (const auto& record : probe.records) {
+        if (record.carrier == "electron")
+            areas.at(record.node0) += record.sourceMeasure;
+        sources.at(record.node0) += record.sourceIntegral;
+    }
+    REQUIRE(sources[1] > 0.);
+    REQUIRE(areas[3] == 0.);
+    DDSolutionVtkOptions output;
+    output.format = "vtu";
+    output.fields = {"AvalancheGeneration"};
+    const auto path = std::filesystem::temp_directory_path() / "vela_phumob_avalanche_box.vtu";
+    writeDDSolutionVTK(path.string(), mesh, db, doping, state, mobility,
+                       {}, impact, {}, 300., {}, {}, nullptr, false, &output);
+    std::ifstream input(path);
+    const std::string xml{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    input.close();
+    std::filesystem::remove(path);
+    const auto start = xml.find("Name=\"AvalancheGeneration\"");
+    REQUIRE(start != std::string::npos);
+    std::istringstream values(xml.substr(xml.find('>', start) + 1));
+    for (std::size_t i = 0; i < areas.size(); ++i) {
+        CAPTURE(i);
+        double value;
+        REQUIRE(bool(values >> value));
+        if (areas[i] == 0.)
+            CHECK(value == 0.);
+        else
+            CHECK(value * 1e6 * areas[i] == Catch::Approx(sources[i]).epsilon(1e-10));
+    }
+}

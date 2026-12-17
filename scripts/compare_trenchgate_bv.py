@@ -12,8 +12,9 @@ RESISTANCE_OHM_UM = 1e13
 STOP_A = 1e-4
 
 
-def read_accepted(path, snapshot):
-    points = []
+def read_sweep(path, snapshot=False):
+    """Keep the reported current for BreakCriteria and audit the circuit separately."""
+    points, residuals, checks = [], [], []
     with path.open(newline="") as stream:
         rows = list(csv.DictReader(stream))
         if snapshot and rows and None in rows[-1].values():
@@ -25,9 +26,41 @@ def read_accepted(path, snapshot):
                 raise ValueError("unexpected resistance")
             if row["current_contact"] != "drain":
                 raise ValueError("expected drain current")
-            points.append([float(row["outer_voltage_V"]), float(row["inner_voltage_V"]),
-                           WIDTH_UM * float(row["current_total_A_per_um"])])
-    return np.asarray(points)
+            outer = float(row["outer_voltage_V"])
+            inner = float(row["inner_voltage_V"])
+            points.append([outer, inner, WIDTH_UM * float(row["current_total_A_per_um"])])
+            diagnostics = json.loads(row.get("validation_diagnostics") or "{}") or {}
+            actual = diagnostics.get("actual_load_line_residual_V")
+            current = diagnostics.get("directed_circuit_current_A_per_um")
+            if current is not None:
+                backsub = inner + RESISTANCE_OHM_UM * float(current) - outer
+                if actual is None:
+                    actual = backsub
+                checks.append(backsub - float(actual))
+            if actual is not None:
+                residuals.append(float(actual))
+    for values in (residuals, checks):
+        if values and (len(values) != len(points) or not np.isfinite(values).all()):
+            raise ValueError("incomplete or nonfinite circuit diagnostics")
+    return np.asarray(points), residuals, checks
+
+
+def read_accepted(path, snapshot):
+    return read_sweep(path, snapshot)[0]
+
+
+def audit_sweep(path, snapshot=False):
+    points, residuals, checks = read_sweep(path, snapshot)
+    summary = metrics(points)
+    summary["max_abs_report_backsub_V"] = summary["max_abs_load_error_V"]
+    if residuals:
+        summary["max_abs_load_error_V"] = max(map(abs, residuals))
+        summary["load_error_source"] = "circuit"
+    else:
+        summary["load_error_source"] = "reported_current_only"
+    if checks:
+        summary["max_abs_circuit_check_difference_V"] = max(map(abs, checks))
+    return points, summary
 
 
 def crossings(a, axis, target):
@@ -60,8 +93,8 @@ def main():
     args = ap.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     a = np.loadtxt(args.reference, delimiter=",", skiprows=1, ndmin=2)[:, :3]
-    b = read_accepted(args.stage, args.snapshot)
-    result = {"snapshot": args.snapshot, "columns": ["outer_V", "inner_V", "total_A"], "native": metrics(a), "vela": metrics(b)}
+    b, audit = audit_sweep(args.stage, args.snapshot)
+    result = {"snapshot": args.snapshot, "columns": ["outer_V", "inner_V", "total_A"], "native": metrics(a), "vela": audit}
     with (args.output / "matched.csv").open("w", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(["match", "native_index", "vela_upper_index", "native_outer_V", "native_inner_V",

@@ -1545,6 +1545,23 @@ void writeDDSolutionVTK(const std::string& filename,
             densityOfStatesNv,
             sol.stateVariables == "potential_density")
         : std::vector<detail::SgEdgeCurrentAvalancheSourceRecord>{};
+    // The SG source is integrated over transport-material vertex boxes.
+    // Use that same support to report a volumetric rate in the TDR fields.
+    std::vector<Real> avalancheBoxAreas;
+    if (exportTdrVtu && resolvedMobilityConfig.usesInterfaceParallelHighField() &&
+        detail::usesEdgeCurrentAvalancheSource(impactIonizationConfig) &&
+        impactIonizationConfig.currentApproximation == "phumob_element_sg_best_vertex" &&
+        impactIonizationConfig.sourceMappingMode == "element_vertex_box_measure" &&
+        impactIonizationConfig.sourceVolumePolicy == "genius_truncated") {
+        avalancheBoxAreas.assign(N, 0.);
+        for (Index cid = 0; cid < mesh.numCells(); ++cid) {
+            if (!detail::isTransportMaterial(cellMaterials[cid])) continue;
+            const auto measures = detail::cellBoxNodeMeasures(mesh, cid);
+            const Cell& cell = mesh.getCell(cid);
+            for (std::size_t k = 0; k < measures.size(); ++k)
+                avalancheBoxAreas[cell.node_ids[k]] += measures[k];
+        }
+    }
     const std::vector<Real> currentDensityAvalancheSourceIntegrals =
         detail::usesEdgeCurrentAvalancheSource(impactIonizationConfig)
         ? detail::currentDensityAvalancheSourceIntegrals(
@@ -1632,9 +1649,8 @@ void writeDDSolutionVTK(const std::string& filename,
             ? bandToBandSourceIntegrals[i] / transportNodeAreas[i]
             : 0.0;
         if (detail::usesEdgeCurrentAvalancheSource(impactIonizationConfig)) {
-            avalanche[i] = mesh.getNode(i).volume > 0.0
-                ? currentDensityAvalancheSourceIntegrals[i] / mesh.getNode(i).volume
-                : 0.0;
+            const Real area = avalancheBoxAreas.empty() ? mesh.getNode(i).volume : avalancheBoxAreas[i];
+            avalanche[i] = area > 0.0 ? currentDensityAvalancheSourceIntegrals[i] / area : 0.0;
         } else {
             avalanche[i] = detail::impactIonizationGenerationRate(
                 impactIonizationConfig,
