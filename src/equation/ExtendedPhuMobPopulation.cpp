@@ -145,6 +145,15 @@ ArithmeticPhuMobTriangleResult evaluateArithmeticPhuMobTriangle(
     const auto electricMagnitude = magnitude(electric);
     const auto normal = detail::dualAbs(electric[0] * geometry.surfaceNormal[0] +
                                         electric[1] * geometry.surfaceNormal[1]);
+    // Use the P1 gradient of the distance to the interface as in SurfaceFields.
+    // Its length matters at corners. Only HFS uses the projected electric field.
+    const auto parallel = [&]() -> Dual {
+        if (!coefficients.interfaceParallelHighField)
+            return {};
+        const auto& n = geometry.surfaceNormal;
+        const auto dot = electric[0] * n[0] + electric[1] * n[1];
+        return magnitude(Vector{electric[0] - dot * n[0], electric[1] - dot * n[1]});
+    }();
     const auto cellMeasure = geometry.vertexMeasure[0] + geometry.vertexMeasure[1] + geometry.vertexMeasure[2];
     if (cellMeasure == 0 && std::ranges::all_of(geometry.vertexMeasure, [](auto value) { return value == 0; }))
         return {};
@@ -208,7 +217,7 @@ ArithmeticPhuMobTriangleResult evaluateArithmeticPhuMobTriangle(
             Dual bulk(static_cast<Scalar>(value));
             bulk.derivative[3 * k + 1] = static_cast<Scalar>(slopes.electrons / vertex.electrons);
             bulk.derivative[3 * k + 2] = static_cast<Scalar>(slopes.holes / vertex.holes);
-            const auto hfsField = blendInterfaceHfs
+            const auto hfsField = coefficients.interfaceParallelHighField ? parallel : blendInterfaceHfs
                 ? magnitude(detail::blendInterfaceHfsGradient(qfGradient, projectedPotentialGradient, density[k], reference))
                 : (useElectricHfs ? electricMagnitude : drive);
             mobility[k] = saturatedMobility(surfaceMobility(bulk, normal, geometry.interfaceDistance[k],
@@ -223,7 +232,7 @@ ArithmeticPhuMobTriangleResult evaluateArithmeticPhuMobTriangle(
                 vt, vt, model, tangent.quantumTransport);
             out.edgeFlux[carrier][k] = edge[k] * mean * geometry.edgeCouple[k];
         }
-        if (tangent.avalancheStrength == 0 && !tangent.quantumTransport)
+        if (tangent.avalancheStrength == 0 && !tangent.quantumTransport && !coefficients.interfaceParallelHighField)
             continue;
         const auto best = geometry.sourceVertex;
         TriangleValues fromSource;
@@ -231,7 +240,7 @@ ArithmeticPhuMobTriangleResult evaluateArithmeticPhuMobTriangle(
         fromSource[(best + 2) % 3] = -edge[(best + 2) % 3];
         const auto& stencil = atAvalancheElectrode ? fullGradient : geometry.partialLayerGradient;
         const auto j = gradient(stencil, fromSource[1] - fromSource[0], fromSource[2] - fromSource[0]);
-        if (tangent.quantumTransport) {
+        if (tangent.quantumTransport || coefficients.interfaceParallelHighField) {
             const auto currentScale = -sign * constants::arithmeticConstants<long double>().q * mean.value;
             for (int axis = 0; axis < 2; ++axis)
                 out.currentDensity_A_per_m2[carrier][axis] = currentScale * j[axis].value;

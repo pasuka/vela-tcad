@@ -25,6 +25,7 @@ struct ArithmeticPhuMobTransportCoefficients {
     ArithmeticIalIonizationCoefficients ionization;
     std::array<ArithmeticReal, 2> interfaceHfsRefDensity_m3{};
     std::optional<std::array<OkutoCrowellParameters<ArithmeticReal>, 2>> okutoCrowell;
+    bool interfaceParallelHighField = false;
 };
 
 struct ArithmeticPhuMobTriangle {

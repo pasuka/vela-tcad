@@ -9,17 +9,18 @@ bool isExtendedSlotStage(const nlohmann::json& deck)
     const auto statistics = solver.value("carrier_statistics", nlohmann::json::object()).value("model", "");
     const auto mobility = solver.value("mobility", nlohmann::json::object()).value("model", "");
     const bool sti = profile == extendedStiBvProfile;
+    const bool trench = profile == extendedTrenchBvProfile;
     const bool stiIal = sti && mobility == "ialmob";
-    const bool phumob = (sti && !stiIal) || profile == extendedSlotPhuMobProfile;
-    const bool supportedStatistics = statistics == (sti ? "boltzmann" : "fermi_dirac_joyce_dixon");
+    const bool phumob = trench || (sti && !stiIal) || profile == extendedSlotPhuMobProfile;
+    const bool supportedStatistics = statistics == ((sti || trench) ? "boltzmann" : "fermi_dirac_joyce_dixon");
     const auto recovery = solver.value("population_derivative_recovery", "full");
-    const bool supportsRecovery = profile == extendedSlotStageProfile ||
+    const bool supportsRecovery = trench || profile == extendedSlotStageProfile ||
         ((stiIal) && deck.contains("finite_metal_layout_file") && sweep.contains("external_circuit"));
     return deck.value("simulation_type", "") == "dc_sweep"
         && solver.value("arithmetic_precision", "") == "extended80"
         && solver.value("state_variables", "") == "potential_density"
         && solver.value("coupled_operator", "") == "legacy"
-        && solver.value("primary_variable_coordinates", "") == (sti ? "unit" : "physical")
+        && solver.value("primary_variable_coordinates", "") == ((sti || trench) ? "unit" : "physical")
         && solver.value("population_stopping_rule", "") == "native_approx"
         && (recovery == "full" || (supportsRecovery && recovery == "after_protection"
             && solver.value("population_update", nlohmann::json::object()).value("protection", "") == "local_nonpositive"))
@@ -73,8 +74,9 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
     const bool circuitStage = mode == "newton" && sweep.contains("external_circuit");
     const auto profile = input.value("extended80_stage_profile", "");
     const bool sti = profile == extendedStiBvProfile;
+    const bool trench = profile == extendedTrenchBvProfile;
     const bool stiIal = sti && input.value("mobility", nlohmann::json::object()).value("model", "") == "ialmob";
-    const bool phumob = (sti && !stiIal) || profile == extendedSlotPhuMobProfile;
+    const bool phumob = trench || (sti && !stiIal) || profile == extendedSlotPhuMobProfile;
     const bool fixedProfile = sti || phumob || profile == extendedSlotFixedBiasProfile;
     const bool fixedSweep = fixedProfile && mode == "newton" && !coldStage && !circuitStage;
     std::size_t ialAssemblyThreads = 1;
@@ -105,9 +107,14 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
                   : (!publish || !sweep.contains("initial_state_file") || !(loadOnly || circuitStage || fixedSweep) ||
                      (loadOnly && (start != stop || sweep.contains("external_circuit")))))
         throw std::invalid_argument("Invalid extended80 SLOT stage ordering or starting state");
-    if (fixedProfile && circuitStage && !stiIal)
+    if (fixedProfile && circuitStage && !stiIal && !trench)
         throw std::invalid_argument("Extended SLOT fixed-bias profile requires prescribed contacts");
 
+    if (trench && ((!coldStage && !circuitStage) || deck.contains("finite_metal_layout_file") ||
+            input.contains("population_rhs_convergence") ||
+            (circuitStage && sweep.at("external_circuit").value("coupled_current", "") != "direct") ||
+            sweep.value("contact", "") != "drain"))
+        throw std::invalid_argument("TrenchGate BV requires equilibrium or a directly coupled drain sweep");
     const auto directory = configDirectory(configFile);
     const auto inputHashes = stateInputProvenance(deck, directory);
     const auto deckHash = extendedStageFileHash(configFile);
@@ -138,7 +145,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
         (phumob ? !phumobAvalanche && impact.model != "none"
                 : impact.model != (fixedProfile && !stiIal ? "none" : "van_overstraeten")) ||
         config.electronQuantumPotential.enabled || config.splitDDState ||
-        config.recombinationVolumePolicy != (sti ? "legacy_node" : "material_local_box") ||
+        config.recombinationVolumePolicy != ((sti || trench) ? "legacy_node" : "material_local_box") ||
         (!sti && (config.carrierRowConvergence.mode == "enforce" ||
                   config.globalContinuityClosure.mode == "enforce")) ||
         config.contactMajorityQfBranchDropLimit_V > 0)
@@ -151,7 +158,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
     auto contacts = parseContactBoundarySpecs(deck);
     const auto materialPath = resolvePath(directory, deck.at("materials_file").get<std::string>());
     std::vector<ExtendedMetalBoundary> blockingMetal;
-    if (sti) {
+    if (sti || trench) {
         std::ifstream inputMaterials(materialPath);
         const auto materials = nlohmann::json::parse(inputMaterials);
         const auto& entries = materials.at("materials");
@@ -160,7 +167,8 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
             throw std::invalid_argument("STI extended80 requires decimal Si material");
         const auto reference = evaluateSemiconductorArithmetic(silicon->at("decimal_semiconductor"), temperature)
             .referencePotential_V;
-        const auto& work = deck.at("decimal_stage_controls").at("metal_work_functions_eV");
+        const auto& work = deck.at("decimal_stage_controls").at(
+            trench ? "metal_work_function_offsets_eV" : "metal_work_functions_eV");
         for (const auto& entry : deck.at("contacts")) {
             if (!entry.contains("bias_from"))
                 continue;
@@ -169,10 +177,10 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
             const auto contact = std::ranges::find(contacts, name, &ContactBoundarySpec::name);
             const auto owner = std::ranges::find(contacts, terminal, &ContactBoundarySpec::name);
             const auto absoluteWork = parseArithmeticDecimal(work.at(name).get<std::string>());
-            const auto offset = absoluteWork - reference;
+            const auto offset = trench ? absoluteWork : absoluteWork - reference;
             if (contact == contacts.end() || contact->type != ContactType::MetalGate ||
                 owner == contacts.end() || owner->type != ContactType::Ohmic ||
-                !contact->workFunction_eV || !(absoluteWork > 0) ||
+                !contact->workFunction_eV || (!trench && !(absoluteWork > 0)) ||
                 std::abs(offset - *contact->workFunction_eV) > 1e-13L)
                 throw std::invalid_argument("Invalid STI decimal metal contact: " + name);
             blockingMetal.push_back({name, terminal, offset});
@@ -273,12 +281,12 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
     for (const auto& contact : contacts)
         terminalVoltages.emplace(contact.name, contactBias(contact));
     const auto bindMetal = [&](long double bias) {
-        if (sti) {
+        if (sti || trench) {
             terminalVoltages.at(currentContact) = bias;
             applyExtendedMetalBoundaries(targets, problem.mesh, material, blockingMetal, terminalVoltages, vt);
         }
     };
-    bindMetal(circuitStage && (stiIal) ? 0.L : start);
+    bindMetal(circuitStage && (stiIal || trench) ? 0.L : start);
     auto circuitNodes = port->node_ids;
     if (circuitStage && (stiIal)) {
         for (const auto& boundary : blockingMetal) {
@@ -316,7 +324,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
         (sti && config.poissonChargeVolumePolicy == PoissonChargeVolumePolicy::Global);
     if (box.cellBoxPolicy != BoxGeometryBuilder::CellBoxPolicy::AverageIntersection ||
         !supportedChargeVolume ||
-        (sti && box.nodeVolumePolicy != BoxGeometryBuilder::NodeVolumePolicy::Barycentric))
+        ((sti || trench) && box.nodeVolumePolicy != BoxGeometryBuilder::NodeVolumePolicy::Barycentric))
         throw std::invalid_argument("Unsupported extended80 AverageBox charge volume");
     const auto permittivities = readExtendedPermittivities(materialPath, problem.matdb);
     const auto geometry = buildExtendedAveragePoissonGeometry(
@@ -325,7 +333,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
         ? rawInput.value("normalization", WideJson::object()) : wideDeck.at("scaling");
     std::optional<ExtendedPopulationNormalization> normalization;
     long double concentration_cm3 = 1.L;
-    if (normalizationInput.contains("reference_concentration_cm3") ||
+    if (trench || normalizationInput.contains("reference_concentration_cm3") ||
         normalizationInput.contains("characteristic_length_um") ||
         normalizationInput.contains("reference_mobility_cm2_V_s")) {
         Real niFloor = 1.;
@@ -389,6 +397,13 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
     identityInput["decimal_sources"] = deck.at("decimal_stage_controls").at("solver").at("slot_source_coefficients");
     if (sti)
         identityInput["metal_work_functions_eV"] = deck.at("decimal_stage_controls").at("metal_work_functions_eV");
+    if (trench) {
+        identityInput["metal_work_function_offsets_eV"] =
+            deck.at("decimal_stage_controls").at("metal_work_function_offsets_eV");
+        for (const auto& spec : contacts)
+            if (contactBias(spec) != 0.L)
+                throw std::invalid_argument("TrenchGate BV requires grounded contacts at equilibrium");
+    }
     if (nativeMetal)
         identityInput["finite_metal_layout_sha256"] = nativeMetalHash;
     if (phumob)
@@ -485,7 +500,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
     sourceConfig.augerExcessProduct = config.augerExcessProduct;
     sourceConfig.bandToBand = config.bandToBand;
     const RecombinationModel sources(sourceConfig);
-    if (sourceConfig.srhDopingDependence.temperatureDependence)
+    if (sourceConfig.srhDopingDependence.temperatureDependence && !(trench && temperature == 300.L))
         throw std::invalid_argument("Extended SLOT SRH temperature law is not bound to decimal input");
     const auto lifetime = [&](const std::string& carrier, const SRHLifetimeParameters& p) {
         const auto prefix = "srh_doping_dependence." + carrier + ".";
@@ -560,13 +575,38 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
             (phumobAvalanche && (impact.drivingForce != "quasi_fermi_gradient" ||
              impact.generation != "current_density" || impact.parameterSet != "default" ||
              impact.aScale != 1 || impact.bScale != 1)) ||
-            config.mobility.highFieldDrivingForce != "quasi_fermi_gradient" ||
-            (!sti && config.recombinationMaterials != std::vector<std::string>{"Si"}))
+            config.mobility.highFieldDrivingForce !=
+                (trench ? "electric_field_parallel_to_interface" : "quasi_fermi_gradient") ||
+            (!sti && !(trench && config.recombinationMaterials.empty()) &&
+             config.recombinationMaterials != std::vector<std::string>{"Si"}))
             throw std::invalid_argument("Unsupported SLOT extended80 PhuMob physical settings");
         ExtendedPhuMobMeshOptions phumobOptions{sti, sti};
         if (nativeMetal)
             phumobOptions.metalInterfaceEdges = nativeMetal->metalInterfaceEdges;
         phumobMesh = prepareExtendedPhuMobMesh(problem.mesh, length, phumobOptions);
+        if (trench) {
+            if (statisticalModel != CarrierStatisticsModel::Boltzmann ||
+                config.bandgapNarrowing.model != "old_slotboom" ||
+                !config.bandgapNarrowing.sentaurusSgAffinity_eV ||
+                !impact.sgVertexReferenceLengthUm || !detail::usesPhuMobElementAvalancheSource(impact) ||
+                config.mobility.edgeAveraging != "element_box_phumob")
+                throw std::invalid_argument("Unsupported TrenchGate SG transport inputs");
+            phumobCoefficients.interfaceParallelHighField = true;
+            std::size_t next = 0;
+            for (const auto& cell : problem.mesh.cells()) {
+                const auto& name = problem.mesh.getRegion(cell.region_id).material;
+                if (name != "Si") {
+                    if (problem.matdb.getMaterial(name).ni > 0)
+                        throw std::invalid_argument("TrenchGate requires silicon transport regions");
+                    continue;
+                }
+                auto& support = phumobMesh->cells.at(next++);
+                support.geometry.sourceVertex = detail::phumobFirstMaximumAngleVertex(
+                    problem.mesh, cell, 1., *impact.sgVertexReferenceLengthUm);
+            }
+            if (next != phumobMesh->cells.size())
+                throw std::invalid_argument("Unexpected TrenchGate transport layout");
+        }
         if (nativeMetal) {
             out["avalanche_external_electrode_silicon_cells"] = std::ranges::count_if(phumobMesh->cells,
                 [](const auto& cell) { return cell.silicon && cell.geometry.touchesExternalElectrode.value_or(false); });
@@ -575,6 +615,15 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
         }
         if (sti)
             phumobMesh->siliconArea_m2 = areas;
+        if (trench) {
+            // The pp59 deck uses global barycentric SRH/Auger volumes and
+            // material-local AverageBox charge volumes at Si/oxide nodes.
+            const auto global = buildExtendedAveragePoissonGeometry(
+                problem.mesh, problem.matdb, temperature, permittivities, PoissonChargeVolumePolicy::Global);
+            for (Index i = 0; i < problem.mesh.numNodes(); ++i)
+                phumobMesh->siliconArea_m2[i] = included[i] && material.intrinsic[i] > 0
+                    ? global.chargeVolumes[i] * length * length : 0.L;
+        }
         omitAvalanche.assign(phumobMesh->cells.size(), 1);
         const auto phuParameter = [&](const std::string& key, long double fallback) {
             return sourceNumber("mobility.phumob." + key, fallback);
@@ -624,7 +673,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
                      {"criticalLength", &surface.criticalLength}, {"acousticFactor", &surface.acousticFactor},
                      {"roughnessFactor", &surface.roughnessFactor}})
                 *value = sourceNumber("mobility." + name + "_lombardi." + key, *value);
-            if (sti) {
+            if (sti || trench) {
                 const auto prefix = "mobility." + name + "_lombardi.";
                 surface.criticalLength = sourceNumber(prefix + "critical_length_m", surface.criticalLength);
                 if (sourceNumber(prefix + "alpha_par", 0) != 0 || sourceNumber(prefix + "a_other", 0) != 0 ||
@@ -650,7 +699,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
         const auto poly = std::ranges::find_if(list, [](const auto& entry) {
             return entry.at("name") == "PolySilicon";
         });
-        if (poly == list.end() && !sti)
+        if (poly == list.end() && !sti && !trench)
             throw std::invalid_argument("SLOT PhuMob requires a PolySilicon material definition");
         if (poly != list.end()) {
         const auto& mobility = poly->at("decimal_mobility_cm2_per_V_s");
@@ -661,7 +710,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
                 poly->at("hole_mobility_cm2_per_V_s").get<double>())};
         }
         out["arithmetic_phumob_cells"] = phumobMesh->cells.size();
-        out["avalanche_roundoff_factor"] = !sti && phumobAvalanche ? 64 : 0;
+        out["avalanche_roundoff_factor"] = !sti && !trench && phumobAvalanche ? 64 : 0;
         out["phumob_avalanche_enabled"] = phumobAvalanche;
         out["recover_jacobian_after_local_protection"] = true;
         out["carrier_statistics"] = config.carrierStatistics.model;
@@ -690,7 +739,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
                 phumobCoefficients, polyMobility, vt, temperature, config.mobility.useElectricFieldAtGradQfContacts(true),
                 avalancheUsesContactElectricField, sources, sourceCoefficients, port->node_ids, allContacts,
                 mask, ExtendedPhuMobTangentOptions{
-                    !sti && phumobAvalanche ? 64.L : 0.L, recover,
+                    !sti && !trench && phumobAvalanche ? 64.L : 0.L, recover,
                     phumobAvalanche ? 1.L : 0.L, false}, terms, fields);
         }
         return assembleExtendedIalPopulationContinuity(config.mobility, problem.mesh, problem.doping, point,
@@ -710,7 +759,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
     const auto assemble = [&](const ExtendedPopulationState& point) {
         // At fixed bias all potential constraints are independent.
         return withUnitPopulations(point, [&](const auto& physical) {
-            const auto transport = continuity(physical, nullptr, false, sti ? &stiTerms : nullptr);
+            const auto transport = continuity(physical, nullptr, false, (sti || trench) ? &stiTerms : nullptr);
             auto device = assembleDevice(physical, {}, transport);
             if (nativeMetal)
                 return nativeMetal->assemble(point, std::move(device), transport, stiTerms,
@@ -744,7 +793,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
         corrector.refineToLinearGoal = true;
         corrector.refinementCorrections = std::max(corrector.refinementCorrections, 3);
     }
-    if (sti) {
+    if (sti || trench) {
         const auto& rowConfig = config.carrierRowConvergence;
         const auto& closureConfig = config.globalContinuityClosure;
         if (rowConfig.minCarrierDensity_m3 != 0 || rowConfig.minFluxScaleFraction != 0 ||
@@ -769,7 +818,8 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
             for (int carrier = 0; carrier < 2; ++carrier) {
                 const auto& free = carrier == 0 ? frame.electronFree : frame.holeFree;
                 long double flux = 0, source = 0, maxRatio = 0;
-                std::size_t rowViolations = 0;
+                std::size_t rowViolations = 0, freeRows = 0, qualifiedRows = 0;
+                long double maxAbsResidual = 0;
                 for (Index node = 0; node < count; ++node) {
                     const auto i = carrier * count + node;
                     const auto r = stiTerms.recombination[i] * factor;
@@ -780,11 +830,14 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
                         source += r + a;
                     if (!free[node] || rowConfig.mode == "off")
                         continue;
+                    ++freeRows;
+                    maxAbsResidual = std::max(maxAbsResidual, std::abs(frame.residual[count + i]));
                     const auto sourceScale = std::max(std::abs(r), std::abs(a));
                     const auto physicalScale = std::max(stiTerms.absoluteFlux[i] * factor, sourceScale);
                     const auto scale = std::max(physicalScale, scaleFloor);
                     if (!(sourceScale > 0 && sourceScale >= sourceMinimum && sourceScale >= sourceFraction * scale))
                         continue;
+                    ++qualifiedRows;
                     const auto ratio = std::abs(frame.residual[count + i]) / scale;
                     maxRatio = std::max(maxRatio, ratio);
                     if (ratio > eps && (physicalScale > scaleFloor || rowConfig.floorLimitedAction != "report"))
@@ -798,6 +851,9 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
                     {"terminal_flux", extendedStageDecimal(flux)}, {"integrated_source", extendedStageDecimal(source)},
                     {"closure_mismatch", extendedStageDecimal(check.mismatch)},
                     {"closure_ratio", extendedStageDecimal(check.ratio)}, {"closure_passed", check.satisfied}});
+                if (trench)
+                    report.back().update({{"free_rows", freeRows}, {"qualified_rows", qualifiedRows},
+                        {"max_abs_free_residual", extendedStageDecimal(maxAbsResidual)}});
             }
             out["continuity_acceptance"] = {{"accepted", accepted}, {"carriers", std::move(report)}};
             return accepted;
@@ -845,8 +901,8 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
             checkpoints.push_back(decimalStageControl(exact->at(k), "vtk_bias_points", view.at(k).get<double>()));
     }
     const TdrFieldSelection fields(sweep.value("vtk_fields", std::vector<std::string>{}));
-    const bool sampleIalFields = publish && (stiIal) && sweep.value("write_vtk", false) &&
-        (fields.wantsScalar("eMobility") || fields.wantsScalar("hMobility") ||
+    const bool sampleIalFields = publish && (stiIal || trench) && sweep.value("write_vtk", false) &&
+        (trench || fields.wantsScalar("eMobility") || fields.wantsScalar("hMobility") ||
          fields.wantsScalar("AvalancheGeneration") || fields.wantsScalar("eAvalancheGeneration") ||
          fields.wantsScalar("hAvalancheGeneration"));
     ExtendedIalPopulationFields ialFields;
@@ -905,6 +961,25 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
             add("eMobility", "cm^2/(V*s)", [&](Index i) { return mobility(0, i); });
             add("hMobility", "cm^2/(V*s)", [&](Index i) { return mobility(1, i); });
         }
+        if (trench && sampleIalFields) {
+            for (const auto* name : {"eCurrentDensity", "hCurrentDensity", "TotalCurrentDensity"}) {
+                if (!fields.wantsVector(name))
+                    continue;
+                std::vector<Point3> display(nodes, Point3{0., 0., 0.});
+                for (Index i = 0; i < nodes; ++i) {
+                    const auto area = ialFields.mobilityArea[i];
+                    if (!(area > 0))
+                        continue;
+                    for (int axis = 0; axis < 2; ++axis) {
+                        const auto electron = ialFields.currentIntegral[0][axis][i];
+                        const auto hole = ialFields.currentIntegral[1][axis][i];
+                        const auto sum = name[0] == 'e' ? electron : name[0] == 'h' ? hole : electron + hole;
+                        display[i][axis] = static_cast<Real>(1e-4L * sum / area);
+                    }
+                }
+                plot.addPointVector(name, "A/cm^2", display);
+            }
+        }
         if ((stiIal) && fields.wantsVector("ElectricField")) {
             const VectorXd potential = (vt * state.coordinates.head(nodes)).cast<Real>();
             const auto electric = computeNodeElectricFieldAreaAverage(problem.mesh, potential);
@@ -917,7 +992,8 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
         const auto arrays = plot.pointArrayNames();
         std::vector<std::string> skipped;
         for (const auto& field : sweep.value("vtk_fields", std::vector<std::string>{})) {
-            const auto name = field == "ElectricField/Vector" ? "ElectricField" : field;
+            const auto name = trench && field.ends_with("/Vector") ? field.substr(0, field.size() - 7) :
+                field == "ElectricField/Vector" ? "ElectricField" : field;
             if (std::ranges::find(arrays, name) == arrays.end())
                 skipped.push_back(field);
         }
@@ -936,6 +1012,11 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
         plot.write(resolvePath(directory, name.str()));
     };
     long double loadResidual = 0;
+    std::ofstream precisionTrace;
+    if (publish && trench) {
+        precisionTrace.exceptions(std::ios::badbit | std::ios::failbit);
+        precisionTrace.open(resolvePath(directory, outputCsv) + ".precision.jsonl");
+    }
     const auto recordAccepted = [&] {
         const auto value = withUnitPopulations(state, [&](const auto& physical) {
             return continuity(physical, &currents, false, nativeMetal ? &stiTerms : nullptr,
@@ -970,6 +1051,25 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
             row.push_back(print(pair[0]));
             row.push_back(print(-pair[1]));
             row.push_back(print(nativeMetal && name == currentContact ? state.drainCurrent_A_per_um : pair[0] - pair[1]));
+        }
+        if (precisionTrace.is_open()) {
+            const auto count = problem.mesh.numNodes();
+            std::array<std::size_t, 3> tails{};
+            for (int block = 0; block < 3; ++block)
+                for (Index i = 0; i < count; ++i) {
+                    const auto x = state.coordinates[block * count + i];
+                    tails[block] += x != static_cast<long double>(static_cast<double>(x));
+                }
+            long double kcl = 0;
+            for (const auto& [name, pair] : currents)
+                kcl += pair[0] - pair[1];
+            precisionTrace << nlohmann::json{
+                {"supply_V", print(state.supplyBias_V)}, {"inner_V", print(state.deviceBias_V)},
+                {"current_A_per_um", print(state.drainCurrent_A_per_um)},
+                {"kcl_A_per_um", print(kcl)}, {"load_V", print(loadResidual)},
+                {"nonzero_binary64_tails", tails}, {"updates", result.updates},
+                {"continuity", out.value("continuity_acceptance", nlohmann::json(nullptr))}
+            }.dump() << '\n' << std::flush;
         }
         rows.push_back(std::move(row));
         writePlot();
@@ -1154,7 +1254,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
             circuit.value("coupled_linear_solver", "") != "direct_bordered" ||
             circuit.value("coupled_line_search_mode", "") != "full_step" ||
             circuit.value("coupled_step_control", "") != "quasistationary" ||
-            (circuitPredictor != "constant" && !((stiIal) && circuitPredictor == "linear")) ||
+            (circuitPredictor != "constant" && !((stiIal || trench) && circuitPredictor == "linear")) ||
             circuit.value("physical_acceptance_mode", "") != "report" ||
             circuit.value("coupled_diagnostic_min_updates", 0) != 0)
             throw std::invalid_argument("Unsupported extended SLOT circuit controls");
@@ -1194,13 +1294,13 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
             .contactAliases = circuitNodes.size(),
             .direction = static_cast<int>(rawDirection),
             .enforceLoadLine = loadMode == "enforce",
-            .eliminateContactPotentials = !sti};
+            .eliminateContactPotentials = !(sti || trench)};
         out["population_derivative_recovery"] = recoverAfterProtection ? "after_protection" : "full";
         if (nativeMetal)
             out["finite_metal_load_line_linearization"] = "sum_driven_interface_currents";
         const auto circuitFrame = [&](const ExtendedPopulationState& point, bool recover) {
             return withUnitPopulations(point, [&](const auto& physical) {
-                const auto portState = continuity(physical, nullptr, recover, (stiIal) ? &stiTerms : nullptr);
+                const auto portState = continuity(physical, nullptr, recover, (stiIal || trench) ? &stiTerms : nullptr);
                 auto device = assembleDevice(physical, circuitNodes, portState);
                 if (nativeMetal)
                     return nativeMetal->assemble(point, std::move(device), portState, stiTerms,
@@ -1253,7 +1353,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
         int attemptUpdates = 0;
         bool usedConstantFallback = false;
         const char* seedKind = "constant";
-        if (publish && (stiIal)) {
+        if (publish && (stiIal || trench)) {
             trace.exceptions(std::ios::badbit | std::ios::failbit);
             trace.open(resolvePath(directory, outputCsv) + ".newton.csv", std::ios::trunc);
             trace << "supply_V,parent_supply_V,retry,seed,update,inner_V,update_error,"
@@ -1267,6 +1367,11 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
                          << print(event.attemptedStep) << ',' << event.converged << ',' << event.retryCount << ','
                          << event.newtonIterations << ',' << attemptUpdates << ',' << usedConstantFallback << ','
                          << print(event.nextStepMagnitude) << '\n' << std::flush;
+                if (trench && !event.converged)
+                    std::cout << "TrenchGate retry at " << print(event.voltage)
+                              << " V reason=" << result.failure
+                              << " backward=" << print(result.linearBackwardError)
+                              << " scaled_defect=" << print(result.scaledLinearDefect) << std::endl;
             };
             corrector.observeAcceptedUpdate = [&](const auto& point, const auto& update) {
                 ++attemptUpdates;

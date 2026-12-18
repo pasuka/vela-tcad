@@ -1050,6 +1050,34 @@ Newton numerical and geometry controls added for explicit validation profiles:
   reload. The profile is emitted by the SLOT binding. The runner checks the
   stage and its inputs before accepting or reloading a state.
   Use `--arithmetic-capabilities` to inspect the scope and backends.
+
+  The opt-in `trenchgate_nmos_bv_v1` profile covers the 300 K pp59
+  TrenchGate NMOS deck. It uses unit coordinates, Boltzmann statistics,
+  Old Slotboom, PhuMob with interface-parallel high-field drive, and
+  Van Overstraeten ionization with the quasi-Fermi gradient and electrode
+  fallback. Both silicon regions use the same band reference. The constant
+  affinity cancels in edge differences. Classical current vectors and
+  avalanche use the same two incident SG edges from the continuity kernel.
+  The maximum-angle selection uses the original mesh tie rule. Nodal vector
+  output is a box-weighted diagnostic in A/cm^2.
+
+  Use the extended80 runner with HDF5 and SparseLU. The accepted archive
+  preserves normalized potential, both carrier concentrations, bias and
+  direct current. Restart requires compatible mesh, material and scaling
+  identities. The two-point predictor history starts fresh after a restart.
+  Linked ideal metal contacts use signed offsets (eV) in
+  `decimal_stage_controls.metal_work_function_offsets_eV`. A cold
+  Poisson-block start precedes coupled series-resistor sweeps. The direct
+  drain current is in A/um and the resistance is in ohm*um. The driver uses
+  update convergence with separate row, closure and load-line reports.
+  The optional mapped RHS diagnostic from the binary64 deck is omitted.
+  `<output_csv>.precision.jsonl` records accepted states, counts of
+  coordinates that lose information in binary64, and qualified row counts.
+  A zero count of qualified rows gives no local relative-error evidence.
+  Run [the diagnostic driver](../scripts/diagnostics/run_trenchgate_extended_bv.py)
+  with the pp59 full sweep JSON, runner path and a new output directory.
+  It requires Python with h5py. Use `--low-only` for equilibrium, restart
+  replay, a coupled return to zero, and the 1 V checkpoint.
   Strict requests outside validated scope are rejected before acceptance.
   The `slot_population_phumob_fixed_bias_v1` profile covers the isothermal
   SLOT IdVd CMD with prescribed voltages, Fermi statistics evaluated with the

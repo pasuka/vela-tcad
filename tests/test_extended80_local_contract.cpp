@@ -1989,6 +1989,30 @@ TEST_CASE("Wide PhuMob triangle includes surface, high-field and avalanche deriv
     }
     CHECK(terms.avalanche.head(3) == terms.avalanche.tail(3));
     CHECK(terms.avalanche[2] < 0);
+    if (model == CarrierStatisticsModel::Boltzmann && !interfaceHfs && !clippedAvalanche && !okuto) {
+        auto parallel = coefficients;
+        parallel.interfaceParallelHighField = true;
+        auto cell = geometry;
+        cell.sourceVertex = 0;
+        // Project the same two incident edge fluxes onto the orthogonal sides.
+        // Moving the avalanche fallback to the electrode may only change alpha.
+        auto evaluate = [&](bool electrode) {
+            return evaluateArithmeticPhuMobTriangle(cell, point, parallel, .02585L, 300.L,
+                                                   electrode, electrode, 1.L, model);
+        };
+        auto interior = evaluate(false);
+        auto contact = evaluate(true);
+        CHECK(interior.currentDensity_A_per_m2 == contact.currentDensity_A_per_m2);
+        CHECK(interior.mobility_m2_per_Vs == contact.mobility_m2_per_Vs);
+        CHECK(interior.avalanche[0].value != contact.avalanche[0].value);
+        for (int c = 0; c < 2; ++c) {
+            const auto charge = (c == 0 ? -1 : 1) * constants::arithmeticConstants<long double>().q;
+            const auto jx = charge * interior.edgeFlux[c][0].value / cell.edgeCouple[0] / 8e-9L;
+            const auto jy = -charge * interior.edgeFlux[c][2].value / cell.edgeCouple[2] / 9e-9L;
+            CHECK(std::abs(interior.currentDensity_A_per_m2[c][0] / jx - 1) < 2e-18L);
+            CHECK(std::abs(interior.currentDensity_A_per_m2[c][1] / jy - 1) < 2e-18L);
+        }
+    }
     for (auto fallback : {false, true}) {
         const auto evaluate = [&](const auto& z) {
             return evaluateArithmeticPhuMobTriangle(geometry, z, coefficients, .02585L, 300.L,
@@ -2319,5 +2343,36 @@ TEST_CASE("Finite metal parallel branches share the load without sharing local d
             CHECK(std::abs(result.state.deviceBias_V - .025L) < 1e-7L);
             CHECK(result.state.metalFermiDrop_V.cwiseAbs().maxCoeff() < 1e-7L);
         }
+    }
+}
+
+TEST_CASE("Extended Newton backtracking retains sub-double normalized potential and densities", "[extended80]") {
+    const long double delta = 0x1p-58L;
+    ExtendedPopulationState seed;
+    seed.coordinates = ExtendedVector::Constant(3, 1.L + delta);
+    seed.potentialScale_V = .025852L;
+    seed.concentrationScale_m3 = 1e25L;
+    ExtendedFixedBiasNewtonConfig cfg{2, 3, 0, 1.L, 1e-10L, 1e-8L, {5, 1, 1, 1}, {}, true};
+    cfg.lineSearch = true;
+    bool rejected = false;
+    const auto result = solveExtendedFixedBiasNewton(seed, cfg, [&](const auto& state) {
+        ExtendedPopulationDeviceSystem f;
+        f.jacobian.resize(3, 3);
+        f.jacobian.setIdentity();
+        const auto x = state.coordinates[0];
+        if (x == 1.L - 3 * delta)
+            rejected = true;
+        f.residual = ExtendedVector::Constant(3, x == 1.L + delta ? 4 * delta :
+                                                 x == 1.L - delta ? 0.L : 8 * delta);
+        f.electronFree = f.holeFree = {true};
+        return f;
+    });
+    REQUIRE(rejected);
+    REQUIRE(result.converged);
+    REQUIRE(result.acceptedAlpha == .5L);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(seed.coordinates[i] == 1.L + delta);
+        CHECK(result.state.coordinates[i] == 1.L - delta);
+        CHECK(static_cast<double>(result.state.coordinates[i]) == static_cast<double>(seed.coordinates[i]));
     }
 }
