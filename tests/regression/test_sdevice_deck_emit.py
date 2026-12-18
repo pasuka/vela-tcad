@@ -84,6 +84,111 @@ def emit(ir: dict, **kwargs):
         cmd_sha256=ir["source"]["sha256"], options=kwargs.pop("options", EmitOptions(allow_lossy=True)), **kwargs)
 
 
+class InterfaceTests(unittest.TestCase):
+    def test_adjacency_uses_edges_and_not_vertex_contacts(self):
+        from vela_sdevice.mesh_import import region_interfaces
+        regions = [{"id": i, "name": n} for i, n in enumerate(("si", "ox", "point"))]
+        cells = [{"node_ids": nodes, "region_id": i}
+                 for i, nodes in enumerate(((0, 1, 2), (1, 3, 2), (2, 4, 5)))]
+        for order in (cells, list(reversed(cells))):
+            self.assertEqual(region_interfaces(order, regions), [{"regions": ["ox", "si"], "edges": 1}])
+
+    def test_reject_ambiguous_interface_ownership(self):
+        from vela_sdevice.mesh_import import MeshImportError, region_interfaces
+        regions = [{"id": 0, "name": "si"}, {"id": 1, "name": "ox"}]
+        cells = [{"node_ids": nodes, "region_id": i}
+                 for nodes, i in [((0, 1, 2), 0), ((1, 0, 3), 0), ((0, 1, 4), 1)]]
+        self.assertEqual(region_interfaces(cells[:2], regions), [])
+        for order in (cells, list(reversed(cells))):
+            with self.assertRaisesRegex(MeshImportError, "non-manifold edge"):
+                region_interfaces(order, regions)
+        for extra in ({"id": 2, "name": "si"}, {"id": 0, "name": "third"}):
+            with self.assertRaisesRegex(MeshImportError, "unique region"):
+                region_interfaces(cells[1:], regions + [extra])
+
+    def plan(self, scope, par_text=None):
+        text = """File { Grid="mesh.grd" Parameter="models.par" }
+        Electrode { {Name="a" Voltage=0} {Name="b" Voltage=0} }
+        Physics { Mobility(DopingDep) }
+        """ + scope + """
+        Solve { Coupled {Poisson Electron Hole} }"""
+        ir = parse_cmd_text(text, path_name="interface.cmd")
+        if not ir["verdict"]["accepted"]:
+            raise ValueError(str(ir["errors"]))
+        materials = ("Si", "SiO2")
+        mesh = qualification(ir, materials)
+        mesh["regions"].extend([dict(mesh["regions"][0], name="drift"),
+                                dict(mesh["regions"][1], name="spacer")])
+        mesh["region_interfaces"] = [{"regions": ["oxide", "bulk"], "edges": 2},
+                                     {"regions": ["drift", "spacer"], "edges": 1}]
+        report = material_result(ir, materials).report
+        if par_text is not None:
+            with tempfile.TemporaryDirectory() as tmp:
+                par = Path(tmp) / "surface.par"
+                par.write_text(par_text)
+                report = emit_materials(par, mesh_materials=materials, mesh_regions=mesh["regions"],
+                                        active_models=active_models_from_ir(ir), temperature_K=300.0,
+                                        effective_models=ir["physics"]["effective"], allow_lossy=True).report
+        return emit(ir, mesh_qualification=mesh, materials_report=report)
+
+    def test_scoped_lombardi_parameters(self):
+        scope = 'Physics(RegionInterface="bulk/oxide") { Mobility(Enormal) }'
+        material = 'MaterialInterface="Silicon/Oxide" {\n EnormalDependence {\n B = 4e7, 9e6\n }\n}\n'
+        region = 'RegionInterface="oxide/bulk" {\n EnormalDependence {\n B = 3e7, 8e6\n }\n}\n'
+        for par, expected in ((material, (4e5, 9e4)), (material + region, (3e5, 8e4)),
+                              (region + material, (3e5, 8e4)),
+                              (region + region.replace("3e7", "7e7"), (7e5, 8e4))):
+            mu = self.plan(scope, par).decks[0]["solver"]["mobility"]
+            self.assertEqual((mu["electron_lombardi"]["B"], mu["hole_lombardi"]["B"]), expected)
+        for command, par in ((scope, region.replace("oxide/bulk", "drift/spacer")),
+                             (scope, region + region.replace("3e7", "7e7").replace("oxide/bulk", "bulk/oxide")),
+                             (scope + ' Physics(RegionInterface="drift/spacer") { Mobility(Enormal) }',
+                              material + region)):
+            with self.subTest(command=command, par=par), self.assertRaises(DeckEmitError):
+                self.plan(command, par)
+
+    def test_charge_and_surface_share_only_adjacent_pairs(self):
+        result = self.plan('Physics(MaterialInterface="Oxide/Silicon") { '
+                           'Traps((FixedCharge Conc=-2e10)) Mobility(Enormal) }')
+        deck = result.decks[0]
+        mu = deck["solver"]["mobility"]
+        self.assertEqual(mu["model"], "masetti_lombardi")
+        self.assertEqual(mu["surface"]["region_pairs"], [["bulk", "oxide"], ["drift", "spacer"]])
+        self.assertEqual([row["regions"] for row in deck["interfaces"]],
+                         [["oxide", "bulk"], ["spacer", "drift"]])
+        self.assertEqual([row["fixed_charge_cm2"] for row in deck["interfaces"]], [-2e10]*2)
+
+    def test_select_one_interface_or_union_independent_of_order(self):
+        a = 'Physics(RegionInterface="oxide/bulk") { Mobility(Enormal) }\n'
+        b = 'Physics(RegionInterface="drift/spacer") { Mobility(Enormal) }\n'
+        def pairs(text):
+            return self.plan(text).decks[0]["solver"]["mobility"]["surface"]["region_pairs"]
+        self.assertEqual(pairs(a), [["bulk", "oxide"]])
+        self.assertEqual(pairs(a+b), pairs(b+a))
+        self.assertEqual(pairs(a+a), pairs(a))
+
+    def test_nitride_aliases_match_both_imported_names(self):
+        from vela_sdevice.deck_emit.interfaces import InterfaceTable
+        mesh = {"regions": [{"name": "body", "material": "Si"},
+                            {"name": "a", "material": "Nitride"},
+                            {"name": "b", "material": "Si3N4"}],
+                "region_interfaces": [{"regions": ["body", n], "edges": 1} for n in ("a", "b")]}
+        for alias in ("Nitride", "Si3N4"):
+            pairs = InterfaceTable(mesh).resolve({"scope": "MaterialInterface", "target": "Si/" + alias})
+            self.assertEqual([r["name"] for _, r in pairs], ["a", "b"])
+
+    def test_interface_rejections(self):
+        for pair in ("bulk/spacer", "drift/oxide", "not_a_region/oxide", "bulk/bulk", "bulk"):
+            for body in ("Mobility(Enormal)", "Traps(FixedCharge Conc=1e10)"):
+                with self.subTest(pair=pair, body=body), self.assertRaises(DeckEmitError):
+                    self.plan(f'Physics(RegionInterface="{pair}") {{ {body} }}')
+        for bad in ("Mobility(Enormal(IALMob))", "Mobility(DopingDep)", "Mobility(Enormal PhuMob)"):
+            with self.assertRaises(ValueError):
+                self.plan(f'Physics(RegionInterface="bulk/oxide") {{ {bad} }}')
+        with self.assertRaises(ValueError):
+            self.plan('Physics { Mobility(Enormal) } Physics(RegionInterface="bulk/oxide") { Mobility(Enormal) }')
+
+
 class SectionBoundaryTests(unittest.TestCase):
     def test_material_and_region_models_use_the_same_si_operator(self):
         source = (REPO / "reference_tcad/singledevice_sentaurus2018/ci_u2022_12/singledevice_idvg.cmd").read_text()

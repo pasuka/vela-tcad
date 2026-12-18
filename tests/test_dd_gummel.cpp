@@ -14,11 +14,40 @@
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <random>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
 
 using namespace vela;
+
+namespace {
+// CTest can run the individual cases and the aggregate dd test concurrently.
+struct GummelOutput {
+    std::filesystem::path path;
+
+    explicit GummelOutput(const char* filename)
+    {
+        std::random_device random;
+        for (int attempt = 0; attempt < 16; ++attempt) {
+            const auto dir = std::filesystem::temp_directory_path() /
+                ("vela-gummel-" + std::to_string(random()));
+            if (std::filesystem::create_directory(dir)) {
+                path = dir / filename;
+                return;
+            }
+        }
+        throw std::runtime_error("Failed to create a temporary Gummel output directory");
+    }
+
+    ~GummelOutput()
+    {
+        std::error_code ignored;
+        std::filesystem::remove(path, ignored);
+        std::filesystem::remove(path.parent_path(), ignored);
+    }
+};
+} // namespace
 
 // ---------------------------------------------------------------------------
 // Build a simple PN junction mesh (same geometry as test_poisson.cpp)
@@ -304,8 +333,8 @@ TEST_CASE("GummelSolver: VTK output is written successfully", "[gummel][vtk]")
 
     DDSolution sol = runGummel(mesh, matdb, doping, biases);
 
-    const std::string vtkPath =
-        (std::filesystem::temp_directory_path() / "test_dd_gummel.vtk").string();
+    const GummelOutput output("test_dd_gummel.vtk");
+    const std::string vtkPath = output.path.string();
 
     const MobilityModelConfig mobilityConfig = mobilityModelConfig("constant");
     const RecombinationModelConfig recombinationConfig = recombinationModelConfig({"none"});
@@ -361,8 +390,8 @@ TEST_CASE("GummelSolver: VTU geometry reuse updates fields and respects region s
 
     auto mobility = mobilityModelConfig("masetti_field_lombardi");
     VtuSurfaceGeometryCache cache;
-    const auto path = std::filesystem::temp_directory_path() /
-        "test_dd_gummel_vtu_surface_cache.vtu";
+    const GummelOutput output("test_dd_gummel_vtu_surface_cache.vtu");
+    const auto& path = output.path;
     const auto writeField = [&](VtuSurfaceGeometryCache* geometry) {
         DDSolutionVtkOptions options;
         options.format = "vtu";
@@ -390,7 +419,6 @@ TEST_CASE("GummelSolver: VTU geometry reuse updates fields and respects region s
     const auto restrictedField = writeField(&cache);
     REQUIRE(restrictedField == writeField(nullptr));
     REQUIRE(restrictedField != biasedField);
-    std::filesystem::remove(path);
 }
 
 TEST_CASE("GummelSolver: VTK recombination uses Fermi-corrected effective intrinsic density",
@@ -412,8 +440,8 @@ TEST_CASE("GummelSolver: VTK recombination uses Fermi-corrected effective intrin
     CarrierStatisticsConfig statistics;
     statistics.model = "fermi_dirac";
     RecombinationModelConfig recombination = recombinationModelConfig({"srh"});
-    const std::filesystem::path vtkPath =
-        std::filesystem::temp_directory_path() / "test_dd_gummel_fermi_bgn_srh.vtk";
+    const GummelOutput output("test_dd_gummel_fermi_bgn_srh.vtk");
+    const auto& vtkPath = output.path;
     writeDDSolutionVTK(
         vtkPath.string(), mesh, matdb, doping, sol,
         mobilityModelConfig("constant"), recombination,

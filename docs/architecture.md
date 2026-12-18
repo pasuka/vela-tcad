@@ -202,7 +202,7 @@ needs the avalanche option checks.
 | Operation | Entry points |
 | --- | --- |
 | Mesh adjacency, transport measures and charge rows | [FiniteVolumeGeometry](../include/vela/equation/FiniteVolumeGeometry.h), [ChargeAssembly](../include/vela/equation/ChargeAssembly.h), [InterfaceAssemblyConfig](../include/vela/equation/InterfaceAssemblyConfig.h) |
-| Surface fields, carrier averaging and mobility | [SurfaceFields](../include/vela/equation/SurfaceFields.h), [TransportMobility](../include/vela/equation/TransportMobility.h) |
+| Surface fields, carrier averaging and mobility | [InterfaceGeometry](../include/vela/equation/InterfaceGeometry.h), [SurfaceFields](../include/vela/equation/SurfaceFields.h), [TransportMobility](../include/vela/equation/TransportMobility.h) |
 | Model selection, field reconstruction and source volumes | [AvalancheOptions](../include/vela/equation/AvalancheOptions.h), [DrivingFields](../include/vela/equation/DrivingFields.h), [AvalancheGeometry](../include/vela/equation/AvalancheGeometry.h) |
 | Currents and ionization rates | [CurrentReconstruction](../include/vela/equation/CurrentReconstruction.h), [TriangleAvalanche](../include/vela/equation/TriangleAvalanche.h), [ElementAvalanche](../include/vela/equation/ElementAvalanche.h), [EdgeAvalanche](../include/vela/equation/EdgeAvalanche.h) |
 

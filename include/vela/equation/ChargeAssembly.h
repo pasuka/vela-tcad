@@ -61,8 +61,14 @@ inline std::unordered_map<RegionPairKey, Real, RegionPairKeyHash> sheetChargeByR
     const std::vector<InterfaceSheetChargeSpec>& sheetCharges)
 {
     std::unordered_map<RegionPairKey, Real, RegionPairKeyHash> sheetByRegionPair;
-    for (const auto& spec : sheetCharges)
-        sheetByRegionPair[makeRegionPairKey(spec.region0, spec.region1)] += spec.totalSheetCharge();
+    for (const auto& spec : sheetCharges) {
+        if (spec.region0.empty() || spec.region1.empty() || spec.region0 == spec.region1)
+            throw std::invalid_argument("Interface charge requires two distinct regions");
+        auto& total = sheetByRegionPair[makeRegionPairKey(spec.region0, spec.region1)];
+        total += spec.totalSheetCharge();
+        if (!std::isfinite(total))
+            throw std::invalid_argument("Nonfinite total interface charge");
+    }
     return sheetByRegionPair;
 }
 

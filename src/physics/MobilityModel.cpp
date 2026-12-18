@@ -904,6 +904,21 @@ MobilityModelConfig mobilityModelConfigFromJson(
         config.surface.maxFactor = surface.value("max_factor", config.surface.maxFactor);
         config.surface.surfaceRegion = surface.value(
             "surface_region", config.surface.surfaceRegion);
+        if (surface.contains("region_pairs")) {
+            const auto& pairs = surface.at("region_pairs");
+            if (!isLombardiModel(config.model) || !pairs.is_array() || pairs.empty() ||
+                surface.contains("surface_interface") || surface.contains("interface") ||
+                surface.contains("surface_region") || config.surface.discretization != "legacy_cell_centroid")
+                throw std::invalid_argument("region_pairs requires ordinary Lombardi without other selectors");
+            for (const auto& row : pairs) {
+                if (!row.is_array() || row.size() != 2 || !row[0].is_string() || !row[1].is_string())
+                    throw std::invalid_argument("Expected [semiconductor, insulator] region names");
+                const auto pair = row.get<std::array<std::string, 2>>();
+                if (pair[0].empty() || pair[1].empty() || pair[0] == pair[1])
+                    throw std::invalid_argument("Expected two different nonempty interface region names");
+                config.surface.regionPairs.push_back(pair);
+            }
+        }
         if (surface.contains("surface_interface") && surface.contains("interface"))
             throw std::invalid_argument(
                 "mobility.surface must not specify both surface_interface and interface.");
@@ -1018,9 +1033,16 @@ bool surfaceMobilityAppliesToRegionPair(const MobilityModelConfig& config,
 {
     if (!isSurfaceMobilityModel(config))
         return false;
-    if (!config.surface.surfaceRegion.empty() &&
-        config.surface.surfaceRegion != regionName)
+    if (!config.surface.appliesTo(regionName))
         return false;
+    if (!config.surface.regionPairs.empty()) {
+        for (const auto& pair : config.surface.regionPairs)
+            if (pair[0] == regionName &&
+                std::find(adjacentRegionNames.begin(), adjacentRegionNames.end(), pair[0]) != adjacentRegionNames.end() &&
+                std::find(adjacentRegionNames.begin(), adjacentRegionNames.end(), pair[1]) != adjacentRegionNames.end())
+                return true;
+        return false;
+    }
     if (config.surface.surfaceInterface.empty())
         return true;
     if (config.surface.surfaceInterface.size() != 2)

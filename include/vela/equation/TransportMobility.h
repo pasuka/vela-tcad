@@ -487,8 +487,7 @@ inline Real edgeMobility(const std::vector<std::vector<Index>>& edgeCells,
         const Region& region = mesh.getRegion(mesh.getCell(c).region_id);
         const bool surfaceApplies = surfaceEnabled &&
             (lombardi
-                ? (mobilityConfig->surface.surfaceRegion.empty() ||
-                   mobilityConfig->surface.surfaceRegion == region.name)
+                ? mobilityConfig->surface.appliesTo(region.name)
                 : surfaceMobilityAppliesToRegionPair(
                     *mobilityConfig, region.name, adjacentRegionNames));
         Real surfaceNormalField = std::numeric_limits<Real>::quiet_NaN();

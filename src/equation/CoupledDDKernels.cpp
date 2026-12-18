@@ -36,8 +36,7 @@ void CoupledDDAssembler::prepareBoxMasettiCells()
             continue;
         const auto& cell = mesh_.getCell(cellId);
         prepared.measures = detail::cellBoxNodeMeasures(mesh_, cellId);
-        prepared.surfaceApplies = mobilityConfig_.surface.surfaceRegion.empty() ||
-            mobilityConfig_.surface.surfaceRegion == mesh_.getRegion(cell.region_id).name;
+        prepared.surfaceApplies = mobilityConfig_.surface.appliesTo(mesh_.getRegion(cell.region_id).name);
         for (std::size_t vertex = 0; vertex < cell.node_ids.size(); ++vertex) {
             const Real impurity = detail::nodeMobilityDopingConcentration(
                 mesh_, doping_, cell.node_ids[vertex], cellId, &mobilityConfig_);

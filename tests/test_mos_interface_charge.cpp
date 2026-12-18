@@ -8,6 +8,8 @@
 #include "vela/core/UnitScaling.h"
 #include "vela/equation/CoupledDDAssembler.h"
 #include "vela/equation/DDAssembler.h"
+#include "vela/equation/ChargeAssembly.h"
+#include "vela/equation/SurfaceFields.h"
 #include "vela/material/MaterialDatabase.h"
 #include "vela/mesh/DeviceMesh.h"
 #include "vela/physics/DopingModel.h"
@@ -272,4 +274,88 @@ TEST_CASE("ConfigParsing: trap occupancy requires density and is always bounded"
     REQUIRE_THROWS_WITH(
         parseInterfaceSheetChargeSpecs(outOfRangeWithoutCharge),
         Catch::Matchers::ContainsSubstring("trap_occupancy must be in [0, 1]"));
+}
+
+TEST_CASE("Interface projections are invariant under rigid transforms and renumbering",
+          "[interface][surface][phase16]")
+{
+    // Two transport regions share different sides of a triangular dielectric.
+    // The potential gradient along the local axes is (3,4) V/um.
+    for (const auto angle : {0., .37, 1.5707963267948966}) {
+        for (const int sign : {-1, 1}) {
+            for (const bool flip : {false, true}) {
+                CAPTURE(angle, sign, flip);
+                DeviceMesh mesh;
+                VectorXd psi(5);
+                const auto id = [&](Index i) -> Index { return flip ? 4-i : i; };
+                const std::array<Point2,5> points{Point2{0,0}, Point2{1,0}, Point2{0,1},
+                                                  Point2{0,-1}, Point2{-1,0}};
+                for (Index i=0; i<5; ++i) {
+                    const auto& p = points[id(i)];
+                    Node node;
+                    node.id = i;
+                    node.x = (std::cos(angle)*p.x() - sign*std::sin(angle)*p.y())*1e-6;
+                    node.y = (std::sin(angle)*p.x() + sign*std::cos(angle)*p.y())*1e-6;
+                    mesh.addNode(node);
+                    psi[i] = 3*p.x() + 4*p.y();
+                }
+                auto add = [&](Index i, Index a, Index b, Index c) {
+                    Cell cell;
+                    cell.id=i; cell.region_id=i; cell.type=CellType::Tri3;
+                    if (sign < 0) std::swap(a,b);
+                    cell.node_ids={id(a),id(b),id(c)};
+                    mesh.addCell(cell);
+                };
+                add(0,0,1,2); add(1,1,0,3); add(2,0,2,4);
+                mesh.addRegion({0,"ox","SiO2",{0}});
+                mesh.addRegion({1,"bottom","Si",{1}});
+                mesh.addRegion({2,"left","Si",{2}});
+                mesh.buildEdges();
+                const auto edges = detail::buildEdgeCellMap(mesh);
+                const auto mats = detail::buildCellMaterials(mesh, MaterialDatabase{}, 300.);
+                auto cfg = mobilityModelConfigFromJson(nlohmann::json{
+                    {"model","masetti_lombardi"},
+                    {"surface", {{"region_pairs", nlohmann::json::array({{"bottom","ox"},{"left","ox"}})}}}});
+                detail::updateSurfaceMobilityCellGeometry(cfg,mesh,edges,psi,1.,&mats);
+                const Point2 gradient{(3*std::cos(angle)-sign*4*std::sin(angle))*1e6,
+                                      (3*std::sin(angle)+sign*4*std::cos(angle))*1e6};
+                for (Index i : {1,2}) {
+                    const Point2 normal{cfg.surface.cellNormalX[i],cfg.surface.cellNormalY[i]};
+                    const Real expected = i==1 ? 4e6 : 3e6;
+                    CHECK(cfg.surface.cellNormalFields[i] == Catch::Approx(expected).epsilon(1e-12));
+                    CHECK(detail::parallelProjection(gradient,normal).norm() ==
+                          Catch::Approx(i==1 ? 3e6 : 4e6).epsilon(1e-12));
+                    CHECK(cfg.surface.cellDistances[i] == Catch::Approx(1e-6/3.).epsilon(1e-12));
+                    const VectorXd next = 2*psi;
+                    CHECK(detail::liveSurfaceNormalFieldForCell(cfg,mesh,next,i) ==
+                          Catch::Approx(2*expected).epsilon(1e-12));
+                    const auto projected = detail::nearestSurfaceFieldAndDistanceForCell(
+                        mesh,edges,psi,i,cfg,1.,&mats);
+                    CHECK(projected.first == Catch::Approx(expected).epsilon(1e-12));
+                }
+                CHECK_FALSE(std::isfinite(cfg.surface.cellNormalFields[0]));
+                auto one = mobilityModelConfig("masetti_lombardi");
+                one.surface.regionPairs.push_back({"bottom","ox"});
+                detail::updateSurfaceMobilityCellGeometry(one,mesh,edges,psi,1.,&mats);
+                CHECK_FALSE(std::isfinite(one.surface.cellNormalFields[2]));
+                CHECK(one.surface.cellNormalFields[1] == Catch::Approx(4e6));
+            }
+        }
+    }
+}
+
+TEST_CASE("Fixed and occupied interface charges share one conservative edge contribution",
+          "[interface][phase16]")
+{
+    const auto mesh = makeMOSInterfaceMesh();
+    const auto edges = detail::buildEdgeCellMap(mesh);
+    const auto rhs = detail::computeFixedAndInterfaceChargeRhs(mesh, edges, {},
+        {{"oxide","silicon",0.,2e15}, {"silicon","oxide",0.,0.,-4e15,.25}}, "interface test");
+    const Real expected = constants::q * 1e15 * std::sqrt(2.) * 1e-6;
+    CHECK(rhs.sum() == Catch::Approx(expected).epsilon(1e-12));
+    CHECK(rhs[1] == Catch::Approx(expected/2));
+    CHECK(rhs[2] == Catch::Approx(expected/2));
+    CHECK(rhs[0] == 0.);
+    CHECK(rhs[3] == 0.);
+    CHECK_THROWS(detail::sheetChargeByRegionPair({{"oxide","oxide",1.}}));
 }

@@ -453,7 +453,16 @@ def emit_materials(par_path: Path, *, active_models: Sequence[str], temperature_
     def tally(status: str) -> None:
         counts[status] = counts.get(status, 0) + 1
 
-    overrides = library.region_overrides(mesh_regions, models, report)
+    overrides, interfaces = library.region_overrides(mesh_regions, models, report)
+    for kind, name, param, target, status in interfaces:
+        rows = []
+        _route_solver_parameter({"solver_parameters": rows}, "Si", param.section, param,
+                                target, status, temperature_K)
+        report.setdefault("interface_parameters", []).append({
+            "scope": "MaterialInterface" if kind == "material_interface" else "RegionInterface",
+            "target": name, "parameters": rows,
+        })
+        tally(status)
     if unknown := set(overrides) - set(mesh_materials):
         raise MaterialsError("E403", name=sorted(unknown)[0])
 

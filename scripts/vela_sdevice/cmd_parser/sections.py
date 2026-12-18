@@ -583,7 +583,11 @@ def parse_physics_block(block: Block, ctx: ParseContext) -> PhysicsScope:
                 model["args"] = _parse_model_args(TokenStream(inner, ctx.source))
             scope.models.append(model)
             if scope.is_interface or scope.is_insulator:
-                if head.value.lower() == "traps":
+                if (scope.is_interface and head.value.lower() == "mobility"
+                        and len(model["args"]) == 1 and model["args"][0]["name"].lower() == "enormal"
+                        and not model["args"][0].get("args") and "value" not in model["args"][0]):
+                    _canonicalise_model(model, scope, ctx, head.line)
+                elif head.value.lower() == "traps":
                     _parse_traps(model, scope, ctx, head.line)
                 else:
                     ctx.error("E106", head.line, section, head.value, key=head.value)
@@ -701,6 +705,12 @@ def combine_physics(scopes: List[PhysicsScope], ctx: ParseContext) -> dict:
     if len(narrowing_models.intersection(effective)) > 1:
         ctx.error("E113", 0, section, "EffectiveIntrinsicDensity",
                   detail="conflicting bandgap narrowing selections")
+    for scope in scopes:
+        if scope.is_interface and "Mobility.Enormal" in scope.effective:
+            if any("Mobility.Enormal" in s.effective for s in scopes if not s.is_interface):
+                ctx.error("E113", scope.line, section, ctx.source.line_text(scope.line),
+                          detail="choose either bulk or interface Enormal")
+            effective["Mobility.Enormal"] = scope.effective["Mobility.Enormal"]
     fixed_charges: List[dict] = []
     for scope in scopes:
         fixed_charges.extend(scope.fixed_charges)

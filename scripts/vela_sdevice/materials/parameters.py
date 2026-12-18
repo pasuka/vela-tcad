@@ -138,7 +138,7 @@ class ParameterLibrary:
         by_name = {}
         for region in regions:
             by_name.setdefault(region["name"], []).append(region["material"])
-        overrides = {}
+        overrides, interfaces = {}, []
         for block in pir.active_blocks(self.user):
             kind = block["scope"].get("kind")
             if kind in ("global", "material"):
@@ -150,6 +150,12 @@ class ParameterLibrary:
             for param in _params_of(block, f"user_{kind}"):
                 classification = _classify(param, models)
                 if classification.status == pmap.STATUS_INACTIVE:
+                    continue
+                if (kind in ("material_interface", "region_interface") and not block.get("variant")
+                        and param.section == "EnormalDependence" and classification.status == pmap.STATUS_EXACT
+                        and classification.entry and classification.entry.target):
+                    interfaces.append((kind, name, param, classification.entry.target, classification.status))
+                    active = True
                     continue
                 if kind != "region" or not regions or block.get("variant"):
                     status = "unsupported_scope"
@@ -167,7 +173,7 @@ class ParameterLibrary:
                                      status=status)
             if not active:
                 report["ignored_scopes"].append(entry)
-        return overrides
+        return overrides, interfaces
 
 
 _REGIONAL_PAIRS = {

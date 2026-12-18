@@ -125,7 +125,7 @@ std::vector<InterfaceSheetChargeSpec> parseInterfaceSheetChargeSpecs(
         }
 
         const Real trapOccupancy = entry.value("trap_occupancy", 0.0);
-        if (hasTrapOccupancy && (trapOccupancy < 0.0 || trapOccupancy > 1.0)) {
+        if (hasTrapOccupancy && (!std::isfinite(trapOccupancy) || trapOccupancy < 0.0 || trapOccupancy > 1.0)) {
             throw std::runtime_error(
                 "ConfigParsing: trap_occupancy must be in [0, 1].");
         }
@@ -141,6 +141,8 @@ std::vector<InterfaceSheetChargeSpec> parseInterfaceSheetChargeSpecs(
         const Real trapDensity = scaling.sheetDensityToInternal(
             entry.value("trap_density_m2", 0.0));
 
+        if (!std::isfinite(sheetCharge) || !std::isfinite(fixedCharge) || !std::isfinite(trapDensity))
+            throw std::runtime_error("ConfigParsing: nonfinite interface charge");
         if (entry.contains("regions")) {
             const auto regions = entry.at("regions").get<std::vector<std::string>>();
             if (regions.size() != 2)

@@ -539,11 +539,36 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def region_interfaces(triangles, regions):
+    """Count shared Tri3 edges. A point contact is not an interface."""
+    by_id = {r["id"]: r["name"] for r in regions}
+    if len(by_id) != len(regions) or len(set(by_id.values())) != len(regions):
+        raise MeshImportError("E402", "interface resolution requires unique region IDs and names")
+    owners, counts = {}, {}
+    for cell in triangles:
+        a, b, c = cell["node_ids"]
+        region = cell["region_id"]
+        for u, v in ((a, b), (b, c), (c, a)):
+            edge = (min(u, v), max(u, v))
+            if edge not in owners:
+                owners[edge] = region
+                continue
+            other = owners[edge]
+            if other is None:
+                raise MeshImportError("E402", f"non-manifold edge {edge} has more than two cells")
+            owners[edge] = None  # Both sides are occupied, even within one region.
+            if other != region:
+                pair = tuple(sorted((by_id[region], by_id[other])))
+                counts[pair] = counts.get(pair, 0) + 1
+    return [{"regions": list(pair), "edges": counts[pair]} for pair in sorted(counts)]
+
+
 def _write_outputs(model: dict, grid_path: Path, out_dir: Path) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     coords = model["coords"]
     triangles = model["triangles"]
     regions = model["regions"]
+    interfaces = region_interfaces(triangles, regions)
     contacts_out = []
     for index, contact in enumerate(model["contacts"]):
         adjacent = sorted(contact["adjacent_regions"])
@@ -616,6 +641,7 @@ def _write_outputs(model: dict, grid_path: Path, out_dir: Path) -> dict:
                    "obtuse_fraction": (obtuse / len(triangles)) if triangles else 0.0, "min_deg": min_deg},
         "doping": {"file": "doping.csv", "columns": DOPING_COLUMNS, "source_fields": model["source_fields"],
                    "net_only": bool(model["net_only"])},
+        "region_interfaces": interfaces,
         "outputs": {"mesh_json": "mesh.json", "doping_csv": "doping.csv"},
         "qualification": {
             "two_dimensional": True,

@@ -69,13 +69,13 @@ inline Real triangleGssEndpointAveragedMobility(
                 const Point2 gradient = cellScalarGradient(mesh, mesh.getCell(cellId),
                     [&](Index node) { return (*psi)(node); }, valid, area);
                 if (valid)
-                    normalField = std::abs(gradient.x() * surface.cellNormalX[cellId] +
-                        gradient.y() * surface.cellNormalY[cellId]) * surface.coordinateFieldFactor;
+                    normalField = std::abs(normalProjection(gradient.x(), gradient.y(),
+                        surface.cellNormalX[cellId], surface.cellNormalY[cellId])) * surface.coordinateFieldFactor;
             }
             return {normalField, surface.cellDistances[cellId]};
         }
         return psi && cellEdgeIds ? nearestSurfaceFieldAndDistanceForCell(
-            mesh, buildEdgeCellMap(mesh), *psi, cellId, mobilityConfig, fieldFactor)
+            mesh, buildEdgeCellMap(mesh), *psi, cellId, mobilityConfig, fieldFactor, &cellMaterials)
             : std::pair<Real, Real>{0.0, 0.0};
     }();
     const auto atNode = [&](Index node) {

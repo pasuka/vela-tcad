@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vela/equation/FiniteVolumeGeometry.h"
+#include "vela/equation/InterfaceGeometry.h"
 #include "vela/discretization/CellScalarGradient.h"
 #include "vela/mesh/ContactCell.h"
 #include "vela/numerics/SplitCoordinate.h"
@@ -112,7 +113,8 @@ inline std::pair<Real, Real> nearestSurfaceFieldAndDistanceForCell(
     const VectorXd& psi,
     Index cellId,
     const MobilityModelConfig& mobilityConfig,
-    Real fieldFactor)
+    Real fieldFactor,
+    const std::vector<Material>* materials = nullptr)
 {
     const Cell& cell = mesh.getCell(cellId);
     const Region& region = mesh.getRegion(cell.region_id);
@@ -138,44 +140,13 @@ inline std::pair<Real, Real> nearestSurfaceFieldAndDistanceForCell(
         (dv10 * dy20 - dv20 * dy10) / det,
         (dx10 * dv20 - dx20 * dv10) / det};
 
-    Real nearestDistance = std::numeric_limits<Real>::infinity();
-    Real nearestField = std::numeric_limits<Real>::quiet_NaN();
-    for (Index edgeId = 0; edgeId < mesh.numEdges(); ++edgeId) {
-        const Edge& edge = mesh.getEdge(edgeId);
-        std::vector<std::string> adjacentRegions;
-        for (Index candidateCell : edgeCells.at(edgeId))
-            adjacentRegions.push_back(
-                mesh.getRegion(mesh.getCell(candidateCell).region_id).name);
-        if (!surfaceMobilityAppliesToRegionPair(
-                mobilityConfig, region.name, adjacentRegions))
-            continue;
-        const Node& a = mesh.getNode(edge.n0);
-        const Node& b = mesh.getNode(edge.n1);
-        if (edge.length <= 1.0e-30)
-            continue;
-        const Point2 normal{-(b.y - a.y) / edge.length,
-                             (b.x - a.x) / edge.length};
-        const auto [cx, cy] = cellCentroid(mesh, cellId);
-        const Real abx = b.x - a.x;
-        const Real aby = b.y - a.y;
-        const Real projection = std::clamp(
-            ((cx - a.x) * abx + (cy - a.y) * aby) /
-                (edge.length * edge.length),
-            0.0, 1.0);
-        const Real nearestX = a.x + projection * abx;
-        const Real nearestY = a.y + projection * aby;
-        const Real distance = std::hypot(cx - nearestX, cy - nearestY);
-        if (distance < nearestDistance) {
-            nearestDistance = distance;
-            // IALMob uses the gradient of true interface distance. Beyond a
-            // finite segment endpoint this is radial, not its line normal.
-            const Point2 distanceGradient = isIALMobilityModel(mobilityConfig) && distance > 0.0
-                ? Point2{(cx - nearestX) / distance, (cy - nearestY) / distance}
-                : normal;
-            nearestField = std::abs(gradient.dot(distanceGradient)) * fieldFactor;
-        }
-    }
-    return {nearestField, nearestDistance};
+    const auto [cx, cy] = cellCentroid(mesh, cellId);
+    SurfaceFrame frame;
+    for (const auto& segment : surfaceSegments(mesh, edgeCells, mobilityConfig, materials))
+        if (surfaceMobilityAppliesToRegionPair(mobilityConfig, region.name, segment.regions))
+            frame.consider(segment, cx, cy, isIALMobilityModel(mobilityConfig));
+    return {std::abs(normalProjection(gradient.x(), gradient.y(), frame.nx, frame.ny)) * fieldFactor,
+            frame.distance};
 }
 
 inline void updateElementHighFieldGeometry(MobilityModelConfig& config,
@@ -211,8 +182,8 @@ inline void updateElementHighFieldGeometry(MobilityModelConfig& config,
             // Reuse the P1 gradient of the true interface distance used by
             // element Enormal. Renormalizing it changes the response at corners.
             const Point2 normal{config.surface.cellNormalX[cid], config.surface.cellNormalY[cid]};
-            const Point2 h1 = g1 - normal * normal.dot(g1);
-            const Point2 h2 = g2 - normal * normal.dot(g2);
+            const Point2 h1 = parallelProjection(g1, normal);
+            const Point2 h2 = parallelProjection(g2, normal);
             out.interfaceStencil = {h1.x()*f, h1.y()*f, h2.x()*f, h2.y()*f};
         }
         out.fullStencil={g1.x()*f,g1.y()*f,g2.x()*f,g2.y()*f};
@@ -338,69 +309,7 @@ inline void updateSurfaceMobilityCellGeometry(
             mesh.numCells(), std::numeric_limits<Real>::quiet_NaN());
         config.surface.cellDistances.assign(
             mesh.numCells(), std::numeric_limits<Real>::quiet_NaN());
-        struct InterfaceSegment {
-            Real ax;
-            Real ay;
-            Real bx;
-            Real by;
-            Real nx;
-            Real ny;
-            std::vector<std::string> regions;
-        };
-        std::vector<InterfaceSegment> interfaces;
-        for (Index edgeId = 0; edgeId < mesh.numEdges(); ++edgeId) {
-            const Edge& edge = mesh.getEdge(edgeId);
-            std::vector<std::string> regions;
-            for (Index adjacentCell : edgeCells.at(edgeId))
-                regions.push_back(mesh.getRegion(
-                    mesh.getCell(adjacentCell).region_id).name);
-            if (regions.size() < 2 || edge.length <= 1.0e-30)
-                continue;
-            // With no explicit selector, Sentaurus Enormal uses the nearest
-            // semiconductor/insulator interface.  Do not treat boundaries
-            // between two transport regions as surface-scattering geometry.
-            if (config.surface.surfaceInterface.empty() &&
-                cellMaterials != nullptr) {
-                bool hasTransport = false;
-                bool hasInsulator = false;
-                for (Index adjacentCell : edgeCells.at(edgeId)) {
-                    const Material& material = cellMaterials->at(
-                        static_cast<std::size_t>(adjacentCell));
-                    const bool transport = material.mun > 0.0 || material.mup > 0.0;
-                    hasTransport = hasTransport || transport;
-                    hasInsulator = hasInsulator || !transport;
-                }
-                if (!hasTransport || !hasInsulator)
-                    continue;
-            }
-            // A configured interface is an exact physical selector, not only
-            // a per-cell applicability test.  Filter the geometry candidates
-            // here so internal same-region edges do not participate in the
-            // nearest-interface search.  This also changes the preprocessing
-            // cost from O(cells * all_edges) to O(cells * selected_interface).
-            if (!config.surface.surfaceInterface.empty()) {
-                if (config.surface.surfaceInterface.size() != 2)
-                    throw std::invalid_argument(
-                        "surface mobility surface_interface must contain exactly two region names.");
-                const std::string& interfaceA =
-                    config.surface.surfaceInterface.at(0);
-                const std::string& interfaceB =
-                    config.surface.surfaceInterface.at(1);
-                const bool hasA = std::find(
-                    regions.begin(), regions.end(), interfaceA) != regions.end();
-                const bool hasB = std::find(
-                    regions.begin(), regions.end(), interfaceB) != regions.end();
-                if (!hasA || !hasB)
-                    continue;
-            }
-            const Node& a = mesh.getNode(edge.n0);
-            const Node& b = mesh.getNode(edge.n1);
-            interfaces.push_back({
-                a.x, a.y, b.x, b.y,
-                -(b.y - a.y) / edge.length,
-                 (b.x - a.x) / edge.length,
-                std::move(regions)});
-        }
+        const auto interfaces = surfaceSegments(mesh, edgeCells, config, cellMaterials);
         if(usesElementDistanceLombardi(config)) {
             if(interfaces.empty())throw std::invalid_argument("Element Lombardi requires a semiconductor-insulator interface");
             config.surface.nodeDistances.assign(mesh.numNodes(),std::numeric_limits<Real>::infinity());
@@ -432,33 +341,18 @@ inline void updateSurfaceMobilityCellGeometry(
                 continue;
             }
             const auto [cx, cy] = cellCentroid(mesh, cellId);
-            Real nearest = std::numeric_limits<Real>::infinity();
+            SurfaceFrame frame;
             const Index regionId=mesh.getCell(cellId).region_id;
             auto [applicable,inserted]=interfacesByRegion.try_emplace(regionId);
             if(inserted)for(const auto& segment:interfaces)
                 if(surfaceMobilityAppliesToRegionPair(config,region.name,segment.regions))
                     applicable->second.push_back(&segment);
-            for (const InterfaceSegment* candidate : applicable->second) {
-                const InterfaceSegment& segment=*candidate;
-                const Real abx = segment.bx - segment.ax;
-                const Real aby = segment.by - segment.ay;
-                const Real length2 = abx * abx + aby * aby;
-                const Real projection = std::clamp(
-                    ((cx - segment.ax) * abx + (cy - segment.ay) * aby) /
-                        length2,
-                    0.0, 1.0);
-                const Real nearestX = segment.ax + projection * abx;
-                const Real nearestY = segment.ay + projection * aby;
-                const Real distance = std::hypot(cx - nearestX, cy - nearestY);
-                if (distance < nearest) {
-                    nearest = distance;
-                    const bool distanceNormal = isIALMobilityModel(config) && distance > 0.0;
-                    config.surface.cellNormalX[cellId] = distanceNormal
-                        ? (cx - nearestX) / distance : segment.nx;
-                    config.surface.cellNormalY[cellId] = distanceNormal
-                        ? (cy - nearestY) / distance : segment.ny;
-                    config.surface.cellDistances[cellId] = distance;
-                }
+            for (const auto* candidate : applicable->second)
+                frame.consider(*candidate, cx, cy, isIALMobilityModel(config));
+            if (std::isfinite(frame.distance)) {
+                config.surface.cellNormalX[cellId] = frame.nx;
+                config.surface.cellNormalY[cellId] = frame.ny;
+                config.surface.cellDistances[cellId] = frame.distance;
             }
         }
     }
@@ -482,8 +376,8 @@ inline void updateSurfaceMobilityCellGeometry(
         if (!validGradient)
             continue;
         config.surface.cellNormalFields[cellId] = std::abs(
-            gradient.x() * config.surface.cellNormalX[cellId] +
-            gradient.y() * config.surface.cellNormalY[cellId]) * fieldFactor;
+            normalProjection(gradient.x(), gradient.y(), config.surface.cellNormalX[cellId],
+                             config.surface.cellNormalY[cellId])) * fieldFactor;
     }
 }
 
@@ -536,8 +430,8 @@ inline Real liveSurfaceNormalFieldForCell(
     const Real gradientX = (dv10 * dy20 - dv20 * dy10) / det;
     const Real gradientY = (dx10 * dv20 - dx20 * dv10) / det;
     return std::abs(
-        gradientX * config.surface.cellNormalX[cellId] +
-        gradientY * config.surface.cellNormalY[cellId]) *
+        normalProjection(gradientX, gradientY, config.surface.cellNormalX[cellId],
+                         config.surface.cellNormalY[cellId])) *
         config.surface.coordinateFieldFactor;
 }
 

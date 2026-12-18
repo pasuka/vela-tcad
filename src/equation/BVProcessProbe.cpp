@@ -314,6 +314,8 @@ std::string bvProcessConfigurationFingerprint(
                   << *impact.sgBernoulliReferenceDensityCm3;
     if (impact.sgBernoulliUseMaterialNi)
         canonical << ";impact.sg_bernoulli_reference_density_cm3=material_ni";
+    for (const auto& pair : mobility.surface.regionPairs)
+        canonical << ";mobility.region_pair=" << pair[0] << "/" << pair[1];
     for (const std::string& selector : mobility.surface.surfaceInterface)
         canonical << ";mobility.surface_interface=" << selector;
     if (mobility.model=="ialmob" && mobility.ialmob) {

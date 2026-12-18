@@ -25,6 +25,7 @@ from .math_controls import (apply_population_linear_defect, apply_precision, app
                             emit_decimal_controls, mixed_population_policy, record_math_decisions)
 from decimal import Decimal, localcontext
 from .coefficients import v2_key, _set, slot_idvd_coefficients
+from .interfaces import bind_interfaces
 from .physics import apply_interface_transport, emit_physics
 from .profiles import (AVALANCHE_PROFILES, PN2D_OBTUSE_PROFILE, apply_two_terminal_population,
                        apply_sidecar, apply_voltage_profile)
@@ -169,40 +170,6 @@ def _contacts(ir: dict, mesh: dict, report: dict, decisions: list) -> tuple[list
         contacts.append(contact)
         electrodes.append(planned)
     return contacts, electrodes
-
-
-def _charges(ir: dict, mesh: dict) -> dict:
-    result = {}
-    for charge in ir["physics"]["fixed_charges"]:
-        scope, target = charge["scope"], charge["target"]
-        if "conc_cm3" in charge:
-            regions = [r["name"] for r in mesh["regions"] if
-                       (scope == "Region" and r["name"] == target) or
-                       (scope == "Material" and target.lower() in
-                        (r["material"].lower(), r.get("source_material", "").lower()))]
-            if not regions:
-                raise DeckEmitError("E407", detail=f"fixed-charge scope {scope}={target} has no region")
-            result.setdefault("regions", []).extend(
-                {"name": name, "fixed_charge_cm3": charge["conc_cm3"]} for name in regions)
-        else:
-            pair = target.split("/")
-            if len(pair) != 2:
-                raise DeckEmitError("E407", detail="interface fixed charge requires an A/B pair")
-            if scope == "RegionInterface":
-                if pair[0] == pair[1] or any(name not in {r["name"] for r in mesh["regions"]} for name in pair):
-                    raise DeckEmitError("E407", detail=f"fixed-charge interface {target} has no region pair")
-                pairs = [pair]
-            else:
-                aliases = {"silicon": "Si", "oxide": "SiO2", "nitride": "Si3N4"}
-                pair = [aliases.get(v.lower(), v) for v in pair]
-                left = [r["name"] for r in mesh["regions"] if r["material"] == pair[0]]
-                right = [r["name"] for r in mesh["regions"] if r["material"] == pair[1]]
-                pairs = [[a, b] for a in left for b in right if a != b]
-                if not pairs:
-                    raise DeckEmitError("E407", detail=f"fixed-charge interface {target} has no region pair")
-            result.setdefault("interfaces", []).extend(
-                {"regions": regions, "fixed_charge_cm2": charge["conc_cm2"]} for regions in pairs)
-    return result
 
 
 def _validate_result(result: StagePlanResult) -> None:
@@ -379,6 +346,9 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         _decision(decisions, "--allow-mixed-extended80", True, "solver.require_end_to_end_precision",
                   False, "Explicit mixed linear solver and state path with extended arithmetic")
     interface_parallel_hfs = apply_interface_transport(solver, ir["math"], mesh, decisions)
+    charges = bind_interfaces(ir, mesh, solver, decisions, report, special=bool(
+        slot_profile or sti_binding or interface_parallel_hfs or sidecar or options.pn2d_population
+        or solver.get("arithmetic_precision") == "extended80"))
     contacts, electrodes = _contacts(ir, mesh, report, decisions)
     if metal_reduction is not None:
         owners = set(metal_reduction["terminals"])
@@ -538,7 +508,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     base = {"format_version": 2, "simulation_type": "dc_sweep", "mesh_file": "mesh.json",
             "node_doping_file": "doping.csv", "materials_file": "materials.json", "doping": [],
             "mesh_geometry": {"node_volume_policy": "barycentric", "require_non_obtuse": False},
-            "solver": solver, **_charges(ir, mesh)}
+            "solver": solver, **charges}
     if area_factor != 1.0:
         plan["outputs"]["area_factor"] = area_factor
     if slot_idvd_population or interface_parallel_hfs:

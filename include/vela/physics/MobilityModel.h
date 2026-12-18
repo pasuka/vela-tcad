@@ -159,6 +159,16 @@ struct SurfaceMobilityParameters {
     Real maxFactor = 1.0;     ///< Optional upper clamp for mu_surface / mu_bulk [-]
     std::string surfaceRegion; ///< Optional semiconductor region where degradation is active.
     std::vector<std::string> surfaceInterface; ///< Optional two-region interface selector.
+    // Directed pairs: transport region first, neighboring insulator second.
+    std::vector<std::array<std::string, 2>> regionPairs;
+    bool appliesTo(const std::string& region) const
+    {
+        if (regionPairs.empty())
+            return surfaceRegion.empty() || surfaceRegion == region;
+        for (const auto& pair : regionPairs)
+            if (pair[0] == region) return true;
+        return false;
+    }
     Real coordinateFieldFactor = 1.0; ///< Internal coordinate-gradient to internal electric-field units.
     /// Per-cell nearest-interface field and distance, populated by assemblers
     /// for interface-distance-aware models such as Enhanced Lombardi.

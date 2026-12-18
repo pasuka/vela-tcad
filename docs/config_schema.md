@@ -3827,6 +3827,64 @@ trajectory qualifications must be rerun with the corrected core.
 `surface.surface_interface` should identify the semiconductor/insulator pair;
 the normal field is the electric-field projection along that interface normal.
 
+For ordinary centroid-based Lombardi mobility, `sd-sim` can restrict
+surface scattering to shared semiconductor/insulator edges. For example,
+the following CMD fragment selects the bulk doping law and one surface.
+
+```text
+Physics { Mobility(DopingDep) }
+Physics(RegionInterface="channel/gate_oxide") {
+  Mobility(Enormal)
+  Traps((FixedCharge Conc=-2e10))
+}
+```
+
+`Physics(MaterialInterface="Silicon/Oxide")` selects all adjacent pairs of
+these materials. Either order is accepted. A shared vertex alone does not
+qualify. The mesh qualification report lists the names and shared edge count
+in `region_interfaces`. Multiple mobility selectors form a union. Each
+declared sheet charge contributes independently in cm^-2. The native
+fixed-occupancy trap contribution remains signed density times occupancy.
+
+The corresponding native key is
+`solver.mobility.surface.region_pairs: [["channel", "gate_oxide"]]`.
+Each pair lists the transport region first. A cell uses only the nearest
+selected segment for its own region. An unselected region keeps bulk
+mobility. Exact distance ties retain the first mesh segment. Do not combine
+this list with `surface_region`, `surface_interface`, or `interface`.
+The legacy centroid selector `surface_region` alone uses the exposed
+boundary of that region when there is no matching dielectric interface.
+Omit the selectors for the existing automatic geometry, or omit Enormal
+and select the corresponding bulk model to disable surface scattering.
+
+A PAR block can supply the same carrier pairs and units as the existing
+silicon EnormalDependence section, for example
+
+```text
+MaterialInterface="Silicon/Oxide" {
+  EnormalDependence {
+    B = 4e7, 9e6
+  }
+}
+```
+
+The two B values are in cm/s and map to 400000 and 90000 m/s. A matching
+`RegionInterface` overrides `MaterialInterface` per coefficient, with the
+ordinary silicon parameters as fallback. Scoped parameters require a
+matching scoped CMD mobility. All selected pairs must resolve to one
+effective Lombardi coefficient set. Conflicting values or unmatched scopes
+are errors. Scoped Enormal requires a freshly qualified Si/SiO2 or Si/Si3N4
+mesh and cannot be mixed with bulk Enormal, a sidecar, extended80 or the
+element transport profiles. Existing IALMob and element high-field
+profiles retain their own selection and distance-gradient conventions.
+
+When surface diagnostics are written, `CellSurfaceActive` marks transport
+cells with a valid interface projection. On an all-semiconductor mesh the
+legacy unscoped `eEnormal` plot still projects onto region boundaries,
+which do not activate surface scattering. `CellSurfaceNormalField` and
+`CellSurfaceParallelField` report magnitudes in V/cm. The element profile
+keeps its unnormalized P1 distance gradient for the parallel projection.
+
 When a Lombardi carrier-dependent roughness exponent is enabled (`alpha != 0`
 with nonzero roughness weight), edge transport evaluates mobility separately
 at the two endpoint carrier densities and averages the two mobilities. The

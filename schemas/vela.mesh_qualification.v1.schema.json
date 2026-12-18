@@ -22,6 +22,16 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "region_interfaces": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["regions", "edges"],
+        "properties": {
+          "regions": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2, "uniqueItems": true},
+          "edges": {"type": "integer", "minimum": 1}
+        }
+      }
+    },
     "schema": {"const": "vela.mesh_qualification.v1"},
     "source": {
       "type": "object",

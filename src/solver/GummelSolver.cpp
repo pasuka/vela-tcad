@@ -1283,7 +1283,8 @@ void writeDDSolutionVTK(const std::string& filename,
         auto* cache = exportTdrVtu ? vtkOptions->surfaceGeometryCache : nullptr;
         // Cache geometry only for the legacy exporter interface selection.
         // Element-local high-field mobility uses the material-aware geometry.
-        const bool materialGeometry = usesElementHighField(resolvedMobilityConfig);
+        const bool materialGeometry = usesElementHighField(resolvedMobilityConfig) ||
+            !surface.regionPairs.empty();
         const bool needsGeometry =
             surface.cellNormalX.size() != mesh.numCells() ||
             surface.cellNormalY.size() != mesh.numCells() ||
@@ -1299,10 +1300,16 @@ void writeDDSolutionVTK(const std::string& filename,
             surface.cellDistances = cache->cellDistances;
         }
 
-        // Normal electric fields still depend on the current potential.
+        // Legacy eEnormal plots on all-semiconductor meshes project onto
+        // region boundaries, even though they are not scattering surfaces.
+        const bool legacyProjection = !materialGeometry &&
+            surface.surfaceRegion.empty() && surface.surfaceInterface.empty() &&
+            !usesElementDistanceLombardi(resolvedMobilityConfig) &&
+            std::all_of(cellMaterials.begin(), cellMaterials.end(),
+                        [](const Material& m) { return detail::isTransportMaterial(m); });
         detail::updateSurfaceMobilityCellGeometry(
             resolvedMobilityConfig, mesh, edgeCells, sol.psi,
-            surface.coordinateFieldFactor, materialGeometry ? &cellMaterials : nullptr);
+            surface.coordinateFieldFactor, legacyProjection ? nullptr : &cellMaterials);
 
         if (canCache && !cacheHit) {
             *cache = {&mesh, surface.surfaceRegion, surface.surfaceInterface,
@@ -1315,6 +1322,8 @@ void writeDDSolutionVTK(const std::string& filename,
         // direct comparison with Sentaurus eEnormal vertex data.
         std::vector<Real> cellSurfaceNormalField_V_cm(
             mesh.numCells(), std::numeric_limits<Real>::quiet_NaN());
+        std::vector<Real> cellParallel(mesh.numCells(), 0.0);
+        std::vector<Real> active(mesh.numCells(), 0.0);
         std::vector<Real> nodeSurfaceNormalWeight(N, 0.0);
         for (Index cellId = 0; cellId < mesh.numCells(); ++cellId) {
             if (cellId >= resolvedMobilityConfig.surface.cellNormalFields.size())
@@ -1326,6 +1335,16 @@ void writeDDSolutionVTK(const std::string& filename,
             const Real normalField_V_cm = normalField * scaleToVcm;
             cellSurfaceNormalField_V_cm[cellId] = normalField_V_cm;
             const Cell& cell = mesh.getCell(cellId);
+            bool valid = false;
+            Real area = 0;
+            const auto gradient = detail::cellScalarGradient(mesh, cell,
+                [&](Index node) { return sol.psi(node); }, valid, area);
+            if (valid && !legacyProjection && detail::isTransportMaterial(cellMaterials[cellId])) {
+                active[cellId] = 1;
+                const Point2 normal{surface.cellNormalX[cellId], surface.cellNormalY[cellId]};
+                cellParallel[cellId] = detail::parallelProjection(gradient, normal).norm()
+                    * surface.coordinateFieldFactor * scaleToVcm;
+            }
             const Real weight = detail::triangleArea(mesh, cell);
             for (const Index node : cell.node_ids) {
                 nodeSurfaceNormalField_V_cm[node] += normalField_V_cm * weight;
@@ -1338,6 +1357,8 @@ void writeDDSolutionVTK(const std::string& filename,
         }
         writer.addCellScalar(
             "CellSurfaceNormalField", cellSurfaceNormalField_V_cm);
+        writer.addCellScalar("CellSurfaceParallelField", cellParallel);
+        writer.addCellScalar("CellSurfaceActive", active);
         writer.addNodeScalar(
             "SurfaceNormalField", nodeSurfaceNormalField_V_cm);
     }

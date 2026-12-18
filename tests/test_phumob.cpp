@@ -675,7 +675,12 @@ TEST_CASE("PhuMob Enormal coupled DD Jacobian includes spatial field closure",
         doping.setNodeDoping(node, 1.0e23, 2.0e22);
     MobilityModelConfig mobility =
         mobilityModelConfig("phumob_lombardi");
-    mobility.surface.surfaceInterface = {"silicon", "oxide"};
+    SECTION("Legacy surface selector") {
+        mobility.surface.surfaceInterface = {"silicon", "oxide"};
+    }
+    SECTION("Directed semiconductor and insulator pair") {
+        mobility.surface.regionPairs.push_back({"silicon", "oxide"});
+    }
     const RecombinationModelConfig recombination =
         recombinationModelConfig({"none"});
     CoupledDDAssembler assembler(

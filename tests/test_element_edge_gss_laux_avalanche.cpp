@@ -677,9 +677,6 @@ TEST_CASE("Element-edge avalanche composes with Enhanced Lombardi mobility",
     MobilityModelConfig lombardiConfig = bulkConfig;
     lombardiConfig.model = "masetti_field_lombardi";
     lombardiConfig.surface.surfaceRegion = "si";
-    const auto bulkMobility = makeMobilityModel(bulkConfig);
-    const auto lombardiMobility = makeMobilityModel(lombardiConfig);
-
     VectorXd psi(3), phin(3), phip(3), n(3), p(3);
     psi << 0.0, -0.20, 0.08;
     phin << 0.0, -0.40, 0.10;
@@ -688,6 +685,14 @@ TEST_CASE("Element-edge avalanche composes with Enhanced Lombardi mobility",
     p << 2.0e20, 6.0e20, 2.5e20;
     const std::vector<Real> ni(3, 1.0e16);
     const Real Vt = constants::kb * constants::T0 / constants::q;
+
+    SECTION("Live geometry on an exposed silicon surface") {}
+    SECTION("Prepared geometry on the same exposed surface") {
+        detail::updateSurfaceMobilityCellGeometry(
+            lombardiConfig, mesh, edgeCells, psi, 1.0, &materials);
+    }
+    const auto bulkMobility = makeMobilityModel(bulkConfig);
+    const auto lombardiMobility = makeMobilityModel(lombardiConfig);
 
     const auto bulkRecord =
         detail::elementEdgeGssLauxAvalancheSourceRecordForCell(
