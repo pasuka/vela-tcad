@@ -123,6 +123,34 @@ the actual gate implementation, records absolute current residuals in A/µm and
 retains internal flux/source scales and the effective global qualification
 thresholds. This output does not change acceptance. Existing directories are
 rejected to avoid overwriting evidence.
+
+The same directory option on `newton_carrier_term_probe` creates `rows.json`
+and `weak_rows.csv`. Set `carrier_term_probe.solved_equation_terms` to true
+for the constrained Jacobian. The ledger keeps the original eligibility and
+relative test in `strict_violation`. The column `epsilon_abs_Jx_A_per_um`
+reports machine epsilon times the sum of absolute Jacobian-column products
+with the assembled state in each row, converted to A/um. It estimates
+sensitivity to state rounding. It is neither an error bound nor a tolerance.
+Empty sensitivity columns indicate unavailable data, including compensated
+low-part states. The conversion includes the physical line factor in both
+paths. The ledger uses fixed-voltage policy when evaluating an isolated
+state. For an external circuit, consult the coupled acceptance log instead.
+
+For a build-wide inventory use
+`python scripts/diagnostics/ctest_acceptance_matrix.py BUILD OUTPUT --junit RESULTS.xml --evidence RUNS.json`
+after building the tests. Both input flags are optional. The evidence manifest
+is a JSON array. Each entry has a `case` (such as `SimpleMOS`), `deck`
+(simulation JSON), `csv` (sweep output) and `origin` (run identifier).
+Relative paths start at the manifest directory. Use only completed stage
+files for final counts. The inventory in `tests.csv` records registrations
+and JUnit outcomes separately from the stage policies and observed stop
+reasons in `stages.csv`. A related test identifies the device family and
+does not establish that archived input came from the current build.
+Unclassified tests have no reviewed mapping. Known optional profiles missing
+from the configured inventory are marked `not-registered` and excluded from
+its registered count. The profile descriptions summarize selected comparisons.
+The named runners and their contracts remain authoritative.
+
 The standalone weak-row ledger is a final-state re-evaluation of the returned
 solution; the solver's `finalCarrierRowConvergence` result remains the original
 acceptance decision. Compare them explicitly when auditing restart arithmetic.
@@ -756,9 +784,39 @@ Newton numerical and geometry controls added for explicit validation profiles:
 - `solver.population_stopping_rule`: `native_approx` (BVMethods population default) or
   `legacy`. Approximate stop is valid E<1 OR a valid mapped RHS infinity norm
   <1e-5. E uses the physical raw direction and actual protected post-state.
-  Mapping is limited to the frozen 300 K, 2600/5020 reference normalization,
+  By default mapping is limited to the frozen 300 K, 2600/5020 reference normalization,
   compatible constants and material scales. Outside it only E can accept, with
   an unavailable-mapping diagnostic. This is not native RHSMin equivalence.
+- `solver.population_physical_acceptance_mode` controls fixed-voltage,
+  uncompensated native approximation. The default `auto` preserves report
+  behavior. Explicit `enforce` rejects a converged candidate if a configured
+  enforced carrier-row or continuity-closure gate fails. A gate configured
+  as `off` or `report` retains that mode. Nonfinite results always fail.
+  For coupled circuits the external physical acceptance setting applies.
+- `solver.population_rhs_convergence` opts into a DC approximation for
+  uncompensated Unit population Newton. A nonempty object is required.
+  Supported normalization uses 300 K, the sentaurus_u2022_12 constants
+  profile, relative permittivity scale 11.7 and no split or quantum rows.
+  The current reference is 2.3751456577392e-13 A/um. The physical circuit
+  scale is the reciprocal of resistance times that current. Fixed bias
+  excludes the auxiliary voltage constraint. A missing mapping rejects the
+  opt-in solve. This scaling remains experimental.
+  - `rhs_min` defaults to 1e-5. `rhs_and_update_convergence` defaults to
+    false. When true, require both tests unless the mapped infinity norm
+    falls below `rhs_min * rhs_min_factor` (factor defaults to 1e-5).
+  - `rhs_max_q`, `rhs_factor`, `update_max` and `update_increase`
+    optionally bound the norm, its growth, the update error and its growth.
+    Numerical values must be finite and positive. The minimum factor is at
+    most one. Growth compares consecutive evaluated states.
+  - `check_rhs_after_update` defaults to false. A stop by update alone
+    can spend one remaining iteration on a correction. Keep it only when
+    it passes the numerical stop and load checks and lowers the mapped norm.
+    The reason ends in `_correction_kept` or `_correction_reverted`.
+  - The SDevice launcher flag `--population-rhs-controls` explicitly maps
+    these Math controls for compatible DC stages. Check the emitted deck
+    and decision log. Parser warnings still describe the default behavior.
+    Transient RhsMax stays unmapped. Digits and ErrRef remain separate.
+    These options do not claim an exact reproduction of SDevice internals.
 - `solver.population_update_convergence`: optional `digits`,
   `potential_reference_V`, `electron_reference_cm3` and `hole_reference_cm3`
   for the relative update test in the fixed-voltage population solve.
@@ -4955,7 +5013,10 @@ an accepted checkpoint. All terminal currents must be finite and satisfy
 `abs(sum(I)) <= max(1e-12, 1e-5 * abs(Id))` in A/um. The circuit residual is also
 recomputed from the actual extracted terminal current with the configured
 `residual_tolerance_V`. For `coupled_newton`, the explicit
-`load_line_convergence_mode` selects `enforce` (default) or `report`. Report
+`load_line_convergence_mode` selects `enforce` (default), `report` or `off`.
+Off skips the independent tolerance comparison and records null for the
+extracted-current pass flag. All modes require finite currents and residuals.
+The log distinguishes configured and effective modes. Report
 keeps the scalar load-line equation, its Jacobian, merit contribution and
 measured residual. The main residual branch always checks the complete
 bordered residual: `max(device_norm / effective_device_tolerance,

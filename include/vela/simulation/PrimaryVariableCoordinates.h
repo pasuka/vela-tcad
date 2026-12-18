@@ -22,6 +22,7 @@ struct PrimaryVariableScales {
 
 struct ApproximateNativeRhsScales {
     Real poisson=0., carrier=0., load=0.;
+    bool includeLoad=true;
     bool available() const {
         return std::isfinite(poisson)&&poisson>0. && std::isfinite(carrier)&&carrier>0. &&
             std::isfinite(load)&&load>0.;

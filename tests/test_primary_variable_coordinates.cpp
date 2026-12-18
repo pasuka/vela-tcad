@@ -199,3 +199,74 @@ TEST_CASE("Population observers receive physical states without changing a solve
         CHECK(on.state.lambda==off.state.lambda);
     }
 }
+
+TEST_CASE("Population acceptance distinguishes configured and effective modes",
+          "[primary_coordinates]") {
+    for(bool active:{false,true}) {
+        CHECK(effectiveGateMode("off",active)=="off");
+        CHECK(effectiveGateMode("report",active)=="report");
+        CHECK(effectiveGateMode("enforce",active)==(active?"enforce":"report"));
+    }
+}
+
+TEST_CASE("Population RHS limits distinguish a joint stop from the absolute floor",
+          "[primary_coordinates]") {
+    PopulationRhsConvergence c;
+    c.enabled=true;
+    c.minimum=1e-10;
+    c.requireBoth=true;
+    const auto nan=std::numeric_limits<Real>::quiet_NaN();
+    CHECK(populationStop(c,1e-10,.1,nan,nan).reason.empty());
+    CHECK(populationStop(c,1e-11,1.,nan,nan).reason.empty());
+    CHECK(populationStop(c,1e-11,.5,nan,nan).reason=="native_approx_both");
+    CHECK(populationStop(c,1e-17,nan,nan,nan).reason=="native_approx_rhs_floor");
+    CHECK(populationStop(c,nan,.5,nan,nan).failure=="native_rhs_mapping_unavailable");
+    c.requireBoth=false;
+    CHECK(populationStop(c,1e-11,1.,nan,nan).reason=="native_approx_mapped_rhs");
+    c.growth=5.;
+    c.maximumQ=100.;
+    c.updateMaximum=10.;
+    c.updateGrowth=2.;
+    CHECK(populationStop(c,101.,.1,nan,nan).failure=="native_rhs_max_q");
+    CHECK(populationStop(c,6.,.1,1.,nan).failure=="native_rhs_factor");
+    CHECK(populationStop(c,1e-11,11.,1.,nan).failure=="native_update_max");
+    CHECK(populationStop(c,1e-11,3.,1.,1.).failure=="native_update_increase");
+}
+
+TEST_CASE("Optional population RHS correction cannot lose a converged state",
+          "[primary_coordinates]") {
+    auto s=linearPopulationSystem();
+    auto p=linearPort();
+    CoupledLoadLineConfig c;
+    c.linearSolver="direct_bordered";
+    c.lineSearchMode="full_step";
+    c.maxIterations=2;
+    c.dampingFactor=.5;
+    c.enforceLoadLineConvergence=false;
+    ArclengthState seed{VectorXd(3),1.};seed.x<<1.,1e20,.01;
+    PopulationRhsConvergence limits;
+    limits.enabled=true;
+    limits.checkAfterUpdate=true;
+    limits.minimum=1e-25;
+    auto attempt=[&](bool reject) {
+        int calls=0,observed=0;
+        DensityUpdateErrorEvaluator metric=[&](const VectorXd&,const VectorXd&,const VectorXd&,Real,Real){
+            DensityUpdateError e;e.valid=true;e.rms=(++calls>1 && reject)?2.:.5;return e;
+        };
+        auto result=PopulationCoordinateNewton(s,p.value,c,p,metric,refs(),false,true,
+            {1.,1.,1.},std::nullopt,limits).solve(seed,10.,1e7,
+                [&](int,const ArclengthState&){++observed;});
+        REQUIRE(result.converged);
+        CHECK(result.iterations==observed);
+        return result;
+    };
+    const auto kept=attempt(false),reverted=attempt(true);
+    CHECK(kept.convergenceReason.ends_with("_correction_kept"));
+    CHECK(reverted.convergenceReason.ends_with("_correction_reverted"));
+    CHECK(kept.trace.back().mappedRhsNorm<reverted.trace.back().mappedRhsNorm);
+    c.maxIterations=1;
+    const auto baseline=attempt(false);
+    CHECK(baseline.convergenceReason=="native_approx_update");
+    CHECK((reverted.state.x-baseline.state.x).norm()==0.);
+    CHECK(reverted.state.lambda==baseline.state.lambda);
+}

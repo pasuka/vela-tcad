@@ -814,6 +814,38 @@ NewtonConfig newtonConfigFromJson(const nlohmann::json& json, UnitScalingConfig 
     cfg.poissonElectronInitialization=json.value("poisson_electron_initialization", false);
     cfg.compensatedPopulationState = json.value("compensated_population_state", false);
     resolvePopulationDefaults(cfg);
+    if(json.contains("population_physical_acceptance_mode") || json.contains("population_rhs_convergence")) {
+        if(cfg.populationStoppingRule!="native_approx" || cfg.compensatedPopulationState)
+            throw std::invalid_argument("population acceptance controls require uncompensated native_approx");
+        auto& mode=cfg.populationPhysicalAcceptanceMode;
+        mode=json.value("population_physical_acceptance_mode",mode);
+        if(mode!="auto" && mode!="report" && mode!="enforce")
+            throw std::invalid_argument("population_physical_acceptance_mode must be auto, report or enforce");
+    }
+    if(json.contains("population_rhs_convergence")) {
+        const auto& controls=json.at("population_rhs_convergence");
+        if(!controls.is_object() || controls.empty() || cfg.primaryVariableCoordinates!="unit")
+            throw std::invalid_argument("population_rhs_convergence requires nonempty controls and unit coordinates");
+        auto& c=cfg.populationRhs;
+        c.enabled=true;
+        for(const auto& [name,value]:controls.items()) {
+            if(name=="rhs_and_update_convergence" || name=="check_rhs_after_update") {
+                if(!value.is_boolean())throw std::invalid_argument(name+" must be boolean");
+                (name=="rhs_and_update_convergence"?c.requireBoth:c.checkAfterUpdate)=value.get<bool>();
+                continue;
+            }
+            if(!value.is_number() || !(value.get<Real>()>0.) || !std::isfinite(value.get<Real>()))
+                throw std::invalid_argument(name+" must be finite and positive");
+            const Real v=value.get<Real>();
+            if(name=="rhs_min")c.minimum=v;
+            else if(name=="rhs_min_factor" && v<=1.)c.minimumFactor=v;
+            else if(name=="rhs_factor")c.growth=v;
+            else if(name=="rhs_max_q")c.maximumQ=v;
+            else if(name=="update_max")c.updateMaximum=v;
+            else if(name=="update_increase")c.updateGrowth=v;
+            else throw std::invalid_argument("unknown or invalid population_rhs_convergence field: "+name);
+        }
+    }
     if (json.contains("population_update_convergence")) {
         const auto& metric = json.at("population_update_convergence");
         if (cfg.stateVariables != "potential_density" || cfg.populationStoppingRule != "native_approx")

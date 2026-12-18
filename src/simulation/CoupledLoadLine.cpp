@@ -248,6 +248,7 @@ CoupledLoadLineResult CoupledLoadLineNewton::solve(const ArclengthState& initial
              std::abs(result.loadLineResidual_V) <= config_.loadLineTolerance_V);
         if(iter >= config_.diagnosticMinUpdates && callbacks_.stoppingRule) {
             const auto reason=callbacks_.stoppingRule(result.state,f,result);
+            if(!result.failureReason.empty())return result;
             if (!reason.empty() && loadAccepted) {
                 result.converged = true;
                 result.convergenceReason = reason;

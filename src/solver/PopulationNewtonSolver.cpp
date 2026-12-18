@@ -197,7 +197,7 @@ NewtonResult NewtonSolver::solvePopulation(const DDSolution& initial) const {
                 cfg_.coupledOperator != "legacy" || cfg_.populationStoppingRule == "legacy"),
             cfg_.primaryVariableCoordinates=="unit"?primaryVariableScales():PrimaryVariableScales{},
             cfg_.primaryVariableCoordinates=="unit",cfg_.populationStoppingRule=="native_approx",
-            approximateNativeRhsScales()).solve(seed,bias->second,1.);
+            approximateNativeRhsScales(),std::nullopt,cfg_.populationRhs).solve(seed,bias->second,1.);
         if (!solved.converged &&
             (solved.failureReason.starts_with("coupled line search rejected update") ||
              solved.failureReason == "coupled Newton iteration budget exhausted") &&
@@ -223,6 +223,21 @@ NewtonResult NewtonSolver::solvePopulation(const DDSolution& initial) const {
     out.finalBlockNorms=gates.blockNorms;
     out.finalCarrierRowConvergence=gates.carrierRows;
     out.finalGlobalContinuityClosure=gates.globalContinuity;
+    if(cfg_.populationStoppingRule=="native_approx") {
+        const bool enforce=cfg_.populationPhysicalAcceptanceMode=="enforce";
+        auto& rows=out.finalCarrierRowConvergence;
+        auto& closure=out.finalGlobalContinuityClosure;
+        rows.enforced=rows.enforced && enforce;
+        closure.enforced=closure.enforced && enforce;
+        const bool finite=std::isfinite(rows.maxRatio) && std::isfinite(closure.electron.ratio) &&
+            std::isfinite(closure.hole.ratio) && std::isfinite(out.finalResidualNorm);
+        if(out.converged && (!finite || (rows.enforced && !rows.satisfied) ||
+                             (closure.enforced && !closure.satisfied))) {
+            out.converged=out.solution.converged=false;
+            out.failureDiagnostics.failureReason=!finite?"nonfinite_residual":
+                (rows.enforced && !rows.satisfied?"carrier_row_convergence":"global_continuity_closure");
+        }
+    }
     for(const auto& r:solved.trace) {
         NewtonIterationInfo info;info.iter=r.iteration;
         info.residualNorm=r.equationResidualNorm;info.rawStepNorm=r.rawStateUpdateNorm;

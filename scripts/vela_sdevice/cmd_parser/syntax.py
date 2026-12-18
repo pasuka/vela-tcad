@@ -33,9 +33,11 @@ class SyntaxIssue(Exception):
 class ParseContext:
     """Collects findings while the section parsers run."""
 
-    def __init__(self, source: Source, *, native_sti_avalanche: bool = False) -> None:
+    def __init__(self, source: Source, *, native_sti_avalanche: bool = False,
+                 population_rhs_controls: bool = False) -> None:
         self.source = source
         self.native_sti_avalanche = native_sti_avalanche
+        self.population_rhs_controls = population_rhs_controls
         self.errors: List[dict] = []
         self.warnings: List[dict] = []
 

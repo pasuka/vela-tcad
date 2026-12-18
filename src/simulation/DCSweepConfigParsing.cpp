@@ -982,10 +982,10 @@ DCSweepConfig dcSweepConfigFromJson(const nlohmann::json& cfg,
     };
     if (sweep.externalResistor.enabled) {
         const auto& loadMode = sweep.externalResistor.loadLineConvergenceMode;
-        if ((loadMode != "enforce" && loadMode != "report") ||
-            (loadMode == "report" && sweep.externalResistor.solver != "coupled_newton"))
+        if ((loadMode != "enforce" && loadMode != "report" && loadMode != "off") ||
+            (loadMode != "enforce" && sweep.externalResistor.solver != "coupled_newton"))
             throw std::invalid_argument(
-                "DCSweep: load_line_convergence_mode must be enforce or report; report requires coupled_newton.");
+                "DCSweep: load_line_convergence_mode must be enforce, report or off. off requires coupled_newton. report requires coupled_newton.");
         validateDirection(sweep.externalResistor.currentDirection,
                           "sweep.external_circuit.current_direction");
         if (!std::isfinite(sweep.externalResistor.resistance_ohm_um) ||

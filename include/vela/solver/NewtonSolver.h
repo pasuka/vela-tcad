@@ -16,6 +16,7 @@
 #include "vela/physics/MobilityModel.h"
 #include "vela/simulation/PseudoArclength.h"
 #include "vela/solver/DerivativeRecovery.h"
+#include "vela/solver/PopulationAcceptance.h"
 #include "vela/simulation/CarrierReducedLoadLine.h"
 #include "vela/solver/GummelSolver.h"
 #include "vela/solver/DensityUpdateConvergence.h"
@@ -310,6 +311,8 @@ struct NewtonConfig {
     derivative_recovery::PredictorPolicy predictorPolicy = derivative_recovery::PredictorPolicy::None;
     std::string primaryVariableCoordinates;
     std::string populationStoppingRule;
+    PopulationRhsConvergence populationRhs;
+    std::string populationPhysicalAcceptanceMode="auto";
     DensityUpdateConvergenceConfig populationUpdateConvergence;
     bool compensatedPopulationState = false;
     std::string populationSgCurrent = "quasi_fermi";
@@ -831,6 +834,7 @@ struct NewtonCarrierTermDiagnosticsEvaluation {
     /// depth. Includes q, the assembler's C0*D0 normalization and line units;
     /// contact orientation and electron/hole signs remain the caller's job.
     Real continuityResidualToAPerUm = 0.0;
+    VectorXd rowRoundoffAPerUm; // empty for unrequested or unavailable Jacobians
 };
 
 /// First-order terminal-current sensitivity evaluated on the production
@@ -974,7 +978,7 @@ public:
 
     NewtonCarrierTermDiagnosticsEvaluation evaluateCarrierTermDiagnostics(
         const DDSolution& state,
-        bool solvedEquationTerms = false) const;
+        bool solvedEquationTerms = false, bool includeRoundoff = false) const;
     std::vector<NewtonJacobianBlockAuditRow> evaluateJacobianBlockAudit(
         const DDSolution& state,
         Real finiteDifferenceStep = 1.0e-7,
@@ -1007,7 +1011,7 @@ public:
     /// QF coordinates. It is read during construction only, never captured.
     /// The contact bias map must contain the initial continuation bias.
     PrimaryVariableScales primaryVariableScales() const;
-    ApproximateNativeRhsScales approximateNativeRhsScales() const;
+    ApproximateNativeRhsScales approximateNativeRhsScales(Real resistance_ohm_um=0.) const;
     ArclengthSystem makeArclengthSystem(const std::string& activeContact,
                                         Real biasFiniteDifferenceStep_V = 1.0e-4,
                                         bool positiveDensityTrials = false,

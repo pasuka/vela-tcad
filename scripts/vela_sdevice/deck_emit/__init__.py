@@ -23,7 +23,8 @@ from .strategies import THERMIONIC, select_voltage_strategies
 from .common import DeckEmitError, StageControls, _decimal, _decision, _finite
 from .math_resolution import math_resolution
 from .math_controls import (apply_population_linear_defect, apply_precision, apply_stage_math,
-                            emit_decimal_controls, mixed_population_policy, record_math_decisions, stage_controls)
+                            emit_decimal_controls, apply_population_rhs_controls, mixed_population_policy,
+                            record_math_decisions, stage_controls)
 from decimal import Decimal, localcontext
 from .coefficients import v2_key, _set, slot_idvd_coefficients
 from .interfaces import bind_interfaces
@@ -71,6 +72,7 @@ class EmitOptions:
     population_linear_defect: str | None = None
     two_terminal_population: bool = False
     allow_mixed_extended80: bool = False
+    population_rhs_controls: bool = False
 
 
 @dataclass
@@ -553,6 +555,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     if (slot_context or options.pn2d_obtuse_qualification) and options.population_linear_defect is not None:
         raise DeckEmitError("E407", detail="Bound SLOT and qualified obtuse runs cannot override the linear defect")
     defect_applied = False
+    rhs_applied = False
     decks, snapshots, solve_groups = [], {}, []
     voltage_plot_indices = {}
     current_targets = {}
@@ -1077,11 +1080,15 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         if current and "current_A_per_um" in accepted:
             current_targets[contact] = accepted["current_A_per_um"]
         voltages.update(accepted.get("voltages", {}))
+        if options.population_rhs_controls and apply_population_rhs_controls(stage, math_cfg):
+            rhs_applied = True
         plan["stages"].append(entry)
         decks.append(deck)
         solve_groups.append(group)
     if not decks:
         raise DeckEmitError("E407", detail="no executable stages")
+    if options.population_rhs_controls and not rhs_applied:
+        raise DeckEmitError("E407", detail="--population-rhs-controls needs a population Newton stage")
     external = [options.equilibrium_seed, *(slot_context or {}).get("load_states", {}).values()]
     input_stages = resolve_dependencies(plan, external)
     if two_terminal and not options.compensated_population:

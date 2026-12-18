@@ -14,6 +14,41 @@ def stage_controls(math_cfg, source):
                                  ("not_damped", 1000), ("extrapolate", False))}
 
 
+def apply_population_rhs_controls(stage, math_cfg):
+    """Explicitly consume recorded CMD values. RhsMax is transient-only."""
+    solver = stage.deck["solver"]
+    if solver["method"] in ("poisson_only", "frozen_state"):
+        return False
+    bv = solver.get("coupled_operator") == "bvmethods_tri3_qf"
+    if (solver["method"] != "newton"
+            or solver.get("state_variables", "potential_density" if bv else "") != "potential_density"
+            or solver.get("primary_variable_coordinates", "unit" if bv else "") != "unit"
+            or solver.get("population_stopping_rule", "native_approx" if bv else "") != "native_approx"
+            or solver.get("compensated_population_state") or solver.get("poisson_electron_initialization")
+            or "decimal_stage_controls" in stage.deck):
+        raise DeckEmitError("E407", detail=f"Incompatible population RHS controls at stage {stage.index}")
+    names = {key.replace("_", ""): key for key in (
+        "rhs_min", "rhs_min_factor", "rhs_factor", "rhs_max_q", "update_max", "update_increase",
+        "rhs_and_update_convergence", "check_rhs_after_update")}
+    controls = {}
+    for item in math_cfg.get("ignored", []):
+        key = names.get(item["keyword"].lower())
+        if not key:
+            continue
+        value = item["value"]
+        if key in ("rhs_and_update_convergence", "check_rhs_after_update"):
+            controls[key] = value == "true"
+        else:
+            controls[key] = float(value.replace("D", "e").replace("d", "e"))
+    if not controls or "population_rhs_convergence" in solver:
+        raise DeckEmitError("E407", detail="Missing CMD RHS controls or conflicting solver overrides")
+    solver["population_rhs_convergence"] = controls
+    _decision(stage.decisions, "--population-rhs-controls", True, "solver.population_rhs_convergence",
+              controls, "Opt-in DC mapping of recorded Math values, superseding their parser warnings",
+              stage=stage.index)
+    return True
+
+
 def apply_population_linear_defect(stage, value):
     """Apply the request after operator selection and before filling default keys."""
     if value is None:

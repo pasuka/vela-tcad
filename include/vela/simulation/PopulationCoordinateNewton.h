@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vela/simulation/PrimaryVariableCoordinates.h"
+#include "vela/solver/PopulationAcceptance.h"
 
 namespace vela {
 
@@ -14,11 +15,12 @@ public:
         ArclengthScalarFunctional port={},DensityUpdateErrorEvaluator metric={},
         PrimaryVariableScales references={},bool unit=false,bool approximateNativeStop=false,
         ApproximateNativeRhsScales mapping={},
-        std::optional<ArithmeticReal> decimalResistance_ohm_um=std::nullopt)
+        std::optional<ArithmeticReal> decimalResistance_ohm_um=std::nullopt,
+        PopulationRhsConvergence controls={})
         :system_(std::move(system)),port_(std::move(port)),config_(std::move(config)),
          metric_(std::move(metric)),references_(std::move(references)),unit_(unit),
          approximateNativeStop_(approximateNativeStop),mapping_(mapping),
-         decimalResistance_ohm_um_(decimalResistance_ohm_um)
+         decimalResistance_ohm_um_(decimalResistance_ohm_um),controls_(controls)
     {
         if (decimalResistance_ohm_um_ &&
             (!std::isfinite(*decimalResistance_ohm_um_) || *decimalResistance_ohm_um_ <= 0))
@@ -159,6 +161,8 @@ public:
             if(!pass)reason="original physical linear precision gate failed";
             return pass;
         };
+        std::optional<CoupledLoadLineResult> fallback;
+        Real lastRhs=std::numeric_limits<Real>::quiet_NaN(),lastError=lastRhs;
         if(approximateNativeStop_)hooks.stoppingRule=[&](const ArclengthState& state,
             const VectorXd& f,CoupledLoadLineResult& result) {
             const auto physical=coordinates.physical(state);
@@ -167,8 +171,8 @@ public:
             const Real L=physicalLoad(physical).voltage_V;
             if(!physical.x.allFinite() || !std::isfinite(physical.lambda) || !f.allFinite() || !std::isfinite(L))
                 return std::string{};
-            const bool update=result.updateError.valid && std::isfinite(result.updateError.rms) &&
-                result.updateError.rms>=0. && result.updateError.rms<1.;
+            const Real error=result.updateError.valid?result.updateError.rms:
+                std::numeric_limits<Real>::quiet_NaN();
             Real mapped=std::numeric_limits<Real>::quiet_NaN();
             if(mapping_.available()) {
                 // Mapping is diagnostic, not a qualified native RHSMin branch.
@@ -181,6 +185,11 @@ public:
                     mapped=0.;
                     for(int i=0;i<reduced.rhs.size();++i) {
                         const int row=reduced.kept[i];
+                        if(row==f.size() && !mapping_.includeLoad)continue;
+                        if(!std::isfinite(reduced.rhs[i])) {
+                            mapped=std::numeric_limits<Real>::quiet_NaN();
+                            break;
+                        }
                         const Real scale=row==f.size()?mapping_.load:
                             (row<f.size()/3?mapping_.poisson:mapping_.carrier);
                         mapped=std::max(mapped,std::abs(reduced.rhs[i])*scale);
@@ -188,13 +197,30 @@ public:
                 } catch(const std::exception&) {mapped=std::numeric_limits<Real>::quiet_NaN();}
             }
             result.trace.back().mappedRhsNorm=mapped;
-            const bool residual=std::isfinite(mapped) && mapped>=0. && mapped<1e-5;
-            return std::string(update?(residual?"native_approx_both":"native_approx_update"):
-                (residual?"native_approx_mapped_rhs":""));
+            const auto decision=populationStop(controls_,mapped,error,lastRhs,lastError);
+            lastRhs=mapped;
+            lastError=error;
+            result.failureReason=decision.failure;
+            if(fallback) {
+                // Limit the optional correction to one step and retain a qualified state.
+                if(decision.reason.empty() || !(mapped<fallback->trace.back().mappedRhsNorm) ||
+                   (config.enforceLoadLineConvergence && std::abs(result.loadLineResidual_V)>config.loadLineTolerance_V))
+                    result.failureReason="optional_rhs_correction_rejected";
+                return decision.reason;
+            }
+            if(controls_.checkAfterUpdate && decision.reason=="native_approx_update" &&
+               result.iterations<config.maxIterations &&
+               (!config.enforceLoadLineConvergence || std::abs(result.loadLineResidual_V)<=config.loadLineTolerance_V)) {
+                fallback=result;
+                fallback->converged=true;
+                fallback->convergenceReason=decision.reason;
+                return std::string{};
+            }
+            return decision.reason;
         };
         std::function<void(int,const ArclengthState&)> acceptedPhysical;
         if(accepted)acceptedPhysical=[&](int iteration,const ArclengthState& state) {
-            accepted(iteration,coordinates.physical(state));
+            if(!fallback)accepted(iteration,coordinates.physical(state));
         };
         std::function<void(const CoupledLoadLineTrial&,const ArclengthState&)> trialPhysical;
         if(trial)trialPhysical=[&](const CoupledLoadLineTrial& info,const ArclengthState& state) {
@@ -204,6 +230,15 @@ public:
         auto result=CoupledLoadLineNewton(device,port.value,config,port,metric,std::move(hooks)).solve(
             unit_?coordinates.scaled(initial):initial,target/references.voltage,
             resistance*references.current/references.voltage,history,acceptedPhysical,trialPhysical);
+        if(fallback) {
+            if(!result.converged) {
+                result=std::move(*fallback);
+                result.convergenceReason+="_correction_reverted";
+            } else {
+                if(accepted)accepted(result.iterations,coordinates.physical(result.state));
+                result.convergenceReason+="_correction_kept";
+            }
+        }
         if(unit_)result=coordinates.physical(std::move(result));
         result.loadLineResidual_V=physicalLoad(result.state).voltage_V;
         return result;
@@ -246,6 +281,7 @@ private:
     bool unit_,approximateNativeStop_;
     ApproximateNativeRhsScales mapping_;
     std::optional<ArithmeticReal> decimalResistance_ohm_um_;
+    PopulationRhsConvergence controls_;
 };
 
 } // namespace vela

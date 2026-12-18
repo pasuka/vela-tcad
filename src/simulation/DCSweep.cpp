@@ -5243,15 +5243,15 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                       sweep.currentContact, coupledCurrentScale, &coupledReferenceState);
             const auto coupledCurrentValue = coupledCurrent.value;
             const auto experimentResidual=coupledDeviceSystem.residual;
-            const auto nativeMapping=coupledDeviceSolver.approximateNativeRhsScales();
-            if(approximateNative && !nativeMapping.available())
+            const auto nativeMapping=coupledDeviceSolver.approximateNativeRhsScales(sweep.externalResistor.resistance_ohm_um);
+            if(approximateNative && !nativeMapping.available() && !newton.populationRhs.enabled)
                 runtimeLogInfo("native_approx: mapped RHS unavailable outside frozen calibration; physical E branch remains active");
             PopulationCoordinateNewton coupledSolver(
                 std::move(coupledDeviceSystem),coupledCurrentValue,coupledConfig,
                 std::move(coupledCurrent),std::move(coupledUpdateError),
                 populationUnit?coupledDeviceSolver.primaryVariableScales():PrimaryVariableScales{},
                 populationUnit,approximateNative,nativeMapping,
-                sweep.externalResistor.decimalResistance_ohm_um);
+                sweep.externalResistor.decimalResistance_ohm_um,newton.populationRhs);
 
             ArclengthState coupledState;
             coupledState.x =
@@ -5467,11 +5467,13 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                             sweep.externalResistor.coupledVoltageCoefficient, pendingCoupled.state.lambda,
                             sweep.externalResistor.resistance_ohm_um, actualDirectedCurrent, outerVoltage,
                             sweep.externalResistor.decimalResistance_ohm_um).voltage_V;
-                        const bool loadPass = std::isfinite(actualLoadResidual) &&
+                        const bool checkLoad=sweep.externalResistor.loadLineConvergenceMode!="off";
+                        const bool loadPass = checkLoad && std::isfinite(actualLoadResidual) &&
                             std::abs(actualLoadResidual) <= sweep.externalResistor.residualTolerance_V;
                         const bool loadAccepted = std::isfinite(actualLoadResidual) &&
                             (!coupledConfig.enforceLoadLineConvergence || loadPass);
-                        const bool physicalFinite = std::isfinite(pendingConvergence.blockNorms.psi) &&
+                        const bool physicalFinite = finiteCurrents && std::isfinite(kcl) &&
+                            std::isfinite(actualLoadResidual) && std::isfinite(pendingConvergence.blockNorms.psi) &&
                             std::isfinite(pendingConvergence.blockNorms.phin) &&
                             std::isfinite(pendingConvergence.blockNorms.phip) &&
                             std::isfinite(pendingConvergence.carrierRows.maxRatio) &&
@@ -5501,13 +5503,20 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                             {"density_update_rms", pendingCoupled.updateError.rms},
                             {"physical_residuals_finite", physicalFinite},
                             {"actual_load_line_residual_V", actualLoadResidual},
-                            {"actual_load_line_satisfied", loadPass},
+                            {"actual_load_line_satisfied", checkLoad?nlohmann::json(loadPass):nlohmann::json(nullptr)},
                             {"load_line_convergence_mode", sweep.externalResistor.loadLineConvergenceMode},
                             {"load_line_enforced", coupledConfig.enforceLoadLineConvergence},
-                            {"carrier_row_enforced", pendingConvergence.carrierRows.enforced},
+                            {"physical_acceptance_configured",sweep.externalResistor.physicalAcceptanceMode},
+                            {"load_line_effective",effectiveGateMode(sweep.externalResistor.loadLineConvergenceMode,
+                                coupledConfig.enforceLoadLineConvergence)},
+                            {"carrier_row_configured",newton.carrierRowConvergence.mode},
+                            {"carrier_row_effective",effectiveGateMode(newton.carrierRowConvergence.mode,enforcePhysicalAcceptance)},
+                            {"carrier_row_enforced", enforcePhysicalAcceptance && pendingConvergence.carrierRows.enforced},
                             {"carrier_row_satisfied", pendingConvergence.carrierRows.satisfied},
                             {"carrier_row_max_ratio", pendingConvergence.carrierRows.maxRatio},
-                            {"global_continuity_enforced", pendingConvergence.globalContinuity.enforced},
+                            {"global_continuity_configured",newton.globalContinuityClosure.mode},
+                            {"global_continuity_effective",effectiveGateMode(newton.globalContinuityClosure.mode,enforcePhysicalAcceptance)},
+                            {"global_continuity_enforced", enforcePhysicalAcceptance && pendingConvergence.globalContinuity.enforced},
                             {"global_continuity_satisfied", pendingConvergence.globalContinuity.satisfied},
                             {"global_electron_qualified", pendingConvergence.globalContinuity.electron.qualified},
                             {"global_hole_qualified", pendingConvergence.globalContinuity.hole.qualified},
@@ -5526,6 +5535,9 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                             {"terminal_kcl_A_per_um", static_cast<Real>(kcl)},
                             {"terminal_kcl_limit_A_per_um", kclLimit},
                             {"terminal_kcl_satisfied", kclPass},
+                            {"terminal_kcl_effective",enforcePhysicalAcceptance?"enforce":"report"},
+                            {"stop_reason",pendingCoupled.convergenceReason},
+                            {"rhs_controls_enabled",newton.populationRhs.enabled},
                             {"physical_acceptance_mode",enforcePhysicalAcceptance?"enforce":"report"},
                             {"primary_variable_coordinates",populationUnit?"unit":"physical"},
                             {"stopping_rule",approximateNative?"native_approx":"legacy"},

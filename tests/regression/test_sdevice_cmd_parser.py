@@ -238,6 +238,28 @@ Solve { Quasistationary(Goal {Name="drain" Voltage=10}) {
         self.assertEqual("1e-20", ir["math"]["ignored"][-1]["value"])
         self.assertIn("W115", [warning["id"] for warning in ir["warnings"]])
 
+    def test_dc_rhs_controls_require_explicit_compatible_emission(self):
+        from types import SimpleNamespace
+        from vela_sdevice.deck_emit.math_controls import apply_population_rhs_controls, DeckEmitError
+
+        ir = parse_cmd_text(deck() + "Math { RHSMin=1e-20 RhsMinFactor=1e-6 RhsAndUpdateConvergence "
+                           "CheckRhsAfterUpdate RhsMax=1e7 RhsMaxQ=1e8 RhsFactor=2 UpdateIncrease=4 UpdateMax=5 }",
+                           path_name="controls.cmd", population_rhs_controls=True)
+        self.assertTrue(ir["verdict"]["accepted"])
+        solver = {"method": "newton", "coupled_operator": "bvmethods_tri3_qf"}
+        stage = SimpleNamespace(deck={"solver": solver}, decisions=[], index=0)
+        self.assertTrue(apply_population_rhs_controls(stage, ir["math"]))
+        self.assertEqual(solver["population_rhs_convergence"], {
+            "rhs_min": 1e-20, "rhs_min_factor": 1e-6, "rhs_and_update_convergence": True,
+            "check_rhs_after_update": True, "rhs_max_q": 1e8, "rhs_factor": 2.,
+            "update_increase": 4., "update_max": 5.})
+        self.assertEqual(len(stage.decisions), 1)
+        with self.assertRaises(DeckEmitError):
+            apply_population_rhs_controls(stage, ir["math"])
+        stage.deck = {"solver": {"method": "newton"}}
+        with self.assertRaises(DeckEmitError):
+            apply_population_rhs_controls(stage, ir["math"])
+
     def test_unknown_coupled_option_is_rejected(self) -> None:
         text = deck().replace("Coupled {", "Coupled(CheckRhsAfterUpdate) {")
         ir = self.findings(text)

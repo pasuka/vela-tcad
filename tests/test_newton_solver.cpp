@@ -9725,3 +9725,22 @@ TEST_CASE("Newton conditioning retains the production and diagnostic correction 
                 (diagnostic ? 1 + cfg.linearRefinementIterations : 1));
     }
 }
+
+TEST_CASE("Population RHS controls require an explicit compatible method", "[newton]") {
+    nlohmann::json deck={{"coupled_operator","bvmethods_tri3_qf"},
+        {"carrier_statistics",{{"model","fermi_dirac_joyce_dixon"}}},
+        {"population_physical_acceptance_mode","enforce"},
+        {"population_rhs_convergence",{{"rhs_min",1e-20},{"rhs_and_update_convergence",true}}}};
+    const auto c=vela::newtonConfigFromJson(deck);
+    CHECK(c.populationRhs.enabled);
+    CHECK(c.populationRhs.minimum==1e-20);
+    CHECK(c.populationRhs.requireBoth);
+    CHECK(c.populationPhysicalAcceptanceMode=="enforce");
+    for(auto key:{"rhs_min","rhs_max_q","rhs_min_factor","rhs_factor","update_increase","update_max","typo"}) {
+        auto bad=deck;
+        bad["population_rhs_convergence"][key]=-1.;
+        REQUIRE_THROWS_AS(vela::newtonConfigFromJson(bad),std::invalid_argument);
+    }
+    deck["population_stopping_rule"]="legacy";
+    REQUIRE_THROWS_AS(vela::newtonConfigFromJson(deck),std::invalid_argument);
+}

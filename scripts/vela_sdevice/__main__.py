@@ -160,6 +160,8 @@ def main(argv=None):
     device.add_argument("--verbose", action="store_true")
     device.add_argument("--log-level", choices=FILE_LOG_LEVELS, default="debug",
                         help="Minimum severity in the SDevice output log (default: debug)")
+    device.add_argument("--population-rhs-controls", action="store_true",
+                        help="Use mapped Math RHS controls for compatible 300 K Unit DC population stages")
     device.add_argument("--diagnostic", choices=("terminal-balance", "continuity-balance", "transport", "solver-history", "newton-history"),
                         action="append", default=[], help="Write an additional diagnostic report (repeatable)")
     device.add_argument("--allow-lossy", action="store_true")

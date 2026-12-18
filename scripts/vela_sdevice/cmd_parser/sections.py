@@ -992,7 +992,14 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict, sources=None) 
                 if count < 1:
                     raise SyntaxIssue("NumberOfThreads must be positive", key.line, text)
                 math["number_of_threads"] = count
-            elif base in ("rhsmax", "rhsfactor"):
+            elif ctx.population_rhs_controls and base in ("rhsandupdateconvergence", "checkrhsafterupdate"):
+                if group is not None or value is not None:
+                    raise SyntaxIssue(f"{name} expects a switch", key.line, text)
+                math["ignored"].append({"keyword": base, "value": "false" if negated else "true",
+                                        "line": key.line, "finding_id": "W102"})
+                ctx.warn("W102", key.line, section, text, kw=name)
+            elif base in ("rhsmax", "rhsfactor") or (ctx.population_rhs_controls and base in (
+                    "rhsmaxq", "rhsminfactor", "updatemax", "updateincrease")):
                 if (negated or group is not None or value is None
                         or not 0 < parse_number(value, name) < float("inf")):
                     raise SyntaxIssue(f"{name} requires a positive finite number", key.line, text)

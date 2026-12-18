@@ -867,7 +867,20 @@ PrimaryVariableScales NewtonSolver::primaryVariableScales() const {
     out.validate(3*n);return out;
 }
 
-ApproximateNativeRhsScales NewtonSolver::approximateNativeRhsScales() const {
+ApproximateNativeRhsScales NewtonSolver::approximateNativeRhsScales(Real resistance) const {
+    if(cfg_.populationRhs.enabled) {
+        // DC, 2-D, 300 K silicon. q * n_ref [cm^-3] * D_ref [cm^2/s] * 1e-4 cm/um.
+        // The fixed-bias auxiliary voltage constraint is not a physical circuit row.
+        if(!cfg_.inputScaling.isUnitScaling() || cfg_.temperature_K!=300. ||
+           constants::profileName!="sentaurus_u2022_12" || cfg_.splitDDState ||
+           cfg_.electronQuantumPotential.enabled || !std::isfinite(resistance) || resistance<0.)
+            return {};
+        const Real eps=maxRelativePermittivityAcrossRegions(mesh_,matdb_,cfg_.temperature_K);
+        if(std::abs(eps-11.7)>1e-9)return {};
+        constexpr Real referenceCurrent=1.602192e-19*1.4824351e10*1e-4;
+        return {eps/11.9,primaryVariableScales().current/referenceCurrent,
+                resistance>0.?1./(resistance*referenceCurrent):1.,resistance>0.};
+    }
     // Frozen 300 K calibration, not a general model of native residual units.
     // Unsupported normalizations retain the valid physical E branch only.
     if(cfg_.coupledOperator!="bvmethods_tri3_qf" || cfg_.stateVariables!="potential_density" ||

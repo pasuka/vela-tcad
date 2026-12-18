@@ -107,6 +107,7 @@ class DeviceRun:
         source_arithmetic = {}
         self.math_sources = []
         self.ir = parse_cmd_file(self.cmd, arithmetic_input=source_arithmetic, math_sources=self.math_sources,
+            population_rhs_controls=getattr(options, 'population_rhs_controls', False),
             native_sti_avalanche=bool(getattr(options, "ideal_metal", None)
                                       or getattr(options, "finite_metal", None)))
         self.source_temperature = source_arithmetic.get("temperature_K")
@@ -456,6 +457,7 @@ class DeviceRun:
                     two_terminal_population=getattr(self.options, "two_terminal_population", False),
                     allow_mixed_extended80=getattr(self.options, "allow_mixed_extended80", False),
                     population_linear_defect=getattr(self.options, "population_linear_defect", None),
+                    population_rhs_controls=getattr(self.options, "population_rhs_controls", False),
                     diagnostics=tuple(getattr(self.options, "diagnostic", ())), equilibrium_seed=equilibrium_seed),
                 sidecar=sidecar, slot_context=slot_context, metal_reduction=reduction)
             if material_report.get("slot_idvd_population_coordinates"):

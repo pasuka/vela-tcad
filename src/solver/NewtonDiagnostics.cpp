@@ -2171,7 +2171,7 @@ NewtonGlobalContinuityClosureEvaluation NewtonSolver::evaluateFrozenGlobalContin
 
 NewtonCarrierTermDiagnosticsEvaluation NewtonSolver::evaluateCarrierTermDiagnostics(
     const DDSolution& state,
-    bool solvedEquationTerms) const
+    bool solvedEquationTerms, bool includeRoundoff) const
 {
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
@@ -2197,10 +2197,13 @@ NewtonCarrierTermDiagnosticsEvaluation NewtonSolver::evaluateCarrierTermDiagnost
     const CoupledDDBoundaryConditions bcs = buildBoundaryConditions(assembler);
     const Real potentialScale =
         assembler.usesScaledState() ? assembler.potentialScale() : 1.0;
+    const Real currentScale=constants::q * assembler.continuityResidualScale()
+        * (scaling.enabled ? scaling.currentDensityLineIntegralFactor : 1.0) * 1.0e-6;
     if (state.populationLow.size()) {
         auto physical = assembler.compensatedPopulationDiagnostics(
             state.psi,state.n,state.p,state.populationLow,bcs);
         NewtonCarrierTermDiagnosticsEvaluation evaluation;
+        evaluation.continuityResidualToAPerUm=currentScale;
         evaluation.residual.raw = std::move(physical.residual);
         evaluation.residual.blockNorms = blockResidualInfo(evaluation.residual.raw,mesh_.numNodes());
         evaluation.residual.intrinsicDensity = assembler.intrinsicDensity();
@@ -2222,10 +2225,14 @@ NewtonCarrierTermDiagnosticsEvaluation NewtonSolver::evaluateCarrierTermDiagnost
     evaluation.rows = solvedEquationTerms
         ? assembler.carrierContinuityEquationTermDiagnostics(x, bcs)
         : assembler.carrierContinuityTermDiagnostics(x, bcs);
-    evaluation.continuityResidualToAPerUm = constants::q
-        * assembler.continuityResidualScale()
-        * (scaling.enabled ? scaling.currentDensityLineIntegralFactor : 1.0)
-        * 1.0e-6;
+    evaluation.continuityResidualToAPerUm=currentScale;
+    if(includeRoundoff && solvedEquationTerms && x.size()==3*mesh_.numNodes()) {
+        const SparseMatrixd J=cfg_.jacobian=="finite_difference"
+            ? assembler.finiteDifferenceJacobian(x,bcs,cfg_.finiteDifferenceStep)
+            : assembler.assembleJacobian(x,bcs);
+        evaluation.rowRoundoffAPerUm=J.cwiseAbs()*x.cwiseAbs();
+        evaluation.rowRoundoffAPerUm*=std::numeric_limits<Real>::epsilon()*currentScale;
+    }
     return evaluation;
 }
 

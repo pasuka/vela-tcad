@@ -1536,6 +1536,17 @@ TEST_CASE("DCSweep: augmented iteration feedback controls outer steps and stops 
             REQUIRE(d.at("density_update_rms").get<Real>()<1.);
         }
     }
+    cfg["sweep"]["external_circuit"]["load_line_convergence_mode"]="off";
+    {std::ofstream f(path);f<<cfg.dump(2);}
+    const auto unchecked=DCSweep().runWithResult(path.string());
+    REQUIRE(unchecked.points.size()==reported.points.size());
+    for(const auto& point:unchecked.points) {
+        const auto d=nlohmann::json::parse(point.validationDiagnostics);
+        CHECK(d.at("load_line_effective")=="off");
+        CHECK(d.at("actual_load_line_satisfied").is_null());
+        CHECK(d.at("actual_load_line_residual_V").is_number());
+        CHECK_FALSE(d.at("load_line_enforced").get<bool>());
+    }
     cfg["sweep"]["external_circuit"]["load_line_convergence_mode"]="invalid";
     {std::ofstream f(path);f<<cfg.dump(2);}
     REQUIRE_THROWS_WITH(DCSweep().runWithResult(path.string()),

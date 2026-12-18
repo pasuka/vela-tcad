@@ -713,6 +713,12 @@ nlohmann::json runNewtonSolveFromState(const std::string& configFile,
         {"convergence_reason", result.convergenceReason},
         {"failure_reason", result.failureDiagnostics.failureReason},
         {"final_block_residuals", blockResidualsJson(result.finalBlockNorms)},
+        {"carrier_row_configured",problem.newton.carrierRowConvergence.mode},
+        {"carrier_row_effective",vela::effectiveGateMode(problem.newton.carrierRowConvergence.mode,
+            result.finalCarrierRowConvergence.enforced)},
+        {"global_continuity_configured",problem.newton.globalContinuityClosure.mode},
+        {"global_continuity_effective",vela::effectiveGateMode(problem.newton.globalContinuityClosure.mode,
+            result.finalGlobalContinuityClosure.enforced)},
         {"carrier_row_convergence", carrierRowConvergenceJson(result.finalCarrierRowConvergence)},
         {"global_continuity_closure", globalContinuityClosureJson(result.finalGlobalContinuityClosure)},
         {"carrier_row_recovery", carrierRowRecoveryJson(result.carrierRowRecovery)},
@@ -725,7 +731,7 @@ nlohmann::json runNewtonSolveFromState(const std::string& configFile,
     if (cfg.contains("convergence_diagnostics_directory")) {
         const std::filesystem::path folder=resolvePath(cfgDir,cfg.at("convergence_diagnostics_directory").get<std::string>());
         if(!std::filesystem::create_directory(folder))throw std::runtime_error("Convergence diagnostics directory must be new");
-        const auto terms=solver.evaluateCarrierTermDiagnostics(result.solution,true);
+        const auto terms=solver.evaluateCarrierTermDiagnostics(result.solution,true,true);
         auto rowReport=writeWeakRowLedger(folder/"weak_rows.csv",problem,terms);
         status["convergence_report"]={{"schema","vela.convergence_report.v1"},
             {"numerical_stop",{{"solver","coupled_newton"},{"solver_converged_including_device_gates",result.converged},
@@ -3407,7 +3413,17 @@ nlohmann::json runNewtonCarrierTermProbe(const std::string& configFile, const nl
     const vela::NewtonSolver solver = makeNewtonSolver(problem);
     const CarrierTermProbeOptions options = carrierTermProbeOptionsFromJson(cfg);
     const vela::NewtonCarrierTermDiagnosticsEvaluation diagnostics =
-        solver.evaluateCarrierTermDiagnostics(state, options.solvedEquationTerms);
+        solver.evaluateCarrierTermDiagnostics(state, options.solvedEquationTerms,
+            cfg.contains("convergence_diagnostics_directory"));
+    if(cfg.contains("convergence_diagnostics_directory")) {
+        const auto folder=resolvePath(cfgDir,cfg.at("convergence_diagnostics_directory").get<std::string>());
+        if(!std::filesystem::create_directory(folder))
+            throw std::runtime_error("Convergence diagnostics directory must be new");
+        auto report=writeWeakRowLedger(std::filesystem::path(folder)/"weak_rows.csv",problem,diagnostics);
+        std::ofstream output(std::filesystem::path(folder)/"rows.json");
+        output.exceptions(std::ios::failbit|std::ios::badbit);
+        output<<report.dump(2);
+    }
     writeNewtonCarrierTermProbeCsv(
         resolvePath(cfgDir, cfg.at("output_csv").get<std::string>()),
         problem.mesh,
