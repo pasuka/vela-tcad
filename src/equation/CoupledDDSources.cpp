@@ -551,8 +551,8 @@ Real CoupledDDAssembler::poissonChargePotentialDerivative(
     Index node, Real dnDpsi, Real dpDpsi) const
 {
     const Real chargeAreaFactor = scaling_.enabled ? scaling_.chargeAreaFactor : 1.0;
-    return (-constants::q * dpDpsi * poissonHoleVol_[node]
-            + constants::q * dnDpsi * poissonElectronVol_[node]) * chargeAreaFactor;
+    const auto& volumes = poissonVolumes_[node];
+    return (volumes.holeCharge(dpDpsi) + volumes.electronCharge(dnDpsi)) * chargeAreaFactor;
 }
 
 SparseMatrixd CoupledDDAssembler::assemblePoissonJacobian(

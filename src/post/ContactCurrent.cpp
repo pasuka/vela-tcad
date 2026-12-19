@@ -4,7 +4,7 @@
 #include "vela/core/PhysicalConstants.h"
 #include "vela/core/PerformanceProfiler.h"
 #include "vela/discretization/Bernoulli.h"
-#include "vela/discretization/ElementQfGradient.h"
+#include "vela/equation/ElementQfTransport.h"
 #include "vela/discretization/SGEdgeFlux.h"
 #include "vela/physics/ElectronTransport.h"
 #include "vela/equation/DrivingFields.h"
@@ -382,59 +382,10 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
                 throw std::invalid_argument(
                     "ContactCurrent: element_qf_gradient supports Tri3 transport cells only.");
 
-            bool valid = false;
-            Real area = 0.0;
-            const Point2 psiGradient = detail::cellScalarGradient(
-                mesh_, cell,
-                [&](Index node) { return solution.psi(static_cast<int>(node)); },
-                valid, area);
-            const Point2 electronGradient = detail::cellScalarGradient(
-                mesh_, cell,
-                [&](Index node) { return electronQf(static_cast<int>(node)); },
-                valid, area);
-            const Point2 holeGradient = detail::cellScalarGradient(
-                mesh_, cell,
-                [&](Index node) { return holeQf(static_cast<int>(node)); },
-                valid, area);
-            if (!valid)
-                continue;
-
-            Real averageElectronDensity = 0.0;
-            Real averageHoleDensity = 0.0;
-            Real mobilityDoping = 0.0;
-            for (const Index node : cell.node_ids) {
-                averageElectronDensity += solution.n(static_cast<int>(node));
-                averageHoleDensity += solution.p(static_cast<int>(node));
-                mobilityDoping +=
-                    mobilityConfig_.dopingConcentrationBasis == "total_impurity"
-                    ? doping_.totalImpurity(node) : doping_.netDoping(node);
-            }
-            averageElectronDensity /= 3.0;
-            averageHoleDensity /= 3.0;
-            mobilityDoping /= 3.0;
-            if (mobilityConfig_.dopingConcentrationBasis ==
-                "cell_reconstructed_total_impurity") {
-                mobilityDoping = detail::cellAverageTotalImpurity(
-                    mesh_, doping_, transportCell);
-            }
-            const Real electricField = psiGradient.norm() * fieldFactor;
-            const bool qfDrive =
-                mobilityConfig_.highFieldDrivingForce == "quasi_fermi_gradient";
-            const Real mun = mobility_->electronMobility(
-                cellMaterials[transportCell], mobilityDoping,
-                averageElectronDensity, averageHoleDensity,
-                qfDrive ? electronGradient.norm() * fieldFactor : electricField);
-            const Real mup = mobility_->holeMobility(
-                cellMaterials[transportCell], mobilityDoping,
-                averageElectronDensity, averageHoleDensity,
-                qfDrive ? holeGradient.norm() * fieldFactor : electricField);
-            const auto current = elementQfGradientCellCurrent(
-                mesh_, cell,
-                [&](Index node) { return electronQf(static_cast<int>(node)); },
-                [&](Index node) { return holeQf(static_cast<int>(node)); },
-                [&](Index node) { return solution.n(static_cast<int>(node)); },
-                [&](Index node) { return solution.p(static_cast<int>(node)); },
-                mun, mup, fieldFactor);
+            const auto [current, mun, mup] = detail::evaluateElementQf(
+                mesh_, cell, cellMaterials[transportCell], *mobility_, mobilityConfig_,
+                detail::elementMobilityDoping(mesh_, transportCell, doping_, mobilityConfig_),
+                fieldFactor, solution.psi, electronQf, holeQf, solution.n, solution.p);
             if (!current.valid)
                 continue;
 

@@ -8,10 +8,11 @@
 #include "vela/equation/LegacyPopulationRuntime.h"
 #include "vela/equation/BvMethodsCoupledRuntime.h"
 #include "vela/discretization/StableSGDerivative.h"
+#include "vela/discretization/EdgeSource.h"
 #include "vela/core/PerformanceProfiler.h"
 #include "vela/core/PhysicalConstants.h"
 #include "vela/discretization/Bernoulli.h"
-#include "vela/discretization/ElementQfGradient.h"
+#include "vela/equation/ElementQfTransport.h"
 #include <optional>
 #include "vela/equation/EdgeAvalanche.h"
 #include "vela/equation/BandToBandSource.h"
@@ -431,9 +432,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
               mobilityConfig_, mesh_, edgeCells_, cellMaterials_, psi, fieldFactor)
         : std::vector<Real>{};
     const Real chargeAreaFactor = scaling_.enabled ? scaling_.chargeAreaFactor : 1.0;
-    const Real sourceIntegralFactor = scaling_.enabled
-        ? scaling_.unitSystem.continuitySourceIntegralFactor()
-        : 1.0;
+    const detail::ContinuityIntegration integration(scaling_);
+    const Real sourceIntegralFactor = integration.factor;
     const std::vector<bool>* contactNodesPtr = nullptr;
     const std::vector<std::vector<Index>>* cellEdgesPtr = nullptr;
     const std::vector<std::vector<Index>>* nodeEdgesPtr = nullptr;
@@ -465,7 +465,10 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
     const bool elementEdgeGssLauxAvalanche = avalanche.element;
     const bool cellLocalAvalanche =
         triangleGssAvalanche || elementEdgeGssLauxAvalanche;
+    const auto sourceSupport = detail::edgeSourceSupport(impactIonizationConfig_.sourceMappingMode);
+    const bool mapToCells = sourceSupport == detail::EdgeSourceSupport::AdjacentCells;
     const bool directionalEdgePartition =
+        sourceSupport == detail::EdgeSourceSupport::Directional &&
         detail::usesDirectionalEdgeAvalancheSourcePartition(impactIonizationConfig_);
 
     std::vector<bool> constrainedRows(static_cast<std::size_t>(3 * N), false);
@@ -641,14 +644,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
     std::vector<bool> hasElectronContribution(static_cast<std::size_t>(N), false);
     std::vector<bool> hasHoleContribution(static_cast<std::size_t>(N), false);
 
-    struct EdgeAvalancheNodeSources {
-        Real node0 = 0.0;
-        Real node1 = 0.0;
-        Real electronNode0 = 0.0;
-        Real electronNode1 = 0.0;
-        Real holeNode0 = 0.0;
-        Real holeNode1 = 0.0;
-    };
+    using EdgeAvalancheNodeSources = detail::EdgeSourceShares;
     const Index noPerturbedNode = mesh_.numNodes();
     struct EdgeAvalanchePerturbation {
         Index psiNode;
@@ -936,14 +932,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         avalancheCarrierSideReuses +=
             static_cast<std::uint64_t>(!evaluateElectronCarrier) +
             static_cast<std::uint64_t>(!evaluateHoleCarrier);
-        if (!evaluateElectronCarrier) {
-            sources.electronNode0 = baseSources->electronNode0;
-            sources.electronNode1 = baseSources->electronNode1;
-        }
-        if (!evaluateHoleCarrier) {
-            sources.holeNode0 = baseSources->holeNode0;
-            sources.holeNode1 = baseSources->holeNode1;
-        }
+        if (carrierSideDecoupling)
+            sources = *baseSources;
         ++avalancheFluxGeneration;
         if (avalancheFluxGeneration == 0) {
             std::fill(avalancheElectronFluxStamp.begin(),
@@ -1468,35 +1458,18 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             holeSource = alphaP * fluxP * edgeArea;
         }
 
-        detail::EdgeAvalancheDirectionalWeights weights;
+        detail::EdgeSourceWeights weights;
         if (directionalEdgePartition) {
-            if (evaluateElectronCarrier && evaluateHoleCarrier) {
-                weights = detail::edgeAvalancheDirectionalWeights(
-                    edgeCells_, mesh_, e, electronQfAt, holeQfAt);
-            } else if (evaluateElectronCarrier) {
-                const Real electronDot = detail::edgeMinusGradientUnitDot(
-                    edgeCells_, mesh_, e, electronQfAt);
-                weights.electronNode0 =
-                    std::clamp(0.5 + 0.5 * electronDot, 0.0, 1.0);
-                weights.electronNode1 = 1.0 - weights.electronNode0;
-            } else if (evaluateHoleCarrier) {
-                const Real holeDot = detail::edgeMinusGradientUnitDot(
-                    edgeCells_, mesh_, e, holeQfAt);
-                weights.holeNode1 =
-                    std::clamp(0.5 + 0.5 * holeDot, 0.0, 1.0);
-                weights.holeNode0 = 1.0 - weights.holeNode1;
-            }
+            const Real electronDot = evaluateElectronCarrier
+                ? detail::edgeMinusGradientUnitDot(edgeCells_, mesh_, e, electronQfAt) : 0.0;
+            const Real holeDot = evaluateHoleCarrier
+                ? detail::edgeMinusGradientUnitDot(edgeCells_, mesh_, e, holeQfAt) : 0.0;
+            weights = detail::EdgeSourceWeights::fromProjections(electronDot, holeDot);
         }
-        if (evaluateElectronCarrier) {
-            sources.electronNode0 = weights.electronNode0 * electronSource;
-            sources.electronNode1 = weights.electronNode1 * electronSource;
-        }
-        if (evaluateHoleCarrier) {
-            sources.holeNode0 = weights.holeNode0 * holeSource;
-            sources.holeNode1 = weights.holeNode1 * holeSource;
-        }
-        sources.node0 = sources.electronNode0 + sources.holeNode0;
-        sources.node1 = sources.electronNode1 + sources.holeNode1;
+        if (evaluateElectronCarrier)
+            sources.setElectron(electronSource, weights);
+        if (evaluateHoleCarrier)
+            sources.setHole(holeSource, weights);
         return sources;
     };
 
@@ -2526,8 +2499,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
 
         if (sgCurrentAvalanche && !cellLocalAvalanche &&
             impactIonizationConfig_.sourceJacobianMode == "finite_difference") {
-            // Finite-difference the directionally partitioned nodal avalanche
-            // source with respect to the six endpoint potentials. This captures
+            // Differentiate the selected edge source over its potential stencil.
+            // The adjacent-cell map commutes with differentiation. This captures
             // the flux (carrier density), driving-field (alpha), field-dependent
             // mobility, and qF-gradient partition derivatives together.
             auto phinAt = [&](Index node) { return phinState(static_cast<int>(node)); };
@@ -2545,17 +2518,33 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             std::array<Real, maxEdgeAvalancheDerivativeColumns> dS1{};
             std::size_t derivativeCount = 0;
             bool anyNonzero = false;
+            const auto scatterCellDerivative = [&](int col, const EdgeAvalancheNodeSources& plus,
+                                                   const EdgeAvalancheNodeSources& minus, Real step) {
+                const Real derivative = (plus.total() - minus.total()) * sourceIntegralFactor / (2.0 * step);
+                detail::distributeCellSource(mesh_, edgeCells_[e], edgeKernel.n0, edgeKernel.n1,
+                    derivative, detail::triangleArea, [&](Index node, Real share) {
+                        const int row = static_cast<int>(node);
+                        add(phinOffset() + row, col, -share);
+                        add(phipOffset() + row, col, -share);
+                        markCarrier(CarrierType::Electron, row, row);
+                        markCarrier(CarrierType::Hole, row, row);
+                    });
+            };
             auto appendDerivative = [&](int col, const EdgeAvalancheNodeSources& sp,
                                         const EdgeAvalancheNodeSources& sm, Real step) {
+                if (mapToCells) {
+                    scatterCellDerivative(col, sp, sm, step);
+                    return;
+                }
                 if (derivativeCount >= maxEdgeAvalancheDerivativeColumns) {
                     throw std::runtime_error(
                         "CoupledDDAssembler: edge avalanche derivative scratch exceeds fixed capacity");
                 }
                 cols[derivativeCount] = col;
                 dS0[derivativeCount] =
-                    (sp.node0 - sm.node0) * sourceIntegralFactor / (2.0 * step);
+                    (sp.node0() - sm.node0()) * sourceIntegralFactor / (2.0 * step);
                 dS1[derivativeCount] =
-                    (sp.node1 - sm.node1) * sourceIntegralFactor / (2.0 * step);
+                    (sp.node1() - sm.node1()) * sourceIntegralFactor / (2.0 * step);
                 if (dS0[derivativeCount] != 0.0 ||
                     dS1[derivativeCount] != 0.0)
                     anyNonzero = true;
@@ -2612,8 +2601,12 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                     const auto minus=edgeAvalancheNodeSources(e,i,j,h,psi_i,psi_j,phinAt,phipAt,
                         {node,noPerturbedNode,noPerturbedNode,value-step},&base);
                     avalanchePerturbedEvaluations+=2;
-                    const Real d0=(plus.node0-minus.node0)*sourceIntegralFactor/(2*step);
-                    const Real d1=(plus.node1-minus.node1)*sourceIntegralFactor/(2*step);
+                    if (mapToCells) {
+                        scatterCellDerivative(psiOffset() + static_cast<int>(node), plus, minus, step);
+                        continue;
+                    }
+                    const Real d0=(plus.node0()-minus.node0())*sourceIntegralFactor/(2*step);
+                    const Real d1=(plus.node1()-minus.node1())*sourceIntegralFactor/(2*step);
                     add(phinOffset()+i,psiOffset()+node,-d0);add(phipOffset()+i,psiOffset()+node,-d0);
                     add(phinOffset()+j,psiOffset()+node,-d1);add(phipOffset()+j,psiOffset()+node,-d1);
                 }
@@ -2671,7 +2664,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 appendDerivative(phipOffset() + nodeIndex, sp, sm, step);
             }
 
-            if (base.node0 != 0.0 || base.node1 != 0.0 || anyNonzero) {
+            if (!mapToCells && (base.node0() != 0.0 || base.node1() != 0.0 || anyNonzero)) {
                 const int rows[4] = {
                     phinOffset() + i, phipOffset() + i,
                     phinOffset() + j, phipOffset() + j};
@@ -2820,7 +2813,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             std::array<Real, 3> localPsi{};
             std::array<Real, 3> localPhin{};
             std::array<Real, 3> localPhip{};
-            Real mobilityDoping = 0.0;
+            const Real mobilityDoping = detail::elementMobilityDoping(
+                mesh_, cellId, doping_, mobilityConfig_);
             for (int local = 0; local < 3; ++local) {
                 const Index node = cell.node_ids[static_cast<std::size_t>(local)];
                 localPsi[static_cast<std::size_t>(local)] =
@@ -2829,15 +2823,6 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                     phinState(static_cast<int>(node));
                 localPhip[static_cast<std::size_t>(local)] =
                     phipState(static_cast<int>(node));
-                mobilityDoping +=
-                    mobilityDopingBasis_ == MobilityDopingBasis::TotalImpurity
-                    ? doping_.totalImpurity(node) : doping_.netDoping(node);
-            }
-            mobilityDoping /= 3.0;
-            if (mobilityDopingBasis_ ==
-                MobilityDopingBasis::CellReconstructedTotalImpurity) {
-                mobilityDoping = detail::cellAverageTotalImpurity(
-                    mesh_, doping_, cellId);
             }
 
             const auto evaluate = [&](const std::array<Real, 3>& psiValues,
@@ -2862,84 +2847,15 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                             Vt_, carrierStatisticsModel_);
                 }
 
-                bool valid = false;
-                Real area = 0.0;
-                const Point2 psiGradient = detail::cellScalarGradient(
-                    mesh_, cell,
-                    [&](Index node) {
-                        for (int local = 0; local < 3; ++local) {
-                            if (cell.node_ids[static_cast<std::size_t>(local)] == node)
-                                return psiValues[static_cast<std::size_t>(local)];
-                        }
-                        return Real{0.0};
-                    }, valid, area);
-                const Point2 electronGradient = detail::cellScalarGradient(
-                    mesh_, cell,
-                    [&](Index node) {
-                        for (int local = 0; local < 3; ++local) {
-                            if (cell.node_ids[static_cast<std::size_t>(local)] == node)
-                                return phinValues[static_cast<std::size_t>(local)];
-                        }
-                        return Real{0.0};
-                    }, valid, area);
-                const Point2 holeGradient = detail::cellScalarGradient(
-                    mesh_, cell,
-                    [&](Index node) {
-                        for (int local = 0; local < 3; ++local) {
-                            if (cell.node_ids[static_cast<std::size_t>(local)] == node)
-                                return phipValues[static_cast<std::size_t>(local)];
-                        }
-                        return Real{0.0};
-                    }, valid, area);
-                Real averageElectronDensity = 0.0;
-                Real averageHoleDensity = 0.0;
-                for (int local = 0; local < 3; ++local) {
-                    averageElectronDensity +=
-                        electronDensityValues[static_cast<std::size_t>(local)];
-                    averageHoleDensity +=
-                        holeDensityValues[static_cast<std::size_t>(local)];
-                }
-                averageElectronDensity /= 3.0;
-                averageHoleDensity /= 3.0;
-                const Real electricField = psiGradient.norm() * fieldFactor;
-                const Real electronDrive = qfMobility
-                    ? electronGradient.norm() * fieldFactor : electricField;
-                const Real holeDrive = qfMobility
-                    ? holeGradient.norm() * fieldFactor : electricField;
-                const Material& material = cellMaterials_[cellId];
-                const Real mun = mobility_->electronMobility(
-                    material, mobilityDoping, averageElectronDensity,
-                    averageHoleDensity, electronDrive);
-                const Real mup = mobility_->holeMobility(
-                    material, mobilityDoping, averageElectronDensity,
-                    averageHoleDensity, holeDrive);
-                return elementQfGradientCellCurrent(
-                    mesh_, cell,
-                    [&](Index node) {
-                        for (int local = 0; local < 3; ++local)
-                            if (cell.node_ids[static_cast<std::size_t>(local)] == node)
-                                return phinValues[static_cast<std::size_t>(local)];
-                        return Real{0.0};
-                    },
-                    [&](Index node) {
-                        for (int local = 0; local < 3; ++local)
-                            if (cell.node_ids[static_cast<std::size_t>(local)] == node)
-                                return phipValues[static_cast<std::size_t>(local)];
-                        return Real{0.0};
-                    },
-                    [&](Index node) {
-                        for (int local = 0; local < 3; ++local)
-                            if (cell.node_ids[static_cast<std::size_t>(local)] == node)
-                                return electronDensityValues[static_cast<std::size_t>(local)];
-                        return Real{0.0};
-                    },
-                    [&](Index node) {
-                        for (int local = 0; local < 3; ++local)
-                            if (cell.node_ids[static_cast<std::size_t>(local)] == node)
-                                return holeDensityValues[static_cast<std::size_t>(local)];
-                        return Real{0.0};
-                    },
-                    mun, mup, fieldFactor);
+                const auto nodal = [&](const std::array<Real, 3>& values) {
+                    return [&](Index node) {
+                        return values[node == cell.node_ids[0] ? 0 : node == cell.node_ids[1] ? 1 : 2];
+                    };
+                };
+                return detail::evaluateElementQf(mesh_, cell, cellMaterials_[cellId],
+                    *mobility_, mobilityConfig_, mobilityDoping, fieldFactor,
+                    nodal(psiValues), nodal(phinValues), nodal(phipValues),
+                    nodal(electronDensityValues), nodal(holeDensityValues)).current;
             };
 
             const auto base = evaluate(localPsi, localPhin, localPhip);
@@ -3278,6 +3194,10 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             bands_.niHole[i], bands_.Nv[i], psiRelativeP,
             holeIncrement, Vt_,
             carrierStatisticsModel_);
+        const auto addPairDerivative = [&](int column, Real derivative) {
+            add(phinOffset() + ii, column, derivative);
+            add(phipOffset() + ii, column, derivative);
+        };
         const Real dni_dpsi = dnDeta / Vt_;
         const Real dni_dphin = -dnDeta / Vt_;
         const Real dpi_dpsi = -dpDeta / Vt_;
@@ -3286,21 +3206,14 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         add(psiOffset() + ii, psiOffset() + ii,
             poissonChargePotentialDerivative(i, dni_dpsi, dpi_dpsi));
         add(psiOffset() + ii, phinOffset() + ii,
-            constants::q * dni_dphin * poissonElectronVol_[i] *
-                chargeAreaFactor);
+            poissonVolumes_[i].electronCharge(dni_dphin, chargeAreaFactor));
         add(psiOffset() + ii, phipOffset() + ii,
-            -constants::q * dpi_dphip * poissonHoleVol_[i] *
-                chargeAreaFactor);
+            poissonVolumes_[i].holeCharge(dpi_dphip, chargeAreaFactor));
 
         if (const auto boundaryIt = bcs.thermionic.find(i);
             boundaryIt != bcs.thermionic.end()) {
             const CoupledDDThermionicBoundary& boundary = boundaryIt->second;
-            const Real surfaceFactor = scaling_.enabled
-                ? scaling_.unitSystem.velocityMPerSPerInternal()
-                    * scaling_.unitSystem.concentrationM3PerInternal()
-                    / scaling_.unitSystem.currentDensityAM2PerInternal()
-                : 1.0;
-            const Real measureFactor = boundary.boundaryMeasure * surfaceFactor;
+            const Real measureFactor = boundary.boundaryMeasure * integration.surface;
             add(phinOffset() + ii, psiOffset() + ii,
                 boundary.electronVelocity * dni_dpsi * measureFactor);
             add(phinOffset() + ii, phinOffset() + ii,
@@ -3326,8 +3239,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 if (source.rate!=0. || activeCarrierRows) {
                     const int columns[3]={psiOffset()+ii,phinOffset()+ii,phipOffset()+ii};
                     for(int k=0;k<3;++k) {
-                        add(phinOffset()+ii,columns[k],source.derivative[k]*recombinationVol_[i]*sourceIntegralFactor);
-                        add(phipOffset()+ii,columns[k],source.derivative[k]*recombinationVol_[i]*sourceIntegralFactor);
+                        addPairDerivative(columns[k],
+                            integration.nodal(source.derivative[k], recombinationVol_[i]));
                     }
                     hasElectronContribution[static_cast<std::size_t>(ii)]=true;
                     hasHoleContribution[static_cast<std::size_t>(ii)]=true;
@@ -3470,10 +3383,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                             + augerDerivatives.dRateDp * dp[k]
                             + (augerDerivatives.dRateDExcess == 0. ? 0. : augerDerivatives.dRateDExcess * dExcess);
                     }
-                    add(phinOffset() + ii, columns[k],
-                        derivative * srhVol_[i] * sourceIntegralFactor);
-                    add(phipOffset() + ii, columns[k],
-                        derivative * srhVol_[i] * sourceIntegralFactor);
+                    addPairDerivative(columns[k], integration.nodal(derivative, srhVol_[i]));
                 }
                 hasElectronContribution[static_cast<std::size_t>(ii)] = true;
                 hasHoleContribution[static_cast<std::size_t>(ii)] = true;
@@ -3549,12 +3459,9 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 const Real dG_dphin = electronFactor * dni_dphin;
                 const Real dG_dphip = holeFactor * dpi_dphip;
 
-                add(phinOffset() + ii, psiOffset() + ii, -dG_dpsi * vol_[i] * sourceIntegralFactor);
-                add(phinOffset() + ii, phinOffset() + ii, -dG_dphin * vol_[i] * sourceIntegralFactor);
-                add(phinOffset() + ii, phipOffset() + ii, -dG_dphip * vol_[i] * sourceIntegralFactor);
-                add(phipOffset() + ii, psiOffset() + ii, -dG_dpsi * vol_[i] * sourceIntegralFactor);
-                add(phipOffset() + ii, phinOffset() + ii, -dG_dphin * vol_[i] * sourceIntegralFactor);
-                add(phipOffset() + ii, phipOffset() + ii, -dG_dphip * vol_[i] * sourceIntegralFactor);
+                addPairDerivative(psiOffset() + ii, -integration.nodal(dG_dpsi, vol_[i]));
+                addPairDerivative(phinOffset() + ii, -integration.nodal(dG_dphin, vol_[i]));
+                addPairDerivative(phipOffset() + ii, -integration.nodal(dG_dphip, vol_[i]));
 
                 hasElectronContribution[static_cast<std::size_t>(ii)] = true;
                 hasHoleContribution[static_cast<std::size_t>(ii)] = true;

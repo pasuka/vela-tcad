@@ -1413,6 +1413,36 @@ TEST_CASE("Population SG terminal current uses the same live densities as the re
     REQUIRE(std::abs(residualHoleFlux) == Approx(std::abs(holeFlux)).epsilon(1e-12));
 }
 
+TEST_CASE("Element current diagnostics reproduce both assembled continuity rows",
+          "[element-current][coupled][diagnostics]")
+{
+    const DeviceMesh mesh = makeContactedSiliconSquareMesh(1.0e-6);
+    const MaterialDatabase materials;
+    const DopingModel doping(mesh.numNodes());
+    auto mobility = mobilityModelConfig("constant");
+    mobility.carrierCurrentDiscretization = "element_qf_gradient";
+    CoupledDDAssembler dd(mesh, materials, doping, constants::Vt_300, mobility,
+                          recombinationModelConfig({"none"}));
+    CoupledDDState state;
+    state.psi = VectorXd::LinSpaced(4, -0.03, 0.04);
+    state.phin = VectorXd::LinSpaced(4, 0.01, -0.008);
+    state.phip = VectorXd::LinSpaced(4, -0.009, 0.007);
+    const auto x = dd.pack(state);
+    const auto residual = dd.residual(x, {});
+    const auto terms = dd.carrierContinuityTermDiagnostics(x, {});
+    for (int carrier = 1; carrier <= 2; ++carrier) {
+        const auto rows = residual.segment(4 * carrier, 4);
+        REQUIRE(rows.norm() > 0.0);
+        REQUIRE(std::abs(rows.sum()) <= 1e-12 * rows.norm());
+        for (int i = 0; i < 4; ++i) {
+            const Real flux = carrier == 1 ? terms[i].electronFlux : terms[i].holeFlux;
+            const Real magnitude = carrier == 1 ? terms[i].electronFluxAbsSum : terms[i].holeFluxAbsSum;
+            REQUIRE(std::abs(flux - rows(i)) <= 1e-12 * rows.norm());
+            REQUIRE(magnitude >= std::abs(flux));
+        }
+    }
+}
+
 TEST_CASE("ContactCurrent integrates element quasi-Fermi-gradient current on exact boundary cells",
           "[element-current][contact_current]")
 {

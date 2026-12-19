@@ -242,6 +242,46 @@ inline std::vector<Real> computePoissonChargeVolumes(
     return volume;
 }
 
+inline std::vector<Real> continuityNodeVolumes(
+    const DeviceMesh& mesh, const std::vector<Material>& materials,
+    const RegionResolvedInterfaceAssemblyConfig& config)
+{
+    if (config.transportSignedAverageBoxNodeVolume)
+        return computeScopedTransportSignedAverageBoxNodeVolumes(
+            mesh, materials, config.transportSignedAverageBoxNodeVolumeScope);
+    if (config.transportNodeVolume)
+        return computeTransportNodeVolumes(mesh, materials);
+    return computeNodeVolumes(mesh);
+}
+
+// Global coupled charge inherits the selected continuity measure. Individual
+// transport overrides affect Poisson only. Signed charge overrides all three.
+inline std::vector<PoissonNodeVolumes> coupledChargeVolumes(
+    const DeviceMesh& mesh, const std::vector<Material>& materials,
+    const std::vector<Real>& continuity, const RegionResolvedInterfaceAssemblyConfig& config,
+    PoissonChargeVolumePolicy policy)
+{
+    const bool signedCharge = config.poissonChargeNodeVolume == "signed_transport";
+    const bool e = !signedCharge && config.poissonElectronTransportNodeVolume;
+    const bool h = !signedCharge && config.poissonHoleTransportNodeVolume;
+    const bool d = !signedCharge && config.poissonDopantTransportNodeVolume;
+    std::vector<Real> local, transport;
+    if (signedCharge)
+        local = computeTransportSignedAverageBoxNodeVolumes(mesh, materials);
+    else if (policy != PoissonChargeVolumePolicy::Global)
+        local = computePoissonChargeVolumes(mesh, materials, policy);
+    const auto& common = local.empty() ? continuity : local;
+    const bool reuse = config.transportNodeVolume && !config.transportSignedAverageBoxNodeVolume;
+    if ((e || h || d) && !reuse)
+        transport = computeTransportNodeVolumes(mesh, materials);
+    const auto& selected = reuse ? continuity : transport;
+    std::vector<PoissonNodeVolumes> result(mesh.numNodes());
+    for (Index i = 0; i < mesh.numNodes(); ++i)
+        result[i] = {e ? selected[i] : common[i], h ? selected[i] : common[i],
+                     d ? selected[i] : common[i]};
+    return result;
+}
+
 /// SRH/Auger integration measure only. Semiconductor shares at dielectric
 /// interfaces exclude the dielectric area; flux, charge and avalanche retain
 /// their independently selected measures. Mixed semiconductor source ownership

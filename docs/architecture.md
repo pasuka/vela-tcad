@@ -204,7 +204,25 @@ needs the avalanche option checks.
 | Mesh adjacency, transport measures and charge rows | [FiniteVolumeGeometry](../include/vela/equation/FiniteVolumeGeometry.h), [ChargeAssembly](../include/vela/equation/ChargeAssembly.h), [InterfaceAssemblyConfig](../include/vela/equation/InterfaceAssemblyConfig.h) |
 | Surface fields, carrier averaging and mobility | [InterfaceGeometry](../include/vela/equation/InterfaceGeometry.h), [SurfaceFields](../include/vela/equation/SurfaceFields.h), [TransportMobility](../include/vela/equation/TransportMobility.h) |
 | Model selection, field reconstruction and source volumes | [AvalancheOptions](../include/vela/equation/AvalancheOptions.h), [DrivingFields](../include/vela/equation/DrivingFields.h), [AvalancheGeometry](../include/vela/equation/AvalancheGeometry.h) |
+| P1 quasi-Fermi gradients, carrier averages and cell currents | [ElementQfGradient](../include/vela/discretization/ElementQfGradient.h), [ElementQfTransport](../include/vela/equation/ElementQfTransport.h) |
+| Coupled charge and continuity contributions | [PoissonChargeVolume](../include/vela/equation/PoissonChargeVolume.h), [CoupledDDTransport](../src/equation/CoupledDDTransport.h) |
+| Edge source partition and conservative cell distribution | [EdgeSource](../include/vela/discretization/EdgeSource.h) |
 | Currents and ionization rates | [CurrentReconstruction](../include/vela/equation/CurrentReconstruction.h), [TriangleAvalanche](../include/vela/equation/TriangleAvalanche.h), [ElementAvalanche](../include/vela/equation/ElementAvalanche.h), [EdgeAvalanche](../include/vela/equation/EdgeAvalanche.h) |
+
+In coupled DD, global Poisson charge inherits the continuity volume. A
+material-local policy can replace that volume, with individual transport
+overrides for electrons, holes and dopants. Signed transport charge takes
+precedence over those overrides. SRH and Auger retain their own measure.
+Continuity integration multiplies nodal rates by volume once. Edge and
+element integrals already include their spatial weights.
+
+The residual and continuity diagnostics dispatch to the same SG edge or
+P1 element flux. The element Jacobian evaluates the same reconstruction on
+perturbed local states. Contact integration projects that particle current
+onto the outward normal of the boundary edge and applies charge and units.
+The [flux tests](../tests/test_sg_flux.cpp) check both continuity rows and
+boundary current. The [interface tests](../tests/test_mos_interface_charge.cpp)
+check independent charge terms.
 
 The scalar [Canali formula](../include/vela/physics/FieldMobility.h) is shared
 by doping-dependent and IAL mobility and the coupled edge kernels. The model

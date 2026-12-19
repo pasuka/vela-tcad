@@ -2,12 +2,37 @@
 
 #include "vela/equation/CoupledDDAssembler.h"
 #include "vela/discretization/SGEdgeFlux.h"
+#include "vela/equation/ElementQfTransport.h"
 #include <algorithm>
 #include <cmath>
 
 namespace vela {
 
 namespace detail {
+
+// Node rates still need an area. Box/edge sources already contain it.
+// Apply this convention to both rates and directional derivatives.
+struct ContinuityIntegration {
+    Real factor, surface;
+
+    explicit ContinuityIntegration(const DDScalingSpec& scaling)
+        : factor(scaling.enabled ? scaling.unitSystem.continuitySourceIntegralFactor() : 1.0),
+          surface(scaling.enabled ? scaling.unitSystem.velocityMPerSPerInternal()
+              * scaling.unitSystem.concentrationM3PerInternal()
+              / scaling.unitSystem.currentDensityAM2PerInternal() : 1.0) {}
+
+    Real integrated(Real integral) const { return integral * factor; }
+    Real nodal(Real rate, Real volume) const { return integrated(rate * volume); }
+};
+
+inline Real dopantIntegral(const PoissonNodeVolumes& volumes,
+    const DopingModel& doping, Index node, Real area)
+{
+    return doping.hasDecimalNodeDoping()
+        ? static_cast<Real>(-constants::arithmeticConstants<ArithmeticReal>().q *
+                            doping.netDopingForAssembly(node) * volumes.dopant * area)
+        : volumes.dopantCharge(doping.netDoping(node), area);
+}
 
 inline Real referencedValueRelativeTo(
     Real reference_V,
@@ -93,6 +118,33 @@ struct CoupledDDAssembler::TransportState {
     TransportState& operator=(const TransportState&) = delete;
 
     EdgeValues edge(Index id) const;
+    bool usesElementCurrent() const {
+        return dd.mobilityConfig_.carrierCurrentDiscretization == "element_qf_gradient";
+    }
+    template<class Emit>
+    void emitEdgeFlux(Index id, const VectorXd& x, const EdgeValues& values,
+                      const CoupledDDFeedbackStateSubstitution* frozen, Emit emit) const;
+    template<class Emit>
+    void emitElementFlux(Emit emit) const {
+        for (Index id = 0; id < dd.mesh_.numCells(); ++id) {
+            const Cell& cell = dd.mesh_.getCell(id);
+            const auto& material = dd.cellMaterials_[id];
+            if (cell.type != CellType::Tri3 || cell.node_ids.size() != 3 ||
+                !detail::isTransportMaterial(material))
+                continue;
+            const auto [current, mun, mup] = detail::evaluateElementQf(
+                dd.mesh_, cell, material, *dd.mobility_, dd.mobilityConfig_,
+                detail::elementMobilityDoping(dd.mesh_, id, dd.doping_, dd.mobilityConfig_),
+                fieldFactor, psi, phin, phip, n, p);
+            if (!current.valid)
+                continue;
+            for (std::size_t k = 0; k < 3; ++k) {
+                const int node = static_cast<int>(cell.node_ids[k]);
+                if (mun > 0.0) emit(node, true, current.electronResidual[k]);
+                if (mup > 0.0) emit(node, false, current.holeResidual[k]);
+            }
+        }
+    }
     enum class MobilityEvaluation { Assembly, Diagnostic };
     Real mobility(Index id, CarrierType carrier, const EdgeValues& edge,
                   MobilityEvaluation evaluation = MobilityEvaluation::Assembly) const;
@@ -162,5 +214,29 @@ struct CoupledDDAssembler::ContinuityEdge {
         return sg.boltzmann(ni, relative, qf, coefficient);
     }
 };
+
+template<class Emit>
+void CoupledDDAssembler::TransportState::emitEdgeFlux(
+    Index id, const VectorXd& x, const EdgeValues& values,
+    const CoupledDDFeedbackStateSubstitution* frozen, Emit emit) const
+{
+    const auto& edge = dd.mesh_.getEdge(id);
+    const Index i = edge.n0, j = edge.n1;
+    const ContinuityEdge transport{dd, dd.edgeAssemblyKernels_[id], x, potentialScale, values.psi};
+    const Real mun = frozen ? frozen->electronEdgeMobility(id)
+                            : mobility(id, CarrierType::Electron, values);
+    if (mun > 0.0) {
+        const Real coef = mun * dd.Vt_ * fieldFactor * dd.couple_[id] / edge.length;
+        emit(true, transport.flux(CarrierType::Electron, values.electronRelative,
+            values.phin, {n(i), n(j)}, values.electronDrop, coef));
+    }
+    const Real mup = frozen ? frozen->holeEdgeMobility(id)
+                            : mobility(id, CarrierType::Hole, values);
+    if (mup > 0.0) {
+        const Real coef = mup * dd.Vt_ * fieldFactor * dd.couple_[id] / edge.length;
+        emit(false, transport.flux(CarrierType::Hole, values.holeRelative,
+            values.phip, {p(i), p(j)}, values.holeDrop, coef));
+    }
+}
 
 } // namespace vela

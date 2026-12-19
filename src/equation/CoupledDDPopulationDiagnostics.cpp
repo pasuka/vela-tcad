@@ -50,9 +50,9 @@ VectorXd CoupledDDAssembler::compensatedPopulationPoissonResidual(
     const Real scale = scaling_.permittivityReference_F_per_m * scaling_.V0;
     VectorXd result(count);
     for (int i = 0; i < count; ++i) {
-        poisson[i].addProduct(charge * poissonElectronVol_[i], state[count + i]);
-        poisson[i].addProduct(-charge * poissonHoleVol_[i], state[2 * count + i]);
-        poisson[i].addProduct(-charge * poissonDopantVol_[i], doping_.netDoping(i));
+        poisson[i].addProduct(charge * poissonVolumes_[i].electron, state[count + i]);
+        poisson[i].addProduct(-charge * poissonVolumes_[i].hole, state[2 * count + i]);
+        poisson[i].addProduct(-charge * poissonVolumes_[i].dopant, doping_.netDoping(i));
         poisson[i].add(-fixedInterfaceChargeRhs_(i));
         result[i] = poisson[i].value() / scale;
     }
@@ -582,11 +582,11 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
             term.holeRecombination + term.holeImpact + term.holeBoundary);
         if constexpr (binary64) {
             experimental::ExpansionProductSum charge;
-            charge.addProduct(poissonElectronVol_[i], n[i]);
-            charge.addProduct(-poissonHoleVol_[i], p[i]);
-            charge.addProduct(-poissonDopantVol_[i], doping_.netDoping(i));
-            charge.addProduct(poissonElectronVol_[i], low[count+i]);
-            charge.addProduct(-poissonHoleVol_[i], low[2*count+i]);
+            charge.addProduct(poissonVolumes_[i].electron, n[i]);
+            charge.addProduct(-poissonVolumes_[i].hole, p[i]);
+            charge.addProduct(-poissonVolumes_[i].dopant, doping_.netDoping(i));
+            charge.addProduct(poissonVolumes_[i].electron, low[count+i]);
+            charge.addProduct(-poissonVolumes_[i].hole, low[2*count+i]);
             poissonPair[i].addProduct(charge.parts(), constants::q * scaling_.chargeAreaFactor);
             poissonPair[i].add(-fixedInterfaceChargeRhs_[i]);
             result.residual[i] = poissonPair[i].value() / poissonScale;
@@ -595,18 +595,18 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
             const ArithmeticReal charge =
                 (netDoping >= 0.
                     ? (static_cast<ArithmeticReal>(n[i])-netDoping)-p[i]
-                    : n[i]-(static_cast<ArithmeticReal>(p[i])+netDoping)) * poissonDopantVol_[i] +
-                static_cast<ArithmeticReal>(n[i]) * (poissonElectronVol_[i]-poissonDopantVol_[i]) -
-                static_cast<ArithmeticReal>(p[i]) * (poissonHoleVol_[i]-poissonDopantVol_[i]) +
-                static_cast<ArithmeticReal>(low[count+i])*poissonElectronVol_[i] -
-                static_cast<ArithmeticReal>(low[2*count+i])*poissonHoleVol_[i];
+                    : n[i]-(static_cast<ArithmeticReal>(p[i])+netDoping)) * poissonVolumes_[i].dopant +
+                static_cast<ArithmeticReal>(n[i]) * (poissonVolumes_[i].electron-poissonVolumes_[i].dopant) -
+                static_cast<ArithmeticReal>(p[i]) * (poissonVolumes_[i].hole-poissonVolumes_[i].dopant) +
+                static_cast<ArithmeticReal>(low[count+i])*poissonVolumes_[i].electron -
+                static_cast<ArithmeticReal>(low[2*count+i])*poissonVolumes_[i].hole;
             result.residual[i] = static_cast<Real>((poisson[i] +
                 constants::q*scaling_.chargeAreaFactor*charge-fixedInterfaceChargeRhs_[i])/poissonScale);
         }
         if (transportJacobian) {
             const Real scale = constants::q * scaling_.chargeAreaFactor / poissonScale;
-            add(i,count+i,scale*poissonElectronVol_[i]*n[i]);
-            add(i,2*count+i,-scale*poissonHoleVol_[i]*p[i]);
+            add(i,count+i,scale*poissonVolumes_[i].electron*n[i]);
+            add(i,2*count+i,-scale*poissonVolumes_[i].hole*p[i]);
         }
         if (bands_.ni[i] <= 0.) {
             term.electronContinuityActive = term.holeContinuityActive = false;

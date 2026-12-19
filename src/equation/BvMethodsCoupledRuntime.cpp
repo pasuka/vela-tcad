@@ -444,14 +444,14 @@ struct BvMethodsCoupledRuntime::Impl {
                 if(!b.psi.contains(a))entries.emplace_back(a,c,(v/epsRef)*(columns?(*columns)[c]:1.));
         }
         for(int i=0;i<n;++i) {
-            double charge=-constants::q*s.p[i]*owner.poissonHoleVol_[i]*area;
-            charge-=constants::q*owner.doping_.netDoping(i)*owner.poissonDopantVol_[i]*area;
-            charge+=constants::q*s.n[i]*owner.poissonElectronVol_[i]*area;
+            double charge=-constants::q*s.p[i]*owner.poissonVolumes_[i].hole*area;
+            charge-=constants::q*owner.doping_.netDoping(i)*owner.poissonVolumes_[i].dopant*area;
+            charge+=constants::q*s.n[i]*owner.poissonVolumes_[i].electron*area;
             charge-=owner.fixedInterfaceChargeRhs_[i];r[i]+=charge/rowScale;
             if(b.psi.contains(i)) {r[i]=x[i]-b.psi.at(i);if(derivatives)entries.emplace_back(i,i,columns?(*columns)[i]:1.);}
             else if(derivatives && active[i]) {
-                entries.emplace_back(i,n+i,(constants::q*owner.poissonElectronVol_[i]*area/rowScale)*(columns?(*columns)[n+i]:1.));
-                entries.emplace_back(i,2*n+i,(-constants::q*owner.poissonHoleVol_[i]*area/rowScale)*(columns?(*columns)[2*n+i]:1.));
+                entries.emplace_back(i,n+i,(constants::q*owner.poissonVolumes_[i].electron*area/rowScale)*(columns?(*columns)[n+i]:1.));
+                entries.emplace_back(i,2*n+i,(-constants::q*owner.poissonVolumes_[i].hole*area/rowScale)*(columns?(*columns)[2*n+i]:1.));
             }
             for(int block:{1,2}) {
                 const auto& bc=block==1?b.phin:b.phip;const int row=block*n+i;
@@ -605,9 +605,9 @@ std::vector<CoupledDDPoissonTermDiagnostic> BvMethodsCoupledRuntime::populationP
         t.suppliedElectronDensity=t.reconstructedElectronDensity=s.n[i];
         t.suppliedHoleDensity=t.reconstructedHoleDensity=s.p[i];t.hasSuppliedCarrierState=true;
         t.electronRequiredQuasiFermiPotential=s.phin[i];t.holeRequiredQuasiFermiPotential=s.phip[i];
-        t.electronCharge=constants::q*s.n[i]*a.poissonElectronVol_[i]*area/rowScale;
-        t.holeCharge=-constants::q*s.p[i]*a.poissonHoleVol_[i]*area/rowScale;
-        t.dopingCharge=-constants::q*a.doping_.netDoping(i)*a.poissonDopantVol_[i]*area/rowScale;
+        t.electronCharge=constants::q*s.n[i]*a.poissonVolumes_[i].electron*area/rowScale;
+        t.holeCharge=-constants::q*s.p[i]*a.poissonVolumes_[i].hole*area/rowScale;
+        t.dopingCharge=-constants::q*a.doping_.netDoping(i)*a.poissonVolumes_[i].dopant*area/rowScale;
         t.fixedInterfaceCharge=-a.fixedInterfaceChargeRhs_[i]/rowScale;
         t.unconstrainedResidual=free[i];t.productionResidual=actual[i];t.constrained=b.psi.contains(i);
         t.boundaryReplacement=t.productionResidual-t.unconstrainedResidual;

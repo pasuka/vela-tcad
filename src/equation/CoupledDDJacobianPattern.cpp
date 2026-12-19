@@ -1,4 +1,5 @@
 #include "vela/equation/CoupledDDAssembler.h"
+#include "vela/discretization/EdgeSource.h"
 #include "vela/core/PerformanceProfiler.h"
 #include <Eigen/Sparse>
 #include <algorithm>
@@ -30,7 +31,9 @@ std::vector<std::uint64_t> CoupledDDAssembler::jacobianStructureKey(
         key = {mesh_.numNodes(), mesh_.numEdges(), mesh_.numCells(),
                transportMobilityDerivativeEnabled_, highFieldMobilityEnabled_,
                vectorQfMobilityEnabled_, impactIonizationCoupled_,
-               mobilityConfig_.ialmobTransportFeedbackDerivatives};
+               mobilityConfig_.ialmobTransportFeedbackDerivatives,
+               detail::edgeSourceSupport(impactIonizationConfig_.sourceMappingMode) ==
+                   detail::EdgeSourceSupport::AdjacentCells};
         real(Vt_);
         for (Index i = 0; i < mesh_.numNodes(); ++i) {
             const auto& node = mesh_.getNode(i);
@@ -181,6 +184,24 @@ void CoupledDDAssembler::rebuildFixedJacobianPattern(
                     for (int carrierRow : carrierRows)
                         for (int col : columns)
                             addPattern(carrierRow, col);
+                }
+            }
+        }
+    }
+
+    // Opposite vertices on the two sides of an edge need not belong to a
+    // common triangle. Cell distribution couples each row to both sides.
+    if (impactIonizationCoupled_ && detail::edgeSourceSupport(impactIonizationConfig_.sourceMappingMode) ==
+            detail::EdgeSourceSupport::AdjacentCells) {
+        for (const auto& edge : edgeAssemblyKernels_) {
+            if (!edge.activeTransport) continue;
+            for (std::size_t r = 0; r < edge.avalancheStencilNodeCount; ++r) {
+                const int row = static_cast<int>(edge.avalancheStencilNodes[r]);
+                for (std::size_t k = 0; k < edge.avalancheStencilNodeCount; ++k) {
+                    const int col = static_cast<int>(edge.avalancheStencilNodes[k]);
+                    for (int offset : {phinOffset(), phipOffset()})
+                        for (int variable : {psiOffset(), phinOffset(), phipOffset()})
+                            addPattern(offset + row, variable + col);
                 }
             }
         }

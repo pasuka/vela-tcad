@@ -229,8 +229,6 @@ CoupledDDAssembler::poissonTermDiagnosticsImpl(
         scaling_.enabled ? scaling_.chargeAreaFactor : 1.0;
     for (Index node = 0; node < Nidx; ++node) {
         const int i = static_cast<int>(node);
-        const Real chargeMeasure =
-            constants::q * poissonChargeVol_[node] * chargeAreaFactor;
         terms[node].intrinsicDensity = bands_.ni[node];
         terms[node].electronDensityOfStates = bands_.Nc[node];
         terms[node].holeDensityOfStates = bands_.Nv[node];
@@ -266,12 +264,12 @@ CoupledDDAssembler::poissonTermDiagnosticsImpl(
                 terms[node].holeRequiredQuasiFermiPotential;
             terms[node].hasSuppliedCarrierState = true;
         }
-        terms[node].electronCharge = constants::q * poissonElectronVol_[node] * chargeAreaFactor *
-            (substitution ? suppliedElectronDensity(i) : n(i));
-        terms[node].holeCharge = -constants::q * poissonHoleVol_[node] * chargeAreaFactor *
-            (substitution ? suppliedHoleDensity(i) : p(i));
-        terms[node].dopingCharge =
-            -constants::q * poissonDopantVol_[node] * chargeAreaFactor * doping_.netDoping(node);
+        const auto& volumes = poissonVolumes_[node];
+        terms[node].electronCharge = volumes.electronCharge(
+            substitution ? suppliedElectronDensity(i) : n(i), chargeAreaFactor);
+        terms[node].holeCharge = volumes.holeCharge(
+            substitution ? suppliedHoleDensity(i) : p(i), chargeAreaFactor);
+        terms[node].dopingCharge = detail::dopantIntegral(volumes, doping_, node, chargeAreaFactor);
         terms[node].fixedInterfaceCharge = -fixedInterfaceChargeRhs_(i);
     }
 
@@ -393,9 +391,7 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
         terms[static_cast<std::size_t>(i)].electronDensity_m3 = n(i);
         terms[static_cast<std::size_t>(i)].holeDensity_m3 = p(i);
     }
-    const Real sourceIntegralFactor = scaling_.enabled
-        ? scaling_.unitSystem.continuitySourceIntegralFactor()
-        : 1.0;
+    const detail::ContinuityIntegration integration(scaling_);
     const bool sgCurrentAvalanche = avalanche.edgeCurrent;
     const detail::SgAvalancheSourceComponentIntegrals sgAvalancheSourceComponents =
         sgCurrentAvalanche
@@ -432,42 +428,23 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
         if (compensated) addCompensated(sum, electron ? eComp[node] : hComp[node], value);
         else sum += value;
     };
-    for (Index ordinal = 0; ordinal < mesh_.numEdges(); ++ordinal) {
-        const Index e = audit && !audit->edgeOrder.empty() ? audit->edgeOrder[ordinal] : ordinal;
-        const Edge& edge = mesh_.getEdge(e);
-        const EdgeAssemblyKernel& edgeKernel = edgeAssemblyKernels_[e];
-        const Real h = edge.length;
-        if (h < 1.0e-30)
-            continue;
-
-        const int i = static_cast<int>(edge.n0);
-        const int j = static_cast<int>(edge.n1);
-        const auto values = fields.edge(e);
-        const ContinuityEdge transport{*this, edgeKernel, x, potentialScale, values.psi};
-        const Real mun = fields.mobility(e, CarrierType::Electron, values);
-        if (mun > 0.0) {
-            hasElectronContribution[static_cast<std::size_t>(i)] = true;
-            hasElectronContribution[static_cast<std::size_t>(j)] = true;
-            const Real coef = mun * Vt_ * fieldFactor * couple_[e] / h;
-            const Real nFlux = transport.flux(CarrierType::Electron,
-                values.electronRelative, values.phin, {n(i), n(j)}, values.electronDrop, coef);
-            addFlux(i, true, nFlux);
-            addFlux(j, true, -nFlux);
-            terms[static_cast<Index>(i)].electronFluxAbsSum += std::abs(nFlux);
-            terms[static_cast<Index>(j)].electronFluxAbsSum += std::abs(nFlux);
-        }
-
-        const Real mup = fields.mobility(e, CarrierType::Hole, values);
-        if (mup > 0.0) {
-            hasHoleContribution[static_cast<std::size_t>(i)] = true;
-            hasHoleContribution[static_cast<std::size_t>(j)] = true;
-            const Real coef = mup * Vt_ * fieldFactor * couple_[e] / h;
-            const Real pFlux = transport.flux(CarrierType::Hole,
-                values.holeRelative, values.phip, {p(i), p(j)}, values.holeDrop, coef);
-            addFlux(i, false, pFlux);
-            addFlux(j, false, -pFlux);
-            terms[static_cast<Index>(i)].holeFluxAbsSum += std::abs(pFlux);
-            terms[static_cast<Index>(j)].holeFluxAbsSum += std::abs(pFlux);
+    const auto recordFlux = [&](int node, bool electron, Real value) {
+        addFlux(node, electron, value);
+        (electron ? hasElectronContribution : hasHoleContribution)[node] = true;
+        (electron ? terms[node].electronFluxAbsSum : terms[node].holeFluxAbsSum) += std::abs(value);
+    };
+    if (fields.usesElementCurrent()) {
+        fields.emitElementFlux(recordFlux);
+    } else {
+        for (Index ordinal = 0; ordinal < mesh_.numEdges(); ++ordinal) {
+            const Index e = audit && !audit->edgeOrder.empty() ? audit->edgeOrder[ordinal] : ordinal;
+            const Edge& edge = mesh_.getEdge(e);
+            if (edge.length < 1.0e-30)
+                continue;
+            fields.emitEdgeFlux(e, x, fields.edge(e), nullptr, [&](bool electron, Real flux) {
+                recordFlux(static_cast<int>(edge.n0), electron, flux);
+                recordFlux(static_cast<int>(edge.n1), electron, -flux);
+            });
         }
     }
 
@@ -487,7 +464,7 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
         if (recombination_.srhEnabled() || recombination_.augerEnabled()) {
             const Real R = fields.recombination(i);
             if (R != 0.0) {
-                const Real contribution = R * recombinationVol_[i] * sourceIntegralFactor;
+                const Real contribution = integration.nodal(R, recombinationVol_[i]);
                 terms[i].electronRecombination += contribution;
                 terms[i].holeRecombination += contribution;
                 hasElectronContribution[static_cast<std::size_t>(ii)] = true;
@@ -497,7 +474,7 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
 
         if (recombination_.bandToBandEnabled()) {
             const Real contribution =
-                -bandToBandSourceIntegrals[i] * sourceIntegralFactor;
+                -integration.integrated(bandToBandSourceIntegrals[i]);
             if (contribution != 0.0) {
                 terms[i].electronRecombination += contribution;
                 terms[i].holeRecombination += contribution;
@@ -508,15 +485,15 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
 
         if (includeImpactIonization && sgCurrentAvalanche) {
             const Real source =
-                sgAvalancheSourceComponents.combined[i] * sourceIntegralFactor;
+                integration.integrated(sgAvalancheSourceComponents.combined[i]);
             const Real contribution = -source;
             if (contribution != 0.0) {
                 terms[i].electronImpact += contribution;
                 terms[i].holeImpact += contribution;
                 terms[i].impactElectronSource +=
-                    sgAvalancheSourceComponents.electron[i] * sourceIntegralFactor;
+                    integration.integrated(sgAvalancheSourceComponents.electron[i]);
                 terms[i].impactHoleSource +=
-                    sgAvalancheSourceComponents.hole[i] * sourceIntegralFactor;
+                    integration.integrated(sgAvalancheSourceComponents.hole[i]);
                 terms[i].impactCombinedSource += source;
                 hasElectronContribution[static_cast<std::size_t>(ii)] = true;
                 hasHoleContribution[static_cast<std::size_t>(ii)] = true;
@@ -524,10 +501,10 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
         } else if (includeImpactIonization) {
             const Real G = fields.avalanche(i, avalanche);
             if (G != 0.0) {
-                const Real contribution = -G * vol_[i] * sourceIntegralFactor;
+                const Real contribution = -integration.nodal(G, vol_[i]);
                 terms[i].electronImpact += contribution;
                 terms[i].holeImpact += contribution;
-                terms[i].impactCombinedSource += G * vol_[i] * sourceIntegralFactor;
+                terms[i].impactCombinedSource += integration.nodal(G, vol_[i]);
                 hasElectronContribution[static_cast<std::size_t>(ii)] = true;
                 hasHoleContribution[static_cast<std::size_t>(ii)] = true;
             }
@@ -553,11 +530,7 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
 
     if (!bcs.thermionic.empty()) {
         const Real surfaceScale = scaling_.enabled
-            ? scaling_.unitSystem.velocityMPerSPerInternal()
-                * scaling_.unitSystem.concentrationM3PerInternal()
-                / scaling_.unitSystem.currentDensityAM2PerInternal()
-                / (scaling_.C0 * scaling_.D0)
-            : 1.0;
+            ? integration.surface / (scaling_.C0 * scaling_.D0) : 1.0;
         for (const auto& [node, boundary] : bcs.thermionic) {
             const Real measure = boundary.boundaryMeasure * surfaceScale;
             terms[node].electronBoundary = boundary.electronVelocity

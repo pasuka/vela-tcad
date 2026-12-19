@@ -24,22 +24,24 @@ struct ElementQfGradientCellCurrent {
     std::array<Real, 3> holeResidual{};
 };
 
+struct ElementQfState {
+    Real area;
+    Point2 electronGradient, holeGradient;
+    Real electronDensity, holeDensity;
+};
+
 template <typename ElectronQfAt, typename HoleQfAt,
           typename ElectronDensityAt, typename HoleDensityAt>
-ElementQfGradientCellCurrent elementQfGradientCellCurrent(
+ElementQfState reconstructElementQf(
     const DeviceMesh& mesh,
     const Cell& cell,
     ElectronQfAt&& electronQfAt,
     HoleQfAt&& holeQfAt,
     ElectronDensityAt&& electronDensityAt,
-    HoleDensityAt&& holeDensityAt,
-    Real electronMobility,
-    Real holeMobility,
-    Real fieldFromCoordinateDeltaFactor)
+    HoleDensityAt&& holeDensityAt)
 {
-    ElementQfGradientCellCurrent result;
     if (cell.type != CellType::Tri3 || cell.node_ids.size() != 3)
-        return result;
+        return {};
 
     bool electronValid = false;
     bool holeValid = false;
@@ -52,7 +54,7 @@ ElementQfGradientCellCurrent elementQfGradientCellCurrent(
         mesh, cell, std::forward<HoleQfAt>(holeQfAt),
         holeValid, holeArea);
     if (!electronValid || !holeValid || electronArea <= 0.0)
-        return result;
+        return {};
 
     Real electronDensity = 0.0;
     Real holeDensity = 0.0;
@@ -63,6 +65,19 @@ ElementQfGradientCellCurrent elementQfGradientCellCurrent(
     electronDensity /= 3.0;
     holeDensity /= 3.0;
 
+    return {electronArea, electronGradient, holeGradient, electronDensity, holeDensity};
+}
+
+inline ElementQfGradientCellCurrent elementQfGradientCellCurrent(
+    const DeviceMesh& mesh, const Cell& cell, const ElementQfState& state,
+    Real electronMobility,
+    Real holeMobility,
+    Real fieldFromCoordinateDeltaFactor)
+{
+    ElementQfGradientCellCurrent result;
+    if (state.area <= 0.0 || cell.type != CellType::Tri3 || cell.node_ids.size() != 3)
+        return result;
+    const auto& [electronArea, electronGradient, holeGradient, electronDensity, holeDensity] = state;
     result.valid = true;
     result.area = electronArea;
     result.electronParticleCurrent = electronMobility * electronDensity *
@@ -88,6 +103,25 @@ ElementQfGradientCellCurrent elementQfGradientCellCurrent(
             result.area * result.holeParticleCurrent.dot(basisGradient);
     }
     return result;
+}
+
+template <typename ElectronQfAt, typename HoleQfAt,
+          typename ElectronDensityAt, typename HoleDensityAt>
+ElementQfGradientCellCurrent elementQfGradientCellCurrent(
+    const DeviceMesh& mesh,
+    const Cell& cell,
+    ElectronQfAt&& electronQfAt,
+    HoleQfAt&& holeQfAt,
+    ElectronDensityAt&& electronDensityAt,
+    HoleDensityAt&& holeDensityAt,
+    Real electronMobility,
+    Real holeMobility,
+    Real fieldFromCoordinateDeltaFactor)
+{
+    const auto state = reconstructElementQf(
+        mesh, cell, electronQfAt, holeQfAt, electronDensityAt, holeDensityAt);
+    return elementQfGradientCellCurrent(mesh, cell, state, electronMobility,
+        holeMobility, fieldFromCoordinateDeltaFactor);
 }
 
 } // namespace vela

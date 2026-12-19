@@ -2,6 +2,7 @@
 
 #include "vela/equation/AvalancheGeometry.h"
 #include "vela/discretization/CellScalarGradient.h"
+#include "vela/discretization/EdgeSource.h"
 #include "vela/mesh/ContactCell.h"
 #include "vela/physics/MobilityModel.h"
 #include <limits>
@@ -237,12 +238,7 @@ inline Real holeQfForAvalancheGradient(Real psi,
     return psi + Vt * std::log(carrier / intrinsicDensity);
 }
 
-struct EdgeAvalancheDirectionalWeights {
-    Real electronNode0 = 0.5;
-    Real electronNode1 = 0.5;
-    Real holeNode0 = 0.5;
-    Real holeNode1 = 0.5;
-};
+using EdgeAvalancheDirectionalWeights = EdgeSourceWeights;
 
 struct NodalScalarGradientCache {
     std::vector<Point2> gradients;
@@ -805,17 +801,11 @@ inline EdgeAvalancheDirectionalWeights edgeAvalancheDirectionalWeights(
     const CellScalarGradientCache&         electronGradientCache,
     const CellScalarGradientCache&         holeGradientCache)
 {
-    EdgeAvalancheDirectionalWeights weights;
     const Real electronDot = edgeMinusGradientUnitDot(
         edgeCells, mesh, edgeId, electronGradientCache);
     const Real holeDot = edgeMinusGradientUnitDot(
         edgeCells, mesh, edgeId, holeGradientCache);
-
-    weights.electronNode0 = std::clamp(0.5 + 0.5 * electronDot, 0.0, 1.0);
-    weights.electronNode1 = 1.0 - weights.electronNode0;
-    weights.holeNode1 = std::clamp(0.5 + 0.5 * holeDot, 0.0, 1.0);
-    weights.holeNode0 = 1.0 - weights.holeNode1;
-    return weights;
+    return EdgeSourceWeights::fromProjections(electronDot, holeDot);
 }
 
 template <typename ElectronQfAt, typename HoleQfAt>
@@ -826,17 +816,11 @@ inline EdgeAvalancheDirectionalWeights edgeAvalancheDirectionalWeights(
     ElectronQfAt&&                         electronQfAt,
     HoleQfAt&&                             holeQfAt)
 {
-    EdgeAvalancheDirectionalWeights weights;
     const Real electronDot = edgeMinusGradientUnitDot(
         edgeCells, mesh, edgeId, electronQfAt);
     const Real holeDot = edgeMinusGradientUnitDot(
         edgeCells, mesh, edgeId, holeQfAt);
-
-    weights.electronNode0 = std::clamp(0.5 + 0.5 * electronDot, 0.0, 1.0);
-    weights.electronNode1 = 1.0 - weights.electronNode0;
-    weights.holeNode1 = std::clamp(0.5 + 0.5 * holeDot, 0.0, 1.0);
-    weights.holeNode0 = 1.0 - weights.holeNode1;
-    return weights;
+    return EdgeSourceWeights::fromProjections(electronDot, holeDot);
 }
 
 } // namespace vela::detail

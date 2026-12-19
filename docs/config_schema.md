@@ -4797,6 +4797,22 @@ by voltage bisection. Launch Windows runs with the matching UCRT64 `bin` on
   `initial_state_file`; use this together with the nonlinear trace to seal
   exact parent states for failed-transition reproduction.
 
+`solver.impact_ionization.source_mapping_mode` determines the receiving
+rows for an integrated SG edge source. The finite-difference Jacobian uses
+the same distribution as the coupled residual.
+
+- `node_F_node_alpha_node_G` retains the configured carrier partition.
+  Directional weights depend on the quasi-Fermi gradients and are
+  recomputed for each perturbed carrier.
+- `edge_F_edge_alpha_edge_G_to_node` gives each endpoint half the integral.
+- `cell_F_cell_alpha_cell_G_to_node` splits the integral in proportion to
+  adjacent cell areas, then equally among each cell's vertices. The
+  Jacobian pattern includes couplings between opposite vertices across
+  the edge. If the total area is zero, the two endpoints share equally.
+
+These edge rules leave the element-edge SG/GSS-Laux profile and its
+element-vertex box weights unchanged.
+
 For deterministic avalanche-source diagnostics,
 `solver.impact_ionization.source_jacobian` accepts `local_ad`,
 `finite_difference` (default), or `frozen`. For the canonical legacy

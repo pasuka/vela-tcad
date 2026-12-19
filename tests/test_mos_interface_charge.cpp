@@ -85,6 +85,45 @@ TEST_CASE("DDAssembler: Poisson substep includes MOS interface sheet charge", "[
     REQUIRE(charged.rhs()(3) - neutral.rhs()(3) == Catch::Approx(0.0).margin(1e-30));
 }
 
+TEST_CASE("Poisson electron volume overrides leave hole dopant and transport measures intact",
+          "[interface][coupled][charge]")
+{
+    const auto mesh = makeMOSInterfaceMesh();
+    const MaterialDatabase materials;
+    auto doping = makeZeroDoping(mesh);
+    constexpr int node = 1;
+    doping.setNodeDoping(node, 1.0e16, 0.0);
+    const auto make = [&](bool overrideElectron) {
+        DDScalingSpec scaling;
+        scaling.regionResolvedInterfaceAssembly.poissonElectronTransportNodeVolume = overrideElectron;
+        return CoupledDDAssembler(mesh, materials, doping, constants::Vt_300,
+            MobilityModelConfig{}, recombinationModelConfig({"none"}), {}, {}, {}, {}, scaling);
+    };
+    const auto global = make(false);
+    const auto split = make(true);
+    CoupledDDState state;
+    state.psi = VectorXd::Zero(4);
+    state.phin = VectorXd::LinSpaced(4, -0.009, 0.01);
+    state.phip = VectorXd::LinSpaced(4, 0.006, -0.008);
+    const auto x = global.pack(state);
+    const auto before = global.poissonTermDiagnostics(x, {})[node];
+    const auto after = split.poissonTermDiagnostics(x, {})[node];
+    // Only one of the two equal triangles conducts. Its barycentric share
+    // is one third of the silicon area, independent of the mesh dual.
+    const Real share = 0.5e-12 / 3.0;
+    const Real expected = constants::q * split.electronDensity(x)(node) * share;
+    REQUIRE(expected > 0.0);
+    REQUIRE(after.electronCharge == Catch::Approx(expected).epsilon(1e-12));
+    REQUIRE(before.electronCharge > after.electronCharge);
+    REQUIRE(before.holeCharge == after.holeCharge);
+    REQUIRE(before.dopingCharge == after.dopingCharge);
+    const VectorXd delta = split.residual(x, {}) - global.residual(x, {});
+    REQUIRE(delta(node) == Catch::Approx(expected - before.electronCharge).epsilon(1e-12));
+    REQUIRE(delta.tail(8).isZero(0.0));
+    const auto jac = split.assembleJacobian(x, {});
+    REQUIRE(jac.coeff(node, 4 + node) == Catch::Approx(-expected / constants::Vt_300).epsilon(1e-12));
+}
+
 TEST_CASE("CoupledDDAssembler: Newton Poisson residual consumes fixed trap occupancy", "[interface][newton][charge]")
 {
     DeviceMesh mesh = makeMOSInterfaceMesh();

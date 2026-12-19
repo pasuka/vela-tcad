@@ -10,7 +10,6 @@
 #include "vela/core/PerformanceProfiler.h"
 #include "vela/core/PhysicalConstants.h"
 #include "vela/discretization/Bernoulli.h"
-#include "vela/discretization/ElementQfGradient.h"
 #include <optional>
 #include "vela/equation/ChargeAssembly.h"
 #include "vela/equation/EdgeAvalanche.h"
@@ -245,45 +244,12 @@ CoupledDDAssembler::CoupledDDAssembler(
     , cellEdges_(detail::buildCellEdgeMap(edgeCells_, mesh))
     , nodeEdges_(detail::buildNodeEdgeMap(mesh))
     , contactNodes_(detail::contactNodeMask(mesh))
-    , vol_(scaling.regionResolvedInterfaceAssembly
-                   .transportSignedAverageBoxNodeVolume
-          ? detail::computeScopedTransportSignedAverageBoxNodeVolumes(
-                mesh,
-                cellMaterials_,
-                scaling.regionResolvedInterfaceAssembly
-                    .transportSignedAverageBoxNodeVolumeScope)
-          : scaling.regionResolvedInterfaceAssembly.transportNodeVolume
-                ? detail::computeTransportNodeVolumes(mesh, cellMaterials_)
-                : detail::computeNodeVolumes(mesh))
+    , vol_(detail::continuityNodeVolumes(mesh, cellMaterials_, scaling.regionResolvedInterfaceAssembly))
     , srhVol_(detail::computeSrhNodeVolumes(mesh, cellMaterials_, vol_, scaling.regionResolvedInterfaceAssembly))
-    , poissonElectronVol_(
-          scaling.regionResolvedInterfaceAssembly.poissonChargeNodeVolume == "signed_transport"
-              ? detail::computeTransportSignedAverageBoxNodeVolumes(mesh, cellMaterials_)
-              : scaling.regionResolvedInterfaceAssembly
-                  .poissonElectronTransportNodeVolume
-              ? detail::computeTransportNodeVolumes(mesh, cellMaterials_)
-              : scaling.poissonChargeVolumePolicy == PoissonChargeVolumePolicy::Global
-                  ? vol_ : detail::computePoissonChargeVolumes(mesh, cellMaterials_, scaling.poissonChargeVolumePolicy))
-    , poissonHoleVol_(
-          scaling.regionResolvedInterfaceAssembly.poissonChargeNodeVolume == "signed_transport"
-              ? detail::computeTransportSignedAverageBoxNodeVolumes(mesh, cellMaterials_)
-              : scaling.regionResolvedInterfaceAssembly
-                  .poissonHoleTransportNodeVolume
-              ? detail::computeTransportNodeVolumes(mesh, cellMaterials_)
-              : scaling.poissonChargeVolumePolicy == PoissonChargeVolumePolicy::Global
-                  ? vol_ : detail::computePoissonChargeVolumes(mesh, cellMaterials_, scaling.poissonChargeVolumePolicy))
-    , poissonDopantVol_(
-          scaling.regionResolvedInterfaceAssembly.poissonChargeNodeVolume == "signed_transport"
-              ? detail::computeTransportSignedAverageBoxNodeVolumes(mesh, cellMaterials_)
-              : scaling.regionResolvedInterfaceAssembly
-                  .poissonDopantTransportNodeVolume
-              ? detail::computeTransportNodeVolumes(mesh, cellMaterials_)
-              : scaling.poissonChargeVolumePolicy == PoissonChargeVolumePolicy::Global
-                  ? vol_ : detail::computePoissonChargeVolumes(mesh, cellMaterials_, scaling.poissonChargeVolumePolicy))
+    , poissonVolumes_(detail::coupledChargeVolumes(mesh, cellMaterials_, vol_,
+          scaling.regionResolvedInterfaceAssembly, scaling.poissonChargeVolumePolicy))
     , couple_(detail::computeEffectiveTransportEdgeCouplings(
           mesh, edgeCells_, cellMaterials_, scaling.regionResolvedInterfaceAssembly))
-    , poissonChargeVol_(detail::computePoissonChargeVolumes(
-          mesh, cellMaterials_, scaling.poissonChargeVolumePolicy))
     , poissonCouple_(detail::computeEdgeCouplings(mesh))
     , fixedInterfaceChargeRhs_(detail::computeFixedAndInterfaceChargeRhs(
           mesh,
@@ -317,11 +283,14 @@ CoupledDDAssembler::CoupledDDAssembler(
         throw std::invalid_argument(
             "Effective-potential SG requires integral Fermi statistics and disables standard DD impact ionization.");
     recombinationNodes_=detail::recombinationNodeMask(mesh_,cellMaterials_,recombinationConfig.activeMaterials);
-    recombinationVol_=detail::recombinationNodeVolumes(mesh_,cellMaterials_,recombinationConfig.volumePolicy);
-    if (recombinationConfig.volumePolicy == "legacy_node")
+    if (recombinationConfig.volumePolicy == "legacy_node") {
         recombinationVol_ = srhVol_;
-    else if (scaling_.regionResolvedInterfaceAssembly.srhSignedTransportVolumeFraction != 0.0)
-        throw std::invalid_argument("Material source volumes cannot be combined with signed SRH interpolation");
+    } else {
+        if (scaling_.regionResolvedInterfaceAssembly.srhSignedTransportVolumeFraction != 0.0)
+            throw std::invalid_argument("Material source volumes cannot be combined with signed SRH interpolation");
+        recombinationVol_ = detail::recombinationNodeVolumes(
+            mesh_, cellMaterials_, recombinationConfig.volumePolicy);
+    }
     for (const auto& cell:mesh_.cells()) {
         if (cellMaterials_[cell.id].intrinsic_reference_potential_V==0.) continue;
         if (electronQuantumPotentialConfig_.enabled)
@@ -657,14 +626,10 @@ VectorXd CoupledDDAssembler::residualImpl(
               recombination_.bandToBand(), scaling_.unitSystem, mesh_,
               cellMaterials_, psi, fieldFactor)
         : std::vector<Real>{};
-    const bool qfMobility = qfMobilityEnabled_;
-    const bool elementQfCurrent =
-        mobilityConfig_.carrierCurrentDiscretization ==
-            "element_qf_gradient";
+    const bool elementQfCurrent = fields.usesElementCurrent();
     const Real chargeAreaFactor = scaling_.enabled ? scaling_.chargeAreaFactor : 1.0;
-    const Real sourceIntegralFactor = scaling_.enabled
-        ? scaling_.unitSystem.continuitySourceIntegralFactor()
-        : 1.0;
+    const detail::ContinuityIntegration integration(scaling_);
+    const Real sourceIntegralFactor = integration.factor;
     const bool sgCurrentAvalanche = avalanche.edgeCurrent;
     std::vector<Real> sgAvalancheSourceIntegrals;
     if (sgCurrentAvalanche) {
@@ -759,11 +724,6 @@ VectorXd CoupledDDAssembler::residualImpl(
             addCompensated(wellSource, wellSourceCompensation, value);
     };
 
-    const auto& edgeCells = edgeCells_;
-    const auto& poissonChargeVol = poissonChargeVol_;
-    const auto& couple = couple_;
-    const auto& poissonCouple = poissonCouple_;
-
     const auto evaluateResidualEdge = [&](Index ordinal, const auto& addEdge,
                                           const auto& markElectron, const auto& markHole) {
         const Index e = audit && !audit->edgeOrder.empty() ? audit->edgeOrder[ordinal] : ordinal;
@@ -777,7 +737,6 @@ VectorXd CoupledDDAssembler::residualImpl(
         const int wellOrientation = terminalWell
             ? int((*terminalWell)[i]) - int((*terminalWell)[j]) : 0;
         const auto values = fields.edge(e);
-        const ContinuityEdge transport{*this, edgeKernel, x, potentialScale, values.psi};
 
         // The existing kernel uses a strict length guard. Preserve the generic
         // residual's inclusive endpoint at exactly 1e-30 coordinate units.
@@ -790,35 +749,18 @@ VectorXd CoupledDDAssembler::residualImpl(
 
         if (elementQfCurrent)
             return;
-        const Real mun = frozenTransportMobility
-            ? substitution->electronEdgeMobility(static_cast<int>(e))
-            : fields.mobility(e, CarrierType::Electron, values);
-        if (mun > 0.0) {
-            markElectron(i, j);
-
-            const Real coef = mun * Vt_ * fieldFactor * couple[e] / h;
-            const Real nFlux = transport.flux(CarrierType::Electron,
-                values.electronRelative, values.phin, {n(i), n(j)}, values.electronDrop, coef);
-            addEdge(phinOffset() + i, nFlux);
-            addEdge(phinOffset() + j, -(nFlux));
-            if (wellOrientation)
-                addCompensated(wellFlux[0], wellFluxCompensation[0], wellOrientation * nFlux);
-        }
-
-        const Real mup = frozenTransportMobility
-            ? substitution->holeEdgeMobility(static_cast<int>(e))
-            : fields.mobility(e, CarrierType::Hole, values);
-        if (mup > 0.0) {
-            markHole(i, j);
-
-            const Real coef = mup * Vt_ * fieldFactor * couple[e] / h;
-            const Real pFlux = transport.flux(CarrierType::Hole,
-                values.holeRelative, values.phip, {p(i), p(j)}, values.holeDrop, coef);
-            addEdge(phipOffset() + i, pFlux);
-            addEdge(phipOffset() + j, -(pFlux));
-            if (wellOrientation)
-                addCompensated(wellFlux[1], wellFluxCompensation[1], wellOrientation * pFlux);
-        }
+        fields.emitEdgeFlux(e, x, values, frozenTransportMobility ? substitution : nullptr,
+            [&](bool electron, Real flux) {
+                if (electron) markElectron(i, j);
+                else markHole(i, j);
+                const int offset = electron ? phinOffset() : phipOffset();
+                addEdge(offset + i, flux);
+                addEdge(offset + j, -flux);
+                if (wellOrientation) {
+                    const int k = electron ? 0 : 1;
+                    addCompensated(wellFlux[k], wellFluxCompensation[k], wellOrientation * flux);
+                }
+            });
     };
     const auto markElectron = [&](int i, int j) {
         hasElectronContribution[static_cast<std::size_t>(i)] = true;
@@ -866,84 +808,14 @@ VectorXd CoupledDDAssembler::residualImpl(
     }
 
     if (elementQfCurrent) {
-        for (Index cellId = 0; cellId < mesh_.numCells(); ++cellId) {
-            const Cell& cell = mesh_.getCell(cellId);
-            if (cell.type != CellType::Tri3 || cell.node_ids.size() != 3 ||
-                !detail::isTransportMaterial(cellMaterials_[cellId])) {
-                continue;
+        fields.emitElementFlux([&](int node, bool electron, Real flux) {
+            add((electron ? phinOffset() : phipOffset()) + node, flux);
+            (electron ? hasElectronContribution : hasHoleContribution)[node] = true;
+            if (terminalWell && (*terminalWell)[node]) {
+                const int k = electron ? 0 : 1;
+                addCompensated(wellFlux[k], wellFluxCompensation[k], flux);
             }
-
-            bool electronGradientValid = false;
-            bool holeGradientValid = false;
-            Real electronArea = 0.0;
-            Real holeArea = 0.0;
-            const Point2 electronGradient = detail::cellScalarGradient(
-                mesh_, cell,
-                [&](Index node) { return phinPhysical(static_cast<int>(node)); },
-                electronGradientValid, electronArea);
-            const Point2 holeGradient = detail::cellScalarGradient(
-                mesh_, cell,
-                [&](Index node) { return phipPhysical(static_cast<int>(node)); },
-                holeGradientValid, holeArea);
-            if (!electronGradientValid || !holeGradientValid)
-                continue;
-
-            Real averageElectronDensity = 0.0;
-            Real averageHoleDensity = 0.0;
-            Real mobilityDoping = 0.0;
-            for (const Index node : cell.node_ids) {
-                averageElectronDensity += n(static_cast<int>(node));
-                averageHoleDensity += p(static_cast<int>(node));
-                mobilityDoping += mobilityDopingBasis_ == MobilityDopingBasis::TotalImpurity
-                    ? doping_.totalImpurity(node) : doping_.netDoping(node);
-            }
-            averageElectronDensity /= 3.0;
-            averageHoleDensity /= 3.0;
-            mobilityDoping /= 3.0;
-            if (mobilityDopingBasis_ ==
-                MobilityDopingBasis::CellReconstructedTotalImpurity) {
-                mobilityDoping = detail::cellAverageTotalImpurity(
-                    mesh_, doping_, cellId);
-            }
-            const Real electricField = detail::cellScalarGradient(
-                mesh_, cell,
-                [&](Index node) { return psi(static_cast<int>(node)); },
-                electronGradientValid, electronArea).norm() * fieldFactor;
-            const Real electronDrive = qfMobility
-                ? electronGradient.norm() * fieldFactor : electricField;
-            const Real holeDrive = qfMobility
-                ? holeGradient.norm() * fieldFactor : electricField;
-            const Material& material = cellMaterials_[cellId];
-            const Real mun = mobility_->electronMobility(
-                material, mobilityDoping, averageElectronDensity,
-                averageHoleDensity, electronDrive);
-            const Real mup = mobility_->holeMobility(
-                material, mobilityDoping, averageElectronDensity,
-                averageHoleDensity, holeDrive);
-            const auto current = elementQfGradientCellCurrent(
-                mesh_, cell,
-                [&](Index node) { return phinPhysical(static_cast<int>(node)); },
-                [&](Index node) { return phipPhysical(static_cast<int>(node)); },
-                [&](Index node) { return n(static_cast<int>(node)); },
-                [&](Index node) { return p(static_cast<int>(node)); },
-                mun, mup, fieldFactor);
-            if (!current.valid)
-                continue;
-            for (int local = 0; local < 3; ++local) {
-                const int node = static_cast<int>(
-                    cell.node_ids[static_cast<std::size_t>(local)]);
-                if (mun > 0.0) {
-                    { r(phinOffset() + node) +=
-                        current.electronResidual[static_cast<std::size_t>(local)]; experimental::ResidualAuditScope::operation(phinOffset() + node, '+', [&]() -> Real { return current.electronResidual[static_cast<std::size_t>(local)]; }); }
-                    hasElectronContribution[static_cast<std::size_t>(node)] = true;
-                }
-                if (mup > 0.0) {
-                    { r(phipOffset() + node) +=
-                        current.holeResidual[static_cast<std::size_t>(local)]; experimental::ResidualAuditScope::operation(phipOffset() + node, '+', [&]() -> Real { return current.holeResidual[static_cast<std::size_t>(local)]; }); }
-                    hasHoleContribution[static_cast<std::size_t>(node)] = true;
-                }
-            }
-        }
+        });
     }
 
     for (Index i = 0; i < Nidx; ++i) {
@@ -951,38 +823,29 @@ VectorXd CoupledDDAssembler::residualImpl(
         // Diagnostic charge-term volume splits are deliberately confined to
         // Poisson. All continuity/source and transport assembly retains the
         // production node volume.
-        add(psiOffset() + ii, -constants::q * p(ii) * poissonHoleVol_[i] * chargeAreaFactor);
-        const Real dopingCharge = doping_.hasDecimalNodeDoping()
-            ? static_cast<Real>(-constants::arithmeticConstants<ArithmeticReal>().q *
-                                doping_.netDopingForAssembly(i) * poissonDopantVol_[i] * chargeAreaFactor)
-            : -constants::q * doping_.netDoping(i) * poissonDopantVol_[i] * chargeAreaFactor;
-        add(psiOffset() + ii, dopingCharge);
-        add(psiOffset() + ii, constants::q * n(ii) * poissonElectronVol_[i] * chargeAreaFactor);
+        add(psiOffset() + ii, poissonVolumes_[i].holeCharge(p(ii), chargeAreaFactor));
+        add(psiOffset() + ii, detail::dopantIntegral(poissonVolumes_[i], doping_, i, chargeAreaFactor));
+        add(psiOffset() + ii, poissonVolumes_[i].electronCharge(n(ii), chargeAreaFactor));
 
         const Real ni = bands_.ni[i];
         if (ni <= 0.0)
             continue;
 
+        const auto addPair = [&](Real value) {
+            add(phinOffset() + ii, value);
+            add(phipOffset() + ii, value);
+            addWellSource(i, value);
+            hasElectronContribution[i] = hasHoleContribution[i] = true;
+        };
         if (recombination_.srhEnabled() || recombination_.augerEnabled()) {
             const Real R = fields.recombination(i);
-            if (R != 0.0) {
-                add(phinOffset() + ii, R * recombinationVol_[i] * sourceIntegralFactor);
-                add(phipOffset() + ii, R * recombinationVol_[i] * sourceIntegralFactor);
-                addWellSource(i, R * recombinationVol_[i] * sourceIntegralFactor);
-                hasElectronContribution[static_cast<std::size_t>(ii)] = true;
-                hasHoleContribution[static_cast<std::size_t>(ii)] = true;
-            }
+            if (R != 0.0)
+                addPair(integration.nodal(R, recombinationVol_[i]));
         }
-
         if (recombination_.bandToBandEnabled()) {
-            const Real source = bandToBandSourceIntegrals[i] * sourceIntegralFactor;
-            if (source != 0.0) {
-                add(phinOffset() + ii, -(source));
-                add(phipOffset() + ii, -(source));
-                addWellSource(i, -source);
-                hasElectronContribution[static_cast<std::size_t>(ii)] = true;
-                hasHoleContribution[static_cast<std::size_t>(ii)] = true;
-            }
+            const Real source = integration.integrated(bandToBandSourceIntegrals[i]);
+            if (source != 0.0)
+                addPair(-source);
         }
 
         if (nonlocal) {
@@ -999,23 +862,13 @@ VectorXd CoupledDDAssembler::residualImpl(
         }
 
         if (impactIonizationCoupled_ && sgCurrentAvalanche) {
-            const Real source = sgAvalancheSourceIntegrals[i] * sourceIntegralFactor;
-            if (source != 0.0) {
-                add(phinOffset() + ii, -(source));
-                add(phipOffset() + ii, -(source));
-                addWellSource(i, -source);
-                hasElectronContribution[static_cast<std::size_t>(ii)] = true;
-                hasHoleContribution[static_cast<std::size_t>(ii)] = true;
-            }
+            const Real source = integration.integrated(sgAvalancheSourceIntegrals[i]);
+            if (source != 0.0)
+                addPair(-source);
         } else if (impactIonizationCoupled_) {
             const Real G = fields.avalanche(i, avalanche);
-            if (G != 0.0) {
-                add(phinOffset() + ii, -(G * vol_[i] * sourceIntegralFactor));
-                add(phipOffset() + ii, -(G * vol_[i] * sourceIntegralFactor));
-                addWellSource(i, -(G * vol_[i] * sourceIntegralFactor));
-                hasElectronContribution[static_cast<std::size_t>(ii)] = true;
-                hasHoleContribution[static_cast<std::size_t>(ii)] = true;
-            }
+            if (G != 0.0)
+                addPair(-integration.nodal(G, vol_[i]));
         }
     }
 
@@ -1036,14 +889,9 @@ VectorXd CoupledDDAssembler::residualImpl(
     // native line-flux units as the SG edge terms (it is one in both public
     // unit systems, but keeping the expression documents the dimensional
     // contract).
-    const Real thermionicSurfaceFactor = scaling_.enabled
-        ? scaling_.unitSystem.velocityMPerSPerInternal()
-            * scaling_.unitSystem.concentrationM3PerInternal()
-            / scaling_.unitSystem.currentDensityAM2PerInternal()
-        : 1.0;
     for (const auto& [node, boundary] : bcs.thermionic) {
         const int ii = static_cast<int>(node);
-        const Real measureFactor = boundary.boundaryMeasure * thermionicSurfaceFactor;
+        const Real measureFactor = boundary.boundaryMeasure * integration.surface;
         add(phinOffset() + ii, boundary.electronVelocity
             * (n(ii) - boundary.electronEquilibriumDensity) * measureFactor);
         add(phipOffset() + ii, boundary.holeVelocity
@@ -1167,7 +1015,7 @@ poisson_precision::Model CoupledDDAssembler::poissonArithmeticModel(
     poisson_precision::Model model;model.nodes.reserve(N);
     for(int i=0;i<N;++i)model.nodes.push_back({x(i)*potentialScale,n(i),p(i),x(i),x(N+i),x(2*N+i),potentialScale,
         electronQuasiFermiReferenceAt(i),holeQuasiFermiReferenceAt(i),bands_.niElectron[i],bands_.niHole[i],Vt_,
-        doping_.netDoping(i),poissonElectronVol_[i],poissonHoleVol_[i],poissonDopantVol_[i],constants::q,
+        doping_.netDoping(i),poissonVolumes_[i].electron,poissonVolumes_[i].hole,poissonVolumes_[i].dopant,constants::q,
         chargeAreaFactor,scaling_.enabled?scaling_.permittivityReference_F_per_m*scaling_.V0:1.,fixedInterfaceChargeRhs_(i)});
     model.edges.reserve(mesh_.numEdges());
     for(Index e=0;e<mesh_.numEdges();++e) {

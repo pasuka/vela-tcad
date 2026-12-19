@@ -13,6 +13,7 @@
 #include "vela/solver/NewtonSolver.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -1752,6 +1753,117 @@ static std::vector<Real> readVtkScalar(const std::filesystem::path& path,
     }
     FAIL("missing VTK scalar " << name);
     return {};
+}
+
+TEST_CASE("Edge generation conserves nonzero local and global source integrals",
+          "[impact][mapping][conservation]")
+{
+    const auto mesh = makePNMesh(false);
+    const auto cells = detail::buildEdgeCellMap(mesh);
+    for (const std::string mode : {"node_F_node_alpha_node_G",
+                                   "edge_F_edge_alpha_edge_G_to_node",
+                                   "cell_F_cell_alpha_cell_G_to_node"}) {
+        CAPTURE(mode);
+        ImpactIonizationModelConfig config;
+        config.sourceMappingMode = mode;
+        std::vector<Real> accumulated(mesh.numNodes());
+        Real total = 0;
+        for (Index e = 0; e < mesh.numEdges(); ++e) {
+            const auto& edge = mesh.getEdge(e);
+            detail::SgEdgeCurrentAvalancheSourceRecord record;
+            record.edgeId = e;
+            record.node0 = edge.n0;
+            record.node1 = edge.n1;
+            const Real integral = (1.0 + e) * 1.3e-19;
+            std::vector<Real> local(mesh.numNodes());
+            for (auto* target : {&local, &accumulated})
+                detail::addMappedEdgeSourceToNodes(config, *target, cells, mesh, record,
+                                                   0.2 * integral, 0.8 * integral, integral);
+            const Real mapped = std::accumulate(local.begin(), local.end(), Real{0});
+            CHECK(std::abs(mapped / integral - 1) <= 1e-12);
+            total += integral;
+        }
+        REQUIRE(total > 0);
+        const Real global = std::accumulate(accumulated.begin(), accumulated.end(), Real{0});
+        CHECK(std::abs(global / total - 1) <= 1e-12);
+    }
+}
+
+TEST_CASE("Mapped SG avalanche residuals and Jacobians use the same source support",
+          "[impact][mapping][newton]")
+{
+    const std::string mapping = GENERATE("node_F_node_alpha_node_G",
+        "edge_F_edge_alpha_edge_G_to_node", "cell_F_cell_alpha_cell_G_to_node");
+    CAPTURE(mapping);
+    // The shared edge has two triangles of unequal area. Neither opposite
+    // vertex is an endpoint of that edge. Reverse numbering and mirror x.
+    VectorXd reference;
+    for (bool reverse : {false, true}) {
+        DeviceMesh mesh;
+        const auto id = [reverse](Index i) -> Index { return reverse ? 3 - i : i; };
+        const std::array<Point2, 4> points{
+            Point2{0,0}, Point2{1,0}, Point2{0.35,1.1}, Point2{0.6,-0.8}};
+        CoupledDDState state;
+        state.psi.resize(4);
+        state.phin.resize(4);
+        state.phip.resize(4);
+        VectorXd direction(12);
+        for (Index i = 0; i < 4; ++i) {
+            const auto& v = points[id(i)];
+            mesh.addNode({i, (reverse ? -1 : 1) * v.x() * 1e-6, v.y() * 1e-6});
+            state.psi[i] = 0.028 * v.x() + 0.012 * v.y();
+            state.phin[i] = -0.018 * v.x() + 0.013 * v.y();
+            state.phip[i] = 0.011 * v.x() + 0.017 * v.y();
+            direction[i] = v.y() - 0.4;
+            direction[4+i] = 0.2 + v.x() * v.y();
+            direction[8+i] = 0.3 * v.y() - v.x();
+        }
+        mesh.addCell({0, CellType::Tri3, 0, {id(reverse ? 1 : 0), id(reverse ? 0 : 1), id(2)}});
+        mesh.addCell({1, CellType::Tri3, 0, {id(reverse ? 0 : 1), id(reverse ? 1 : 0), id(3)}});
+        mesh.addRegion({0, "body", "Si", {0,1}});
+        mesh.buildEdges();
+        MaterialDatabase materials;
+        DopingModel doping(mesh.numNodes());
+        const auto mobility = mobilityModelConfig("constant");
+        const auto recombination = recombinationModelConfig({"none"});
+        ImpactIonizationModelConfig impact;
+        impact.model = "selberherr";
+        impact.drivingForce = "electric_field";
+        impact.generation = "current_density";
+        impact.currentApproximation = "density_gradient";
+        impact.edgeSourcePartition = "qf_gradient";
+        impact.sourceMappingMode = mapping;
+        impact.electronA = 1.1e7;
+        impact.holeA = 0.8e7;
+        impact.electronB = impact.holeB = 1.0e3;
+        const CoupledDDAssembler bulk(mesh, materials, doping, 0.025852, mobility, recombination);
+        const CoupledDDAssembler coupled(mesh, materials, doping, 0.025852, mobility,
+                                        recombination, BandgapNarrowingConfig{}, impact);
+        const CoupledDDBoundaryConditions bc;
+        const VectorXd x = coupled.pack(state);
+        // Subtract the identical transport terms so they cannot mask an
+        // incorrect generation derivative or dominate its normalization.
+        const auto source = [&](const VectorXd& y) -> VectorXd {
+            return coupled.residual(y, bc) - bulk.residual(y, bc);
+        };
+        const VectorXd base = source(x);
+        REQUIRE(base.segment(4, 4).norm() > 0);
+        CHECK((base.segment(4, 4) - base.tail(4)).norm() <= 1e-12 * base.tail(4).norm());
+        if (!reverse) {
+            reference = base;
+        } else {
+            for (Index i = 0; i < 4; ++i)
+                CHECK(base[4+i] == Catch::Approx(reference[4+id(i)]).epsilon(1e-12));
+        }
+        const Real h = 1.0e-7;
+        const VectorXd fd = (source(x + h * direction) - source(x - h * direction)) / (2*h);
+        const VectorXd tangent = (coupled.assembleJacobian(x, bc) -
+                                  bulk.assembleJacobian(x, bc)) * direction;
+        REQUIRE(fd.norm() > 0);
+        const Real error = (tangent - fd).norm() / fd.norm();
+        CAPTURE(reverse, error);
+        CHECK(error <= 1.0e-5);
+    }
 }
 
 TEST_CASE("Avalanche source mapping modes preserve total source while changing node support",

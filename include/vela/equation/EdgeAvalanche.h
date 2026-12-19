@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vela/equation/ElementAvalanche.h"
+#include "vela/discretization/EdgeSource.h"
 #include "vela/core/PopulationDomainError.h"
 #include "vela/core/PhysicalConstants.h"
 #include "vela/physics/CarrierStatistics.h"
@@ -639,18 +640,15 @@ inline std::vector<SgEdgeCurrentAvalancheSourceRecord> sgEdgeCurrentAvalancheSou
                 electronQfGradientCache,
                 holeQfGradientCache);
         }
-        record.electronNode0SourceIntegral =
-            weights.electronNode0 * record.electronSourceIntegral;
-        record.electronNode1SourceIntegral =
-            weights.electronNode1 * record.electronSourceIntegral;
-        record.holeNode0SourceIntegral =
-            weights.holeNode0 * record.holeSourceIntegral;
-        record.holeNode1SourceIntegral =
-            weights.holeNode1 * record.holeSourceIntegral;
-        record.node0SourceIntegral =
-            record.electronNode0SourceIntegral + record.holeNode0SourceIntegral;
-        record.node1SourceIntegral =
-            record.electronNode1SourceIntegral + record.holeNode1SourceIntegral;
+        EdgeSourceShares shares;
+        shares.setElectron(record.electronSourceIntegral, weights);
+        shares.setHole(record.holeSourceIntegral, weights);
+        record.electronNode0SourceIntegral = shares.electronNode0;
+        record.electronNode1SourceIntegral = shares.electronNode1;
+        record.holeNode0SourceIntegral = shares.holeNode0;
+        record.holeNode1SourceIntegral = shares.holeNode1;
+        record.node0SourceIntegral = shares.node0();
+        record.node1SourceIntegral = shares.node1();
         records.push_back(record);
     }
     if (config.sourceMappingMode == "nodal_eparallel_p1") {
@@ -754,32 +752,11 @@ inline void addCellMappedEdgeSourceToNodes(
     const SgEdgeCurrentAvalancheSourceRecord& record,
     Real                                     sourceIntegral)
 {
-    if (record.edgeId >= edgeCells.size() || sourceIntegral == 0.0)
-        return;
-    const auto& cells = edgeCells[record.edgeId];
-    Real areaSum = 0.0;
-    for (Index cellId : cells) {
-        if (cellId < mesh.numCells())
-            areaSum += triangleArea(mesh, mesh.getCell(cellId));
-    }
-    if (areaSum <= 0.0) {
-        if (record.node0 < target.size()) target[record.node0] += 0.5 * sourceIntegral;
-        if (record.node1 < target.size()) target[record.node1] += 0.5 * sourceIntegral;
-        return;
-    }
-    for (Index cellId : cells) {
-        if (cellId >= mesh.numCells())
-            continue;
-        const Cell& cell = mesh.getCell(cellId);
-        if (cell.node_ids.empty())
-            continue;
-        const Real cellShare = sourceIntegral * triangleArea(mesh, cell) / areaSum;
-        const Real nodeShare = cellShare / static_cast<Real>(cell.node_ids.size());
-        for (Index nodeId : cell.node_ids) {
-            if (nodeId < target.size())
-                target[nodeId] += nodeShare;
-        }
-    }
+    if (record.edgeId >= edgeCells.size()) return;
+    distributeCellSource(mesh, edgeCells[record.edgeId], record.node0, record.node1,
+                         sourceIntegral, triangleArea, [&](Index node, Real share) {
+        if (node < target.size()) target[node] += share;
+    });
 }
 
 inline void addMappedEdgeSourceToNodes(
@@ -792,11 +769,12 @@ inline void addMappedEdgeSourceToNodes(
     Real                                     node1DirectionalSource,
     Real                                     sourceIntegral)
 {
-    if (config.sourceMappingMode == "cell_F_cell_alpha_cell_G_to_node") {
+    const auto support = edgeSourceSupport(config.sourceMappingMode);
+    if (support == EdgeSourceSupport::AdjacentCells) {
         addCellMappedEdgeSourceToNodes(target, edgeCells, mesh, record, sourceIntegral);
         return;
     }
-    if (config.sourceMappingMode == "edge_F_edge_alpha_edge_G_to_node") {
+    if (support == EdgeSourceSupport::EqualEndpoints) {
         if (record.node0 < target.size()) target[record.node0] += 0.5 * sourceIntegral;
         if (record.node1 < target.size()) target[record.node1] += 0.5 * sourceIntegral;
         return;

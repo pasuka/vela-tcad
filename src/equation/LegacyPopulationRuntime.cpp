@@ -228,8 +228,8 @@ struct LegacyPopulationRuntime::Impl {
         for (int i=0;i<count;++i) {
             if (b.psi.contains(i)) entries.emplace_back(i,i,1.);
             else if (owner.bands_.ni[i]>0.) {
-                entries.emplace_back(i,count+i,constants::q*owner.poissonElectronVol_[i]*area/rowScale);
-                entries.emplace_back(i,2*count+i,-constants::q*owner.poissonHoleVol_[i]*area/rowScale);
+                entries.emplace_back(i,count+i,constants::q*owner.poissonVolumes_[i].electron*area/rowScale);
+                entries.emplace_back(i,2*count+i,-constants::q*owner.poissonVolumes_[i].hole*area/rowScale);
             }
         }
     }

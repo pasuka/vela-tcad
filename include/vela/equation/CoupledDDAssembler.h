@@ -896,10 +896,7 @@ private:
         nodalCurrentReconstructionKernels_;
     std::vector<Real> vol_;
     std::vector<Real> srhVol_;
-    std::vector<Real> poissonElectronVol_;
-    std::vector<Real> poissonHoleVol_;
-    std::vector<Real> poissonDopantVol_;
-    std::vector<Real> poissonChargeVol_;
+    std::vector<PoissonNodeVolumes> poissonVolumes_;
     std::vector<Real> poissonCouple_;
     std::vector<Real> couple_;
     VectorXd fixedInterfaceChargeRhs_;
