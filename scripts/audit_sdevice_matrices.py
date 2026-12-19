@@ -15,12 +15,30 @@ from compare_sdevice_baselines import resolve_bindings
 from sdevice_baseline import digest, read
 
 
+# Preserve only numerical controls. Paths and library selection belong to the
+# host running the replay.
+THREAD_CONTROLS = ("VELA_LINEAR_THREADS", "MKL_THREADING_LAYER", "MKL_CBWR", "MKL_DYNAMIC", "OMP_DYNAMIC")
+REPLAY_CONTROLS = (*THREAD_CONTROLS, "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")
+
+
 def verify(directory):
     """Check matrix structure and normwise backward error without rounding long doubles to float."""
     info = read(directory / "sample.json")
     n = info["rows"]
     if info["mantissa_bits"] not in (53, 64, 113) or n <= 0 or info["coordinates"] != "linear_solver_input" or not info["backend"]:
         raise ValueError("invalid linear system metadata")
+    # Older archived samples only describe the input coordinates. Never
+    # infer a wider solve from a stage label (mixed stages are legal).
+    if "precision_mode" in info or "backend_mantissa_bits" in info:
+        bits = info["mantissa_bits"]
+        working = info.get("backend_mantissa_bits")
+        promoted = info["backend"] in ("sparselu_long_double", "sparselu_eliminated_long_double")
+        extended = info["backend"] == "extended_sparselu"
+        if (type(working) is not int or working not in (53, 64, 113)
+                or info.get("precision_mode") != ("promoted" if promoted else "native")
+                or (working <= bits if promoted else working != bits)
+                or (bits <= 53 if extended else bits != 53)):
+            raise ValueError("inconsistent backend precision")
     with localcontext() as context:
         context.prec = 50
         with (directory / "vectors.csv").open(newline="", encoding="ascii") as stream:
@@ -32,7 +50,9 @@ def verify(directory):
             raise ValueError("invalid vectors")
         rhs, x = zip(*vectors)
         defect = [-b for b in rhs]
+        component_scale = list(map(abs, rhs))
         row_sum = [Decimal(0)] * n
+        populated_columns = bytearray(n)
         with (directory / "matrix.mtx").open(encoding="ascii") as stream:
             if stream.readline().strip() != "%%MatrixMarket matrix coordinate real general":
                 raise ValueError("invalid Matrix Market header")
@@ -47,13 +67,25 @@ def verify(directory):
                     raise ValueError("invalid or duplicate matrix entry")
                 previous = j, i
                 count += 1
-                defect[i-1] += a * x[j-1]
+                product = a * x[j-1]
+                defect[i-1] += product
+                component_scale[i-1] += abs(product)
                 row_sum[i-1] += abs(a)
-        if count != info["nnz"] or not all(row_sum):
-            raise ValueError("missing entries or empty row")
+                if a:
+                    populated_columns[j-1] = 1
+        if count != info["nnz"] or not all(row_sum) or not all(populated_columns):
+            raise ValueError("missing entries or empty row or column")
         scale = max(row_sum) * max(map(abs, x)) + max(map(abs, rhs))
-        error = max(map(abs, defect)) / scale if scale else Decimal(0)
-        return {**info, "backward_error": str(error), "matrix": digest(directory / "matrix.mtx"),
+        absolute = max(map(abs, defect))
+        error = absolute / scale if scale else Decimal(0)
+        # Report separately: row-wise cancellation can be hidden by the
+        # largest coefficient elsewhere in a coupled device matrix.
+        component = [abs(r) / s if s else Decimal(0)
+                     for r, s in zip(defect, component_scale)]
+        worst = max(range(n), key=component.__getitem__)
+        return {**info, "backward_error": str(error), "absolute_residual_inf": str(absolute),
+                "componentwise_backward_error": str(component[worst]), "worst_row_1based": worst+1,
+                "matrix": digest(directory / "matrix.mtx"),
                 "vectors": digest(directory / "vectors.csv")}
 
 
@@ -119,7 +151,7 @@ def replay(path, build, output):
     settings = root / "numerical_environment.json"
     if settings.is_file():
         recorded = read(settings)
-        for name in ("VELA_LINEAR_THREADS", "MKL_THREADING_LAYER", "MKL_CBWR", "MKL_DYNAMIC", "OMP_DYNAMIC"):
+        for name in THREAD_CONTROLS:
             if recorded.get(name) is None:
                 env.pop(name, None)
             else:
@@ -139,9 +171,12 @@ def replay(path, build, output):
         if result.returncode or '"linear_system_sample":true' not in result.stdout:
             raise RuntimeError((result.stderr or result.stdout)[-700:] or f"exit {result.returncode}")
     sample = verify(output)
+    if "precision_mode" not in sample:
+        raise ValueError("missing backend precision in replay")
     if sample["rows"] < minimum:
         raise ValueError("sample smaller than requested")
     return {**sample, "kind": stage["kind"], "min_rows": minimum,
+            "replay_environment": {name: env.get(name) for name in REPLAY_CONTROLS},
             "effective_deck": stage.get("bound_deck_sha256", stage["deck_sha256"]),
             "stage": stage["index"], "stage_precision": precision, "nodes": nodes,
             "method": config["solver"]["method"], "deck_sha256": stage["deck_sha256"],
@@ -177,6 +212,10 @@ def run(args):
             if args.reference:
                 fields = ("stage", "kind", "min_rows", "effective_deck", "stage_precision", "method", "backend", "mantissa_bits", "coordinates",
                           "nodes", "rows", "nnz", "matrix", "vectors", "input_hashes")
+                if "precision_mode" in reference[key] or "backend_mantissa_bits" in reference[key]:
+                    fields += ("precision_mode", "backend_mantissa_bits")
+                if "replay_environment" in reference[key]:
+                    fields += ("replay_environment",)
                 differences = [k for k in fields if reference[key][k] != row[k]]
                 if differences:
                     raise ValueError(f"sample mismatch: {differences}")

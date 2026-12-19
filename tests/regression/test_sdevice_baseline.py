@@ -13,6 +13,44 @@ from compare_sdevice_states import compare as compare_states, compare_recordings
 
 
 class RecordingTests(unittest.TestCase):
+    def test_replay_environment_preserves_thread_layer_and_unset_controls(self):
+        from audit_sdevice_matrices import REPLAY_CONTROLS
+        from replay_sdevice_matrices import replay_environment
+        from unittest.mock import patch
+        import os
+        controls = dict.fromkeys(REPLAY_CONTROLS)
+        controls.update(MKL_THREADING_LAYER="SEQUENTIAL", VELA_LINEAR_THREADS="1")
+        with patch.dict(os.environ, {"MKL_DYNAMIC": "TRUE", "MKL_THREADING_LAYER": "GNU"}):
+            env = replay_environment(dict(replay_environment=controls))
+            self.assertEqual(env["MKL_THREADING_LAYER"], "SEQUENTIAL")
+            self.assertEqual(env["VELA_LINEAR_THREADS"], "1")
+            self.assertNotIn("MKL_DYNAMIC", env)
+            self.assertEqual(os.environ["MKL_THREADING_LAYER"], "GNU")
+            self.assertEqual(replay_environment({})["MKL_DYNAMIC"], "TRUE")
+            with self.assertRaisesRegex(ValueError, "controls"):
+                replay_environment(dict(replay_environment=dict(controls, PATH="invalid")))
+
+    def test_precision_contract_and_rowwise_error_on_unbalanced_system(self):
+        from audit_sdevice_matrices import verify
+        from decimal import Decimal
+        meta = dict(rows=2, nnz=2, coordinates="linear_solver_input", backend="sparselu_long_double",
+                    mantissa_bits=53, backend_mantissa_bits=64, precision_mode="promoted")
+        path = self.root / "sample.json"
+        path.write_text(json.dumps(meta))
+        (self.root / "matrix.mtx").write_text(
+            "%%MatrixMarket matrix coordinate real general\n2 2 2\n1 1 1e30\n2 2 1\n")
+        (self.root / "vectors.csv").write_text("rhs,direction\n1e30,1\n1,0\n")
+        result = verify(self.root)
+        self.assertLess(Decimal(result["backward_error"]), Decimal("1e-29"))
+        self.assertEqual(Decimal(result["absolute_residual_inf"]), 1)
+        self.assertEqual(Decimal(result["componentwise_backward_error"]), 1)
+        self.assertEqual(result["worst_row_1based"], 2)
+        for override in (dict(backend_mantissa_bits=53), dict(precision_mode="native"),
+                         dict(backend="extended_sparselu"), dict(backend="umfpack")):
+            path.write_text(json.dumps({**meta, **override}))
+            with self.assertRaisesRegex(ValueError, "precision"):
+                verify(self.root)
+
     def test_matrix_sample_backward_error_and_malformed_inputs(self):
         from audit_sdevice_matrices import verify
         from decimal import Decimal
@@ -28,7 +66,7 @@ class RecordingTests(unittest.TestCase):
         self.assertLess(error, Decimal("1e-18"))
         vectors.write_text("rhs,direction\n1,1\n0,3\n")
         self.assertGreater(Decimal(verify(self.root)["backward_error"]), Decimal("0.1"))
-        for entries in ("1 1 1\n2 2 1\n", "1 1 1\n1 1 1\n2 2 1\n",
+        for entries in ("1 1 1\n2 1 1\n2 2 0\n", "1 1 1\n2 2 1\n", "1 1 1\n1 1 1\n2 2 1\n",
                         "1 1 1\n2 1 nan\n2 2 1\n", "1 1 1\n2 1 1\n3 2 1\n"):
             matrix.write_text(header + entries)
             with self.assertRaises(ValueError):

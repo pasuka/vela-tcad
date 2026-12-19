@@ -1164,3 +1164,135 @@ TEST_CASE("Matrix sample records the solved coordinates without changing the nex
     for (auto name : {"matrix.mtx", "vectors.csv", "sample.json"}) fs::remove(dir/name);
     fs::remove(dir);
 }
+
+TEST_CASE("Linear backend dispatch preserves the original affine system", "[linear_solver][phase19]")
+{
+    std::vector<std::string> backends{"sparselu", "sparseqr", "bicgstab_ilut", "gmres_ilut",
+                                      "simplicial_ldlt", "sparselu_eliminated"};
+    if (std::numeric_limits<long double>::digits > 53) {
+        backends.emplace_back("sparselu_long_double");
+        backends.emplace_back("sparselu_eliminated_long_double");
+    }
+#ifdef VELA_HAS_UMFPACK
+    backends.emplace_back("umfpack");
+    backends.emplace_back("umfpack_eliminated");
+#endif
+#if defined(_WIN32) || defined(__linux__)
+    if (std::getenv("VELA_MKL_RT_LIBRARY") || std::getenv("VELA_MKL_RT_DLL")) {
+        backends.emplace_back("pardiso_mkl");
+        backends.emplace_back("pardiso_mkl_eliminated");
+    }
+#endif
+    // The free block is SPD. Its RHS depends on the prescribed, nonzero first variable.
+    auto a = makeSparseMatrix(4,4,{{0,0,2.},{1,0,-3.},{1,1,5.},{1,2,-1.},
+                                    {2,1,-1.},{2,2,4.},{2,3,1.},{3,2,1.},{3,3,3.}});
+    for (const auto& backend : backends) {
+        INFO(backend);
+        LinearSolver solver(backend);
+        solver.setConstraintElimination(true);
+        for (double value : {0.5, -2.0}) {
+            VectorXd exact(4);
+            exact << value, -4., 1.25, 3.;
+            const VectorXd rhs = a * exact;
+            const VectorXd x = solver.solve(a, rhs);
+            REQUIRE(solver.lastReducedDimension() == 3);
+            CHECK((a*x - rhs).lpNorm<Eigen::Infinity>() < 1.e-12);
+            CHECK((x - exact).lpNorm<Eigen::Infinity>() < 1.e-12);
+        }
+    }
+}
+
+TEST_CASE("Linear cache lifetime follows elimination policy and exact graph", "[linear_solver][phase19]")
+{
+    for (const auto& backend : LinearSolver::availableDirectBackends()) {
+        INFO(backend);
+        LinearSolver solver(backend);
+        solver.setConstraintElimination(false);
+        auto a = makeSparseMatrix(3,3,{{0,0,4.},{1,1,4.},{2,2,4.},{1,0,1.},{2,1,1.},{0,2,1.}});
+        VectorXd truth(3);
+        truth << -2., 3., 0.25;
+        const auto check = [&] {
+            const VectorXd rhs = a*truth;
+            CHECK((solver.solve(a,rhs)-truth).norm() < 1.e-12);
+        };
+        check();
+        solver.setConstraintElimination(false);
+        truth *= 2.;
+        check();
+        solver.clearNumericCache();
+        a.coeffRef(0,0) = 5.;
+        check();
+        CHECK(solver.patternAnalysisCount() == 1);
+        // No rows can be eliminated, so only the configuration changed.
+        solver.setConstraintElimination(true);
+        check();
+        CHECK(solver.patternAnalysisCount() == 2);
+        a = SparseMatrixd(a.transpose());
+        check();
+        CHECK(solver.patternAnalysisCount() == 3);
+        VectorXd bad = truth;
+        bad[1] = std::numeric_limits<double>::quiet_NaN();
+        REQUIRE_THROWS_WITH(solver.solve(a,bad), Catch::Matchers::ContainsSubstring("nonfinite input"));
+        check();
+        CHECK(solver.patternAnalysisCount() == 4);
+    }
+}
+
+TEST_CASE("Unknown elimination aliases cannot bypass dispatch through constraints", "[linear_solver][phase19]")
+{
+    SparseMatrixd a(2,2);
+    a.setIdentity();
+    VectorXd b = VectorXd::Ones(2);
+    LinearSolver unknown("sparselu_eliminated_fake");
+    CHECK_THROWS_WITH(unknown.solve(a,b,{0,1}), Catch::Matchers::ContainsSubstring("unknown"));
+    CHECK_THROWS(LinearSolver("not_a_backend").solve(a,b));
+}
+
+TEST_CASE("Scalar shortcut preserves the selected backend precision", "[linear_solver][phase19]")
+{
+    if (std::numeric_limits<long double>::digits <= 53) return;
+    // 1/2731 falls on opposite sides of a binary64 rounding decision when
+    // rounded directly or via a 64-bit significand. No matrix scaling is needed.
+    SparseMatrixd a(1, 1);
+    a.insert(0, 0) = 2731.;
+    LinearSolver solver("sparselu_long_double");
+    solver.setConstraintElimination(false);
+    const auto x = solver.solve(a, VectorXd::Ones(1));
+    if constexpr (std::numeric_limits<long double>::digits == 64)
+        CHECK(x[0] == 0x1.7ff4005ffd002p-12);
+    else
+        CHECK(x[0] == static_cast<double>(1.L / 2731.L));
+}
+
+TEST_CASE("Promoted and native matrix samples retain the public precision", "[linear_sample][phase19]")
+{
+    if (std::numeric_limits<long double>::digits <= 53) return;
+    namespace fs = std::filesystem;
+    const auto a = makeSparseMatrix(2,2,{{0,0,3.},{0,1,1.},{1,0,1.},{1,1,4.}});
+    VectorXd rhs(2);
+    rhs << 1., 2.;
+    for (const std::string name : {"sparselu_long_double","sparselu_eliminated_long_double","extended_sparselu"}) {
+        const auto dir = fs::temp_directory_path() /
+            ("vela-precision-" + name + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        const bool native = name == "extended_sparselu";
+        {
+            LinearSystemSample capture(dir,2);
+            if (native) {
+                REQUIRE_THROWS_AS(solveExtendedSparseLu(a.cast<long double>(),rhs.cast<long double>()),
+                                  LinearSystemSample::Complete);
+            } else {
+                LinearSolver solver(name);
+                REQUIRE_THROWS_AS(solver.solve(a,rhs),LinearSystemSample::Complete);
+            }
+        }
+        std::ifstream stream(dir/"sample.json");
+        const auto info = nlohmann::json::parse(stream);
+        stream.close();
+        CHECK(info.at("backend") == name);
+        CHECK(info.at("precision_mode") == (native ? "native" : "promoted"));
+        CHECK(info.at("mantissa_bits") == (native ? std::numeric_limits<long double>::digits : 53));
+        CHECK(info.at("backend_mantissa_bits") == std::numeric_limits<long double>::digits);
+        for (auto file : {"sample.json","matrix.mtx","vectors.csv"}) fs::remove(dir/file);
+        fs::remove(dir);
+    }
+}

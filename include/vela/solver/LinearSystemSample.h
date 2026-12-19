@@ -11,6 +11,16 @@ namespace vela {
 class LinearSystemSample {
 public:
     struct Complete {};
+    // Hide internal precision conversions from the caller's sample.
+    class Pause {
+    public:
+        Pause() noexcept : saved_(current_) { current_ = nullptr; }
+        ~Pause() { current_ = saved_; }
+        Pause(const Pause&) = delete;
+        Pause& operator=(const Pause&) = delete;
+    private:
+        LinearSystemSample* saved_;
+    };
     LinearSystemSample(std::filesystem::path output, Eigen::Index minRows);
     ~LinearSystemSample();
     LinearSystemSample(const LinearSystemSample&) = delete;

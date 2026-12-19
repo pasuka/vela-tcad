@@ -11,7 +11,7 @@
 #include <vector>
 
 namespace vela {
-namespace detail { class DirectBackend; }
+namespace detail { class DirectBackend; struct LinearBackend; }
 
 /// Rank-revealing sparse direct fallback for bordered systems whose principal
 /// device block may be singular. Returns false instead of throwing when Eigen
@@ -85,7 +85,7 @@ public:
                    const std::vector<int>& constraintRows);
     /// Enabled by default; VELA_CONSTRAINT_ELIMINATION=0 selects the full solve.
     bool constraintEliminationEnabled() const noexcept { return eliminateConstraints_; }
-    void setConstraintElimination(bool enabled) noexcept { eliminateConstraints_ = enabled; }
+    void setConstraintElimination(bool enabled) noexcept;
     Eigen::Index lastReducedDimension() const noexcept { return lastReducedDimension_; }
 
     /**
@@ -111,6 +111,9 @@ private:
     VectorXd solveReduced(const SparseMatrixd& original, const VectorXd& rhs,
                           const ConstraintReduction& reduced);
     std::string backend_;
+    const detail::LinearBackend* dispatch_;
+    void validateInput(const SparseMatrixd&, const VectorXd&);
+    LinearSolver& reducedSolver();
     std::string captureDirectory_;
     /// VELA_LINEAR_FACTOR_STATISTICS=0 disables optional factor diagnostics.
     bool factorStatistics_ = true;
@@ -129,7 +132,8 @@ private:
 
     bool patternMatches(const SparseMatrixd& A) const;
     void cachePattern(const SparseMatrixd& A);
-    void analyzePatternIfNeeded(const SparseMatrixd& A);
+    enum class Reuse { None, Pattern, Factors };
+    Reuse reuseFor(const SparseMatrixd& A) const;
     /// True when `A` is bit-for-bit the matrix of the retained factorisation.
     bool valuesMatchFactorization(const SparseMatrixd& A) const;
     void cacheFactorizationValues(const SparseMatrixd& A);

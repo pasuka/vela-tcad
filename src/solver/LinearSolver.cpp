@@ -3,6 +3,7 @@
 #include "DirectBackend.h"
 #include "vela/solver/LinearSystemSample.h"
 #include "LinearCapture.h"
+#include "LinearBackend.h"
 #if defined(VELA_HAS_UMFPACK)
 #include <Eigen/UmfPackSupport>
 #endif
@@ -222,20 +223,19 @@ std::string sparseMatrixDiagnostics(const SparseMatrixd& A, const VectorXd& b)
         << '}';
     return out.str();
 }
-VectorXd solveWithAlternateBackend(const std::string& backend,
+VectorXd solveWithAlternateBackend(const detail::LinearBackend& policy,
                                    const SparseMatrixd& A,
                                    const VectorXd& b,LinearSolver* retainedReduced=nullptr)
 {
+    const auto backend = policy.name;
     auto checkSolved = [&backend](Eigen::ComputationInfo info, const char* phase) {
         if (info != Eigen::Success)
             throw std::runtime_error(
-                "LinearSolver[" + backend + "]: " + phase + " failed.");
+                "LinearSolver[" + std::string(backend) + "]: " + phase + " failed.");
     };
 
-    const bool keepPsi = backend == "pardiso_mkl_eliminated_keep_psi" ||
-                         backend == "sparselu_eliminated_keep_psi";
-    if (backend == "sparselu_eliminated" || backend == "sparselu_eliminated_long_double" ||
-        backend == "umfpack_eliminated" || backend == "pardiso_mkl_eliminated" || keepPsi) {
+    if (policy.route == detail::LinearRoute::Elimination) {
+        const bool keepPsi = policy.keepPsi;
         // Eliminate only exact numerical diagonal-singleton equations. Keep
         // their actual (possibly regularized) diagonal and affine increment.
         const int n = static_cast<int>(A.rows());
@@ -282,16 +282,11 @@ VectorXd solveWithAlternateBackend(const std::string& backend,
             SparseMatrixd reduced(nf,nf); reduced.setFromTriplets(entries.begin(),entries.end());
             reduced.makeCompressed();
             VectorXd freeX;
-            if(backend=="sparselu_eliminated_long_double")
-                freeX=solveWithAlternateBackend("sparselu_long_double",reduced,rhs);
-            else if(backend=="umfpack_eliminated" || backend=="pardiso_mkl_eliminated" ||
-                    backend=="pardiso_mkl_eliminated_keep_psi") {
-                // Explicit backend selection avoids changing the caller's environment.
-                // Reuse the same affine reduction and lift for both vendor solvers.
-                if(retainedReduced)freeX=retainedReduced->solve(reduced,rhs);
-                else {LinearSolver reducedSolver(backend=="umfpack_eliminated" ? "umfpack" : "pardiso_mkl");freeX=reducedSolver.solve(reduced,rhs);}
-            }
-            else {
+            if (policy.promoted()) {
+                freeX = solveExtendedSparseLu(reduced.cast<long double>(), rhs.cast<long double>()).cast<double>();
+            } else if (retainedReduced) {
+                freeX = retainedReduced->solve(reduced, rhs);
+            } else {
                 detail::SparseLuFactors<Real> lu;
                 lu.compute(reduced);checkSolved(lu.info(),"reduced factorisation");
                 freeX=lu.solve(rhs);checkSolved(lu.info(),"reduced solve");
@@ -299,16 +294,6 @@ VectorXd solveWithAlternateBackend(const std::string& backend,
             for(int i=0;i<n;++i) if(map[i]>=0) x[i]=freeX[map[i]];
         }
         if(!x.allFinite()) throw std::runtime_error("elimination: nonfinite solution");
-        return x;
-    }
-    if (backend == "sparselu_long_double") {
-        if (std::numeric_limits<long double>::digits <= std::numeric_limits<double>::digits)
-            throw std::runtime_error("sparselu_long_double requires long double wider than double.");
-        const VectorXd x = solveExtendedSparseLu(A.cast<long double>(), b.cast<long double>()).cast<double>();
-        if (!x.allFinite())
-            throw std::runtime_error("sparselu_long_double produced an unrepresentable solution.");
-        // Assembly and the public state remain binary64. No claim of a full
-        // extended-precision nonlinear solve is made by this explicit backend.
         return x;
     }
     if (backend == "sparseqr") {
@@ -349,7 +334,7 @@ VectorXd solveWithAlternateBackend(const std::string& backend,
         return x;
     }
     throw std::runtime_error(
-        "LinearSolver: unknown VELA_LINEAR_SOLVER backend '" + backend + "'.");
+        "LinearSolver: unknown VELA_LINEAR_SOLVER backend '" + std::string(backend) + "'.");
 }
 
 } // namespace
@@ -392,7 +377,8 @@ std::string LinearSolver::selectedBackend()
 }
 
 LinearSolver::LinearSolver(const std::string& backend)
-    : backend_(backend.empty() ? selectedBackend() : backend)
+    : backend_(backend.empty() ? selectedBackend() : backend),
+      dispatch_(detail::findLinearBackend(backend_))
 {
     configureBlasThreads();
     if (const char* flag = std::getenv("VELA_CONSTRAINT_ELIMINATION")) {
@@ -406,8 +392,10 @@ LinearSolver::LinearSolver(const std::string& backend)
         else if (*flag && std::strcmp(flag, "1") != 0)
             throw std::invalid_argument("VELA_LINEAR_FACTOR_STATISTICS must be 0 or 1");
     }
-    if (backend_ == "sparselu_long_double" || backend_ == "pardiso_mkl" || backend_ == "sparselu_metis" || backend_ == "mumps" || backend_ == "mumps_metis" || backend_ == "superlu_mt" || backend_ == "superlu_mt_metis" || backend_ == "strumpack") createDirectBackend();
-    if (backend_ == "umfpack" || backend_ == "umfpack_metis") {
+    // Keep the historical diagnostic for unknown names at solve time.
+    if (!dispatch_) return;
+    if (dispatch_->route == detail::LinearRoute::Direct) createDirectBackend();
+    if (dispatch_->route == detail::LinearRoute::UmfPack) {
 #if defined(VELA_HAS_UMFPACK)
         umfpack_ = std::make_unique<UmfPackState>();
         if (backend_ == "umfpack_metis")
@@ -435,6 +423,7 @@ void LinearSolver::createDirectBackend() {
     else if (backend_ == "mumps" || backend_ == "mumps_metis") direct_ = detail::makeMumps(backend_ == "mumps_metis");
     else if (backend_ == "superlu_mt" || backend_ == "superlu_mt_metis") direct_ = detail::makeSuperLuMt(backend_ == "superlu_mt_metis");
     else if (backend_ == "strumpack") direct_ = detail::makeStrumpack();
+    else throw std::logic_error("Missing direct solver factory for " + backend_);
 }
 
 VectorXd LinearSolver::solveDirect(const SparseMatrixd& a, const VectorXd& b) {
@@ -449,13 +438,19 @@ VectorXd LinearSolver::solveDirect(const SparseMatrixd& a, const VectorXd& b) {
         if(a.rows()==1) {
             const Real pivot=a.coeff(0,0);
             if(pivot==0.)throw std::runtime_error("singular scalar system");
-            VectorXd x(1);x[0]=b[0]/pivot;
+            // The scalar shortcut must honor the same working precision as
+            // the selected factorization, including its final rounding.
+            VectorXd x(1);
+            x[0] = dispatch_->promoted()
+                ? static_cast<double>(static_cast<long double>(b[0]) / pivot)
+                : b[0] / pivot;
             if(!x.allFinite())throw std::runtime_error("nonfinite scalar solution");
             incrementPerformanceCounter("linear.scalar_solve_calls");
             return x;
         }
         if (!direct_) createDirectBackend();
-        const bool same=patternMatches(a), reuse=same && valuesMatchFactorization(a);
+        const auto cached = reuseFor(a);
+        const bool same = cached != Reuse::None, reuse = cached == Reuse::Factors;
         if (const char* audit = std::getenv("VELA_BVMETHODS_PATTERN_AUDIT");
             audit && std::string_view(audit) == "1" && activePerformanceProfiler()) {
             struct PatternWitness {
@@ -546,8 +541,8 @@ VectorXd LinearSolver::solveUmfPack(const SparseMatrixd& A, const VectorXd& b)
     };
     if (!b.allFinite() || !Eigen::Map<const VectorXd>(A.valuePtr(), A.nonZeros()).allFinite())
         fail("nonfinite input check");
-    const bool samePattern = patternMatches(A);
-    const bool reuse = samePattern && valuesMatchFactorization(A);
+    const auto cached = reuseFor(A);
+    const bool samePattern = cached != Reuse::None, reuse = cached == Reuse::Factors;
     if (!reuse) umfpack_->matrix = A;
     auto& lu = umfpack_->solver;
     {
@@ -614,7 +609,7 @@ bool solveSparseQrSystem(const SparseMatrixd& A,
                          VectorXd& x) noexcept
 {
     try {
-        x = solveWithAlternateBackend("sparseqr", A, b);
+        x = solveWithAlternateBackend(*detail::findLinearBackend("sparseqr"), A, b);
         return x.size() == A.cols() && x.allFinite();
     } catch (const std::exception&) {
         return false;
@@ -692,18 +687,46 @@ bool solveSpqrSystem(const SparseMatrixd& A,
 #endif
 }
 
-VectorXd LinearSolver::solve(const SparseMatrixd& A, const VectorXd& b)
+void LinearSolver::validateInput(const SparseMatrixd& A, const VectorXd& b)
 {
     if (A.rows() != A.cols() || A.rows() != b.size())
         throw std::invalid_argument("LinearSolver: invalid system dimensions");
-    if (!b.allFinite() || !sparseAllFinite(A))
-        return solveUnreduced(A,b);
+    if (!dispatch_)
+        throw std::runtime_error("LinearSolver: unknown VELA_LINEAR_SOLVER backend '" + backend_ + "'.");
+    if (dispatch_->promoted() && std::numeric_limits<long double>::digits <= std::numeric_limits<double>::digits)
+        throw std::runtime_error("sparselu_long_double requires long double wider than double.");
+    if (!b.allFinite() || !sparseAllFinite(A)) {
+        clearPatternCache();
+        throw std::runtime_error("LinearSolver[" + backend_ + "]: nonfinite input" +
+                                 sparseMatrixDiagnostics(A, b));
+    }
+}
+
+LinearSolver& LinearSolver::reducedSolver()
+{
+    if (!eliminatedDirect_) {
+        eliminatedDirect_ = std::make_unique<LinearSolver>(dispatch_->reduced);
+        eliminatedDirect_->setConstraintElimination(false);
+    }
+    return *eliminatedDirect_;
+}
+
+void LinearSolver::setConstraintElimination(bool enabled) noexcept
+{
+    if (eliminateConstraints_ == enabled) return;
+    clearPatternCache();
+    eliminateConstraints_ = enabled;
+}
+
+VectorXd LinearSolver::solve(const SparseMatrixd& A, const VectorXd& b)
+{
+    validateInput(A, b);
     // Named legacy elimination backends own their affine reduction, including
     // the three-block keep-psi contract. Do not eliminate psi a first time in
     // the new generic front end or reduce a second time in the vendor solver.
-    if (backend_.find("_eliminated") != std::string::npos) {
+    if (dispatch_->reduced) {
         lastReducedDimension_ = A.rows();
-        const bool keepPsi = backend_.find("_keep_psi") != std::string::npos;
+        const bool keepPsi = dispatch_->keepPsi;
         for (int row : diagonalConstraintRows(A))
             if (!keepPsi || row >= A.rows()/3) --lastReducedDimension_;
         return solveUnreduced(A,b);
@@ -721,10 +744,7 @@ VectorXd LinearSolver::solve(const SparseMatrixd& A, const VectorXd& b)
 VectorXd LinearSolver::solve(const SparseMatrixd& A, const VectorXd& b,
                              const std::vector<int>& constraints)
 {
-    if (A.rows() != A.cols() || A.rows() != b.size())
-        throw std::invalid_argument("LinearSolver: invalid system dimensions");
-    if (!b.allFinite() || !sparseAllFinite(A))
-        return solveUnreduced(A,b);
+    validateInput(A, b);
     lastReducedDimension_ = A.rows();
     if (!eliminateConstraints_ || constraints.empty()) return solveUnreduced(A,b);
     ScopedPerformanceTimer timer("linear.constraint_elimination");
@@ -742,13 +762,8 @@ VectorXd LinearSolver::solveReduced(const SparseMatrixd& A, const VectorXd& b,
     VectorXd direction;
     try {
         if (reduced.matrix.rows()) {
-            if (backend_.find("_eliminated") != std::string::npos) {
-                const std::string base = backend_.substr(0,backend_.find("_eliminated")) +
-                    (backend_.find("long_double") != std::string::npos ? "_long_double" : "");
-                if (!eliminatedDirect_) eliminatedDirect_=std::make_unique<LinearSolver>(base);
-                eliminatedDirect_->setConstraintElimination(false);
-                direction=eliminatedDirect_->solve(reduced.matrix,reduced.rhs);
-            } else direction=solveUnreduced(reduced.matrix,reduced.rhs);
+            direction = dispatch_->reduced ? reducedSolver().solve(reduced.matrix, reduced.rhs)
+                                           : solveUnreduced(reduced.matrix, reduced.rhs);
         }
     } catch (const std::exception& error) {
         throw std::runtime_error(std::string(error.what())+"; original system"+sparseMatrixDiagnostics(A,b));
@@ -779,33 +794,58 @@ VectorXd LinearSolver::solveUnreduced(const SparseMatrixd& A, const VectorXd& b)
     }
 
     const auto finish=[&](VectorXd x) {
+        if (x.size() != b.size() || !x.allFinite()) {
+            clearPatternCache();
+            throw std::runtime_error("LinearSolver[" + backend_ + "]: invalid solution" +
+                                     sparseMatrixDiagnostics(*matrix, b));
+        }
         verifyBlasThreads();
         if (auto* sample = LinearSystemSample::matching(matrix->rows()))
             sample->record(*matrix, b, x, backend_);
         if(!captureDirectory_.empty()) detail::captureLinearInput(captureDirectory_,*matrix,b,x);
         return x;
     };
-    if (backend_ == "umfpack" || backend_ == "umfpack_metis")
-        return finish(solveUmfPack(*matrix, b));
-    if (backend_ == "sparselu_long_double" || backend_ == "pardiso_mkl" || backend_ == "sparselu_metis" || backend_ == "mumps" || backend_ == "mumps_metis" || backend_ == "superlu_mt" || backend_ == "superlu_mt_metis" || backend_ == "strumpack") return finish(solveDirect(*matrix,b));
-    if (backend_ != "sparselu") {
-        if(backend_=="umfpack_eliminated" || backend_=="pardiso_mkl_eliminated" || backend_=="pardiso_mkl_eliminated_keep_psi"){
-            if(!eliminatedDirect_)eliminatedDirect_=std::make_unique<LinearSolver>(backend_=="umfpack_eliminated"?"umfpack":"pardiso_mkl");
-            eliminatedDirect_->setConstraintElimination(false);
+    // A promoted binary64 solve must be sampled at this boundary after
+    // rounding its direction, never as a native extended solve.
+    if (dispatch_->promoted()) {
+        VectorXd x;
+        {
+            LinearSystemSample::Pause pause;
+            if (dispatch_->reduced) x = solveWithAlternateBackend(*dispatch_, *matrix, b);
+            else x = solveDirect(*matrix, b);
         }
-        return finish(solveWithAlternateBackend(backend_, *matrix, b,eliminatedDirect_.get()));
+        return finish(std::move(x));
+    }
+    switch (dispatch_->route) {
+    case detail::LinearRoute::UmfPack:
+        return finish(solveUmfPack(*matrix, b));
+    case detail::LinearRoute::Direct:
+        return finish(solveDirect(*matrix, b));
+    case detail::LinearRoute::Elimination:
+    case detail::LinearRoute::Alternate:
+        return finish(solveWithAlternateBackend(*dispatch_, *matrix, b,
+            dispatch_->retainedReduction() ? &reducedSolver() : nullptr));
+    case detail::LinearRoute::SparseLU:
+        break;
     }
 
-    // A repeated solve with the same matrix (Newton line searches, feedback
-    // state substitution) currently refactorises identical values.  Reusing the
-    // retained factorisation is numerically identical: the same L and U are
-    // used for the back-substitution.
-    const bool reuseFactorization = hasFactorization_ && patternMatches(*matrix)
-        && valuesMatchFactorization(*matrix);
-
+    const auto cached = reuseFor(*matrix);
+    const bool reuseFactorization = cached == Reuse::Factors;
     {
         ScopedPerformanceTimer timer("linear.analyze");
-        analyzePatternIfNeeded(*matrix);
+        if (cached != Reuse::None) {
+            incrementPerformanceCounter("linear.analyze_cache_hits");
+        } else {
+            incrementPerformanceCounter("linear.analyze_calls");
+            solver_.analyzePattern(*matrix);
+            if (!solver_.analysisIsOk()) {
+                clearPatternCache();
+                throw std::runtime_error("LinearSolver: SparseLU symbolic analysis failed." +
+                                         sparseMatrixDiagnostics(*matrix, b));
+            }
+            cachePattern(*matrix);
+            ++patternAnalysisCount_;
+        }
     }
     {
         ScopedPerformanceTimer timer("linear.factorize");
@@ -820,11 +860,13 @@ VectorXd LinearSolver::solveUnreduced(const SparseMatrixd& A, const VectorXd& b)
     }
 
     if (!reuseFactorization) {
-        if (solver_.info() != Eigen::Success)
+        if (solver_.info() != Eigen::Success) {
+            clearPatternCache();
             throw std::runtime_error(
                 "LinearSolver: SparseLU factorisation failed. "
                 "Matrix may be singular or ill-conditioned." +
                 sparseMatrixDiagnostics(*matrix, b));
+        }
         cacheFactorizationValues(*matrix);
         if (factorStatistics_ && activePerformanceProfiler()) {
             ScopedPerformanceTimer diagnostics("linear.factor_statistics");
@@ -858,10 +900,12 @@ VectorXd LinearSolver::solveUnreduced(const SparseMatrixd& A, const VectorXd& b)
         x = solver_.solve(b);
     }
 
-    if (solver_.info() != Eigen::Success)
+    if (solver_.info() != Eigen::Success) {
+        clearPatternCache();
         throw std::runtime_error(
             "LinearSolver: SparseLU back-substitution failed." +
             sparseMatrixDiagnostics(*matrix, b));
+    }
 
     return finish(std::move(x));
 }
@@ -875,7 +919,7 @@ void LinearSolver::clearNumericCache()
 
 void LinearSolver::clearPatternCache()
 {
-    eliminatedDirect_.reset();
+    if (eliminatedDirect_) eliminatedDirect_->clearPatternCache();
     direct_.reset();
     hasAnalyzedPattern_ = false;
     cachedRows_ = 0;
@@ -909,7 +953,7 @@ void LinearSolver::cacheFactorizationValues(const SparseMatrixd& A)
 
 std::size_t LinearSolver::patternAnalysisCount() const noexcept
 {
-    return patternAnalysisCount_;
+    return patternAnalysisCount_ + (eliminatedDirect_ ? eliminatedDirect_->patternAnalysisCount() : 0);
 }
 
 bool LinearSolver::patternMatches(const SparseMatrixd& A) const
@@ -949,24 +993,10 @@ void LinearSolver::cachePattern(const SparseMatrixd& A)
     hasAnalyzedPattern_ = true;
 }
 
-void LinearSolver::analyzePatternIfNeeded(const SparseMatrixd& A)
+LinearSolver::Reuse LinearSolver::reuseFor(const SparseMatrixd& A) const
 {
-    if (patternMatches(A)) {
-        incrementPerformanceCounter("linear.analyze_cache_hits");
-        return;
-    }
-
-    incrementPerformanceCounter("linear.analyze_calls");
-    solver_.analyzePattern(A);
-    if (!solver_.analysisIsOk()) {
-        clearPatternCache();
-        throw std::runtime_error(
-            "LinearSolver: SparseLU symbolic analysis failed." +
-            sparseMatrixDiagnostics(A, VectorXd::Zero(A.rows())));
-    }
-
-    cachePattern(A);
-    ++patternAnalysisCount_;
+    if (!patternMatches(A)) return Reuse::None;
+    return valuesMatchFactorization(A) ? Reuse::Factors : Reuse::Pattern;
 }
 
 } // namespace vela

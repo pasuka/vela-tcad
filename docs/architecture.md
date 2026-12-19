@@ -314,6 +314,20 @@ prescribed rows in the device Jacobian before bordering or changing coordinates.
 State/residual arrays retain their original dimensions. The opt-out control and
 backend exceptions are documented in the [configuration schema](config_schema.md).
 
+The private [backend table](../src/solver/LinearBackend.h) maps exact names to
+a solver route, reduction policy and precision. Factories check build and
+runtime availability. A solver keeps its selected backend for its lifetime.
+For backends supporting factor reuse, an identical compressed graph permits
+symbolic reuse. Identical coefficients also permit a new RHS against existing
+factors. A graph change or toggling constraint elimination invalidates both
+levels, including retained reduced systems. Explicit numeric invalidation
+preserves the symbolic analysis. Iterative and other non-retaining adapters
+still perform their own setup.
+
+[Fixed-system replay](../tests/regression/README.md#replaying-audited-matrices)
+checks the matrix passed to the linear solver. The mesh, device model and
+Newton convergence policy stay outside this interface.
+
 The explicit `solver.coupled_operator: "bvmethods_tri3_qf"` profile routes
 coupled carrier residuals, Jacobians, ledgers and terminal totals through
 `BvMethodsCoupledRuntime`, retaining existing Poisson and constraint rows.

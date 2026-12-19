@@ -5,6 +5,7 @@
 #include <cmath>
 #include <utility>
 #include "LinearCapture.h"
+#include "LinearBackend.h"
 #include <atomic>
 #include <bit>
 #include <cstdint>
@@ -92,9 +93,14 @@ void writeSample(const std::filesystem::path& dir, const Matrix& a, const Vector
     for (Eigen::Index i = 0; i < b.size(); ++i)
         out << b[i] << ',' << x[i] << '\n';
     out.close();
+    const auto* policy = detail::findLinearBackend(backend);
+    const bool promoted = policy && policy->promoted();
+    const int bits = std::numeric_limits<Scalar>::digits;
     out.open(dir / "sample.json");
     out << nlohmann::json{{"backend",backend},{"rows",a.rows()},{"nnz",a.nonZeros()},
-                          {"mantissa_bits",std::numeric_limits<Scalar>::digits},
+                          {"mantissa_bits",bits},
+                          {"backend_mantissa_bits",promoted ? std::numeric_limits<long double>::digits : bits},
+                          {"precision_mode",promoted ? "promoted" : "native"},
                           {"coordinates","linear_solver_input"}}.dump(2) << '\n';
     out.close();
 }

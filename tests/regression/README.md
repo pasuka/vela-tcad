@@ -630,6 +630,44 @@ requires matching command sets, effective decks, input digests, backend,
 precision, matrix and vector hashes. A missing sample or failed comparison
 returns a nonzero status and is listed in `summary.json`.
 
+### Replaying audited matrices
+
+The sample reports the input and returned direction width in `mantissa_bits`.
+`backend_mantissa_bits` describes the factorization scalar. A `promoted`
+SparseLU solve accepts a binary64 system, solves in wider arithmetic and
+rounds the direction once on return. A `native` extended sample retains its
+wide input and direction. Old samples without these two additional metadata
+fields can still be inspected.
+
+To compare fixed inputs after the audit above, build the optional executable
+and use a fresh output directory. Substitute your build and audit paths.
+
+```bash
+cmake --build build --target linear_solver_replay
+build/linear_solver_replay sparselu build/one.json --sample build/matrices/sample-000
+python scripts/replay_sdevice_matrices.py build/matrices build/linear_solver_replay build/replayed --backend sparselu --backend umfpack
+```
+
+Each batch checks the recorded matrix and vector digests, then requires the
+original backend to reproduce the direction exactly on the same build and
+runtime configuration. Each additional backend runs on binary64 inputs only.
+Native extended samples use `extended_sparselu` at the recorded width.
+Select backends available on the machine. An unavailable backend fails its
+case. The batch restores the numerical thread controls from new audit
+summaries. Supply the matching vendor libraries locally. For older
+summaries, also restore the original thread controls before launching.
+No block layout is inferred from the row count. The `keep_psi` variants
+require layout information absent from these samples.
+
+The executable solves for both `b` and `2b`, checks linearity and applies
+the `1e-10` normwise gate in solver coordinates. The report records the
+direction difference, absolute residual, and the largest row-wise error
+`|Ax-b|_i / (|A| |x| + |b|)_i` with a one-based row number. A zero
+denominator contributes zero. Interpret this diagnostic alongside the
+absolute residual, especially for tiny row scales. Different backends can
+have different directions on ill-conditioned systems. Validate terminal
+currents and spatial fields separately with the device regression.
+
 ## SLOT LDMOS device regressions
 
 The [SLOT DF-ISE fixture](../../reference_tcad/slot_ldmos_sentaurus2022/ci_u2022_12/README.md)

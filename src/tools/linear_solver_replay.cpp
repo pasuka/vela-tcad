@@ -1,21 +1,32 @@
-#include "LinearReplaySystem.h"
+#include "LinearSampleReplay.h"
+#include <optional>
+
 int main(int argc, char** argv) {
     std::string currentFile;
     try {
-        require(argc >= 4, "Usage: linear_solver_replay backend output.json capture.bin...");
+        require(argc >= 4, "Usage: linear_solver_replay backend output.json (capture.bin... | --sample directory...)");
         require(!std::filesystem::exists(argv[2]), "Refusing to overwrite results");
-        LinearSolver solver(argv[1]);
+        const bool samples = std::string_view(argv[3]) == "--sample";
+        require(!samples || argc >= 5, "Missing sample directory");
+        std::optional<LinearSolver> solver;
+        if (!samples) solver.emplace(argv[1]);
         Json output={{"backend",argv[1]},{"systems",Json::array()}};
-        for(int i=3;i<argc;++i) {
+        for(int i=samples ? 4 : 3;i<argc;++i) {
             currentFile=argv[i];
+            if (samples) {
+                auto result = replaySample(argv[i], argv[1]);
+                result["file"] = currentFile;
+                output["systems"].push_back(std::move(result));
+                continue;
+            }
             System system(argv[i]);
             PerformanceProfiler profiler({true,"unused.json"});
             VectorXd x, repeated;
             {
                 ActivePerformanceProfilerScope active(&profiler);
-                x=solver.solve(system.matrix,system.rhs);
+                x=solver->solve(system.matrix,system.rhs);
                 // A changed RHS must use retained factors, including refinement.
-                repeated=solver.solve(system.matrix,2.*system.rhs);
+                repeated=solver->solve(system.matrix,2.*system.rhs);
             }
             auto q=quality(system,x);
             q["raw_available"]=system.rawAvailable;
@@ -32,7 +43,7 @@ int main(int argc, char** argv) {
                     "Retained factor RHS solution differs");
             output["systems"].push_back({{"file",argv[i]},{"rows",system.matrix.rows()},
                 {"nnz",system.matrix.nonZeros()},{"quality",q},
-                {"cumulative_analyses",solver.patternAnalysisCount()},
+                {"cumulative_analyses",solver->patternAnalysisCount()},
                 {"profiling",profiler.toJson()}});
         }
         output["status"]="pass";
