@@ -34,7 +34,7 @@ __all__ = ["parse_cmd_file", "parse_cmd_text", "SCHEMA_ID", "SYNTAX_VERSION"]
 
 
 def parse_cmd_file(path: Union[str, "os.PathLike[str]"], *, arithmetic_input: Optional[dict] = None,
-                   native_sti_avalanche: bool = False) -> dict:
+                   native_sti_avalanche: bool = False, math_sources: Optional[list] = None) -> dict:
     path = Path(path)
     data = path.read_bytes()
     if arithmetic_input is not None:
@@ -44,11 +44,11 @@ def parse_cmd_file(path: Union[str, "os.PathLike[str]"], *, arithmetic_input: Op
     except UnicodeDecodeError:
         return _undecodable_ir(path.name)
     return parse_cmd_text(text, path_name=path.name, arithmetic_input=arithmetic_input,
-                          native_sti_avalanche=native_sti_avalanche)
+                          native_sti_avalanche=native_sti_avalanche, math_sources=math_sources)
 
 
 def parse_cmd_text(text: str, *, path_name: str, arithmetic_input: Optional[dict] = None,
-                   native_sti_avalanche: bool = False) -> dict:
+                   native_sti_avalanche: bool = False, math_sources: Optional[list] = None) -> dict:
     source = Source(normalise_text(text), path_name)
     if not source.text.strip():
         return _undecodable_ir(path_name, source)
@@ -86,7 +86,7 @@ def parse_cmd_text(text: str, *, path_name: str, arithmetic_input: Optional[dict
             elif name == "currentplot":
                 current_plot = parse_current_plot_block(block, ctx)
             elif name == "math":
-                parse_math_block(block, ctx, math)
+                parse_math_block(block, ctx, math, math_sources)
             elif name == "solve":
                 statements.extend(parse_solve_block(block, ctx))
             elif name == "thermode":

@@ -178,7 +178,7 @@ def parse_number(token: Token, what: str = "number") -> float:
 
 def parse_int(token: Token, what: str = "integer") -> int:
     value = parse_number(token, what)
-    if value != int(value):
+    if not value.is_integer():
         raise SyntaxIssue(f"invalid {what} '{token.value}'", token.line, token.value)
     return int(value)
 

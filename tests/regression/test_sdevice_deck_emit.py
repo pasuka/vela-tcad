@@ -1300,6 +1300,13 @@ Material="Silicon" {
         self.assertFalse(any(deck["solver"].get("compensated_population_state") for deck in result.decks))
         compensated = emit(ir, options=EmitOptions(pn2d_population=True, compensated_population=True))
         self.assertTrue(all(deck["solver"]["compensated_population_state"] for deck in compensated.decks))
+        from vela_sdevice.deck_emit.math_resolution import math_resolution
+        plain = math_resolution(result)["stages"][-1]
+        report = math_resolution(compensated)["stages"][-1]
+        self.assertEqual(plain["stopping"]["update_role"], "native_approx")
+        self.assertTrue(report["solver"]["compensated_population_state"])
+        self.assertEqual(report["stopping"]["update_role"], "compensated_population_residual")
+        self.assertEqual(report["stopping"]["operands"]["digits"]["configured"], ir["math"]["digits"])
 
     def test_pn2d_bv_derives_the_complete_non_obtuse_bundle(self):
         source = REPO / "reference_tcad/pn2d_sentaurus2018/source/pn2d_bv_sdevice.cmd"
@@ -1808,6 +1815,9 @@ Material="Silicon" {
                     solver.update(primary_variable_coordinates="unit", quasi_fermi_reference="none",
                                   quasi_fermi_update_limit_V=0.0, compensated_population_state=True)
                 coupled = emit(ir, sidecar=variant)
+                from vela_sdevice.deck_emit.math_resolution import math_resolution
+                self.assertEqual(math_resolution(coupled)["stages"][-1]["stopping"]["update_role"],
+                                 "four_field_residual")
                 for old_stage, new_stage, deck in zip(baseline.stage_plan["stages"],
                                                      coupled.stage_plan["stages"], coupled.decks, strict=True):
                     self.assertEqual(new_stage.get("sweep"), old_stage.get("sweep"))
@@ -1995,6 +2005,67 @@ Material="Silicon" {
             self.assertFalse(apply_population_linear_defect(initial, "eft"))
             self.assertNotIn("population_linear_defect", initial.deck["solver"])
             self.assertFalse(initial.decisions)
+
+    def test_population_math_tracks_actual_metric_and_unmapped_rhs(self):
+        from vela_sdevice.deck_emit.math_resolution import math_resolution
+        path = (REPO / "reference_tcad" / "schottky_charon_sentaurus2018"
+                / "ci_u2022_12" / "schottky_n_des.cmd")
+        text = path.read_text() + "\nMath { Digits=7 ErrRef(Poisson)=0.03 RHSMin=1e-18 }"
+        ir = parse_cmd_text(text, path_name="test.cmd")
+        plan = emit(ir)
+        record = math_resolution(plan)["stages"][-1]
+        metric = plan.decks[-1]["solver"]["population_update_convergence"]
+        self.assertEqual(metric["digits"], 7)
+        self.assertEqual(metric["potential_reference_V"], 0.03)
+        self.assertEqual(record["stopping"]["update_role"], "native_approx")
+        self.assertFalse(record["stopping"]["native_equivalence"])
+        self.assertEqual(record["stopping"]["operands"]["digits"]["configured"], 7)
+        self.assertEqual(record["stopping"]["rhs_min"]["requests"][0]["value"], "1e-18")
+        self.assertFalse(record["stopping"]["rhs_min"]["mapped"])
+        changed = emit(parse_cmd_text(text.replace("1e-18", "1e-10"), path_name="test.cmd"))
+        self.assertEqual(plan.decks, changed.decks)
+
+    def test_math_resolution_preserves_groups_and_rebased_decks(self):
+        from vela_sdevice.deck_emit.math_resolution import math_resolution
+        ir = accepted("genius_bjt_sentaurus2022/bjt_m0_des.cmd")
+        ir["stages"][0]["iterations"] = 8
+        ir["stages"][1]["iterations"] = 15
+        plan = emit(ir)
+        traced = math_resolution(plan)["stages"]
+        self.assertEqual(traced[0]["origins"]["iterations"], "Solve")
+        self.assertEqual(traced[0]["requested"]["iterations"], 15)
+        self.assertEqual(traced[0]["sweep"]["initialization"]["poisson_max_iter"], 8)
+        self.assertEqual([s["index"] for s in traced[0]["solve"]], [0, 1])
+        rebased = rebase_stage(plan, 2, {"collector": 3.2, "base": .65})
+        for row, deck in zip(math_resolution(rebased)["stages"], rebased.decks, strict=True):
+            self.assertEqual(row["solver"]["max_iter"], deck["solver"]["max_iter"])
+            self.assertEqual(row["solver"]["method"], deck["solver"]["method"])
+        self.assertEqual(math_resolution(plan)["stages"], traced)
+
+    def test_bvmethods_coupled_metric_includes_poisson_and_respects_overrides(self):
+        from run_bvmethods_ci import DECK, FAMILY, execution_deck
+        from vela_sdevice.deck_emit.math_resolution import math_resolution
+
+        source = FAMILY / "source" / DECK
+        cmd = execution_deck(source.read_text()).replace("Math {", "Math { Digits=7 ErrRef(Poisson)=0.04 ")
+        ir = parse_cmd_text(cmd, path_name=source.name)
+        materials = ("Si", "SiO2")
+        inputs = {"mesh_qualification": qualification(ir, materials),
+                  "materials_report": material_result(ir, materials).report}
+        row = math_resolution(emit(ir, **inputs))["stages"][-1]
+        self.assertEqual(row["stopping"]["metric_path"], "sweep.external_circuit.coupled_update_convergence")
+        metric = row["external_circuit"]["coupled_update_convergence"]
+        self.assertEqual(metric["potential_reference_V"], 0.04)
+        self.assertEqual(metric["digits"], 7)
+        self.assertEqual(row["external_circuit"]["max_iterations"], 20)
+        sidecar = {"schema": "vela.sdevice_sidecar.v1", "bvmethods_operator_profile": "bvmethods_tri3_qf",
+                   "apply_to": [1], "sweep": {"external_circuit": {
+                       "coupled_update_convergence": {"mode": "report", "digits": 6}}}}
+        result = emit(ir, **inputs, sidecar=sidecar)
+        actual = math_resolution(result)["stages"][-1]["stopping"]["operands"]["digits"]
+        self.assertEqual(actual["requested"], 7)
+        self.assertEqual(actual["configured"], 6)
+        self.assertEqual(actual["status"], "overridden")
 
     def test_bvmethods_voltage_rule_matches_the_frozen_sidecar(self):
         from run_bvmethods_ci import DECK, FAMILY, execution_deck
@@ -2218,6 +2289,9 @@ Material="Silicon" {
                                  "sweep": {"external_circuit": circuit}}, "load_states": {}}
         ir = parse_cmd_text(cmd, path_name="equilibrium.cmd")
         result = emit(ir, slot_context=context)
+        from vela_sdevice.deck_emit.math_resolution import math_resolution
+        self.assertEqual(math_resolution(result)["stages"][0]["stopping"]["update_role"],
+                         "extended80_update")
         self.assertEqual(result.decks[0]["sweep"]["initialization"],
                          {"mode": "poisson_block", "poisson_max_iter": 60})
         self.assertEqual(result.decks[0]["solver"]["population_update_convergence"],
@@ -2334,9 +2408,11 @@ class RunnerSmokeTests(unittest.TestCase):
             path_name="pn2d_short.cmd")
         materials = self.runner_materials(runner, ir)
         endpoints = []
+        traces = []
         with tempfile.TemporaryDirectory(prefix="vela-pn2d-population-") as temp:
-            for population in (False, True):
-                root = Path(temp) / str(population)
+            for trial, digits in enumerate((None, 7, 7, 3)):
+                population = digits is not None
+                root = Path(temp) / str(trial)
                 root.mkdir()
                 (root / "mesh.json").write_bytes((fixture / "mesh.json").read_bytes())
                 # A portable, lightly doped PN control on the existing Tri3
@@ -2349,11 +2425,14 @@ class RunnerSmokeTests(unittest.TestCase):
                         for key in ("donors_cm3", "acceptors_cm3"):
                             row[key] = float(row[key]) * 0.01
                         writer.writerow(row)
-                result = emit(ir, materials_report=materials.report,
+                request = deepcopy(ir)
+                if population:
+                    request["math"]["digits"] = digits
+                result = emit(request, materials_report=materials.report,
                               options=EmitOptions(pn2d_population=population, plot_final_only=True))
                 if population:
                     self.assertEqual(result.decks[-1]["solver"]["population_update_convergence"], {
-                        "digits": 7, "potential_reference_V": 0.03,
+                        "digits": digits, "potential_reference_V": 0.03,
                         "electron_reference_cm3": 1e10, "hole_reference_cm3": 2e10,
                     })
                 write_materials(root, materials)
@@ -2371,7 +2450,12 @@ class RunnerSmokeTests(unittest.TestCase):
                 current = float(rows[-1]["current_total_A_per_um"])
                 self.assertTrue(math.isfinite(current) and current != 0.0)
                 endpoints.append(current)
+                if population:
+                    traces.append([(row["bias_V"], row["newton_convergence_reason"],
+                                    int(row["iterations"])) for row in rows])
         self.assertAlmostEqual(endpoints[1] / endpoints[0], 1.0, delta=0.01)
+        self.assertEqual(traces[0], traces[1])
+        self.assertLess(sum(r[2] for r in traces[2]), sum(r[2] for r in traces[0]))
 
     def test_biased_p_contact_pins_minority_quasi_fermi_and_density(self):
         runner = os.environ.get("VELA_EXAMPLE_RUNNER")

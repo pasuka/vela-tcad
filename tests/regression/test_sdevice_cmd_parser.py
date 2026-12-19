@@ -208,6 +208,30 @@ Solve { Quasistationary(Goal {Name="drain" Voltage=10}) {
         ir = self.findings(deck() + "Math { AvalDensGradQF() }\n")
         self.assert_fatal(ir, "E118", 17, "AvalDensGradQF()")
 
+    def test_math_operands_reject_invalid_values_without_exceptions(self):
+        for field in ("Digits", "Digits=2.5", "Digits=-1", "Digits=16", "Digits=1e400",
+                      "-Digits=5", "Iterations=0", "NumberOfThreads=-1", "RhsMin=1e400",
+                      "ErrRef(Poisson)=0", "ErrRef(Electron)=-1", "ErrRef(Hole)=1e400",
+                      "ErrRef(Electron Hole)=1", "ErrRef(Hole)", "RelErrControl=0",
+                      "AvalDerivatives=0", "Extrapolate=0", "LineSearchDamping", "NotDamped=-2"):
+            with self.subTest(field=field):
+                result = self.findings(deck() + "Math {" + field + "}")
+                self.assertIn("E104", result["verdict"]["fatal_ids"])
+                json.dumps(result, allow_nan=False)
+        self.assertIn("E118", self.findings(deck() + "Math { RHSMax=1e4 }")["verdict"]["fatal_ids"])
+        self.assertIn("E104", self.findings(deck().replace("Coupled {", "Coupled(Iterations=0) {"))
+                      ["verdict"]["fatal_ids"])
+
+    def test_math_sources_do_not_change_the_execution_ir(self):
+        text = deck() + "Math {Digits=6.0 ErrRef(Poisson)=0.03 -AvalDerivatives RHSMin=1e-20}"
+        sources = []
+        result = parse_cmd_text(text, path_name="case_des.cmd", math_sources=sources)
+        self.assertEqual(result, self.findings(text))
+        self.assertTrue(result["verdict"]["accepted"])
+        self.assertIs(type(result["math"]["digits"]), int)
+        self.assertEqual(sources[-3]["text"], "ErrRef(Poisson)=0.03")
+        self.assertEqual(sources[-1]["line"], 17)
+
     def test_rhs_min_is_recorded_as_an_unmapped_stopping_rule(self) -> None:
         ir = self.findings(deck() + "Math { RHSMin=1e-20 }\n")
         self.assertTrue(ir["verdict"]["accepted"])

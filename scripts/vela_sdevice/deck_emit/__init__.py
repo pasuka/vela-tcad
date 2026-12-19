@@ -21,8 +21,9 @@ from ..resources import resource_root
 from .bvmethods import apply_bvmethods_profile
 from .strategies import THERMIONIC, select_voltage_strategies
 from .common import DeckEmitError, StageControls, _decimal, _decision, _finite
+from .math_resolution import math_resolution
 from .math_controls import (apply_population_linear_defect, apply_precision, apply_stage_math,
-                            emit_decimal_controls, mixed_population_policy, record_math_decisions)
+                            emit_decimal_controls, mixed_population_policy, record_math_decisions, stage_controls)
 from decimal import Decimal, localcontext
 from .coefficients import v2_key, _set, slot_idvd_coefficients
 from .interfaces import bind_interfaces
@@ -78,6 +79,7 @@ class StagePlanResult:
     # Regeneration preserves save/load snapshots, controls and sidecar decisions
     # when an earlier stage stops before its goal. These are not part of C4.
     _context: dict = field(default_factory=dict, repr=False)
+    solve_groups: list = field(default_factory=list, repr=False)
 
 
 _SLOT_IDVD_PROFILE = "slot_population_phumob_fixed_bias_v1"
@@ -544,7 +546,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     if (slot_context or options.pn2d_obtuse_qualification) and options.population_linear_defect is not None:
         raise DeckEmitError("E407", detail="Bound SLOT and qualified obtuse runs cannot override the linear defect")
     defect_applied = False
-    decks, snapshots = [], {}
+    decks, snapshots, solve_groups = [], {}, []
     voltage_plot_indices = {}
     current_targets = {}
     statements = ir["solve"]["statements"]
@@ -683,9 +685,10 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             method = "frozen_state"
         elif source["equations"] == ["Poisson"]:
             method = "poisson_only"
-        cmd_iterations = source["iterations"] or math_cfg["iterations"] or 100
-        line_damping = source.get("line_search_damping", math_cfg.get("line_search_damping", 1.0))
-        not_damped = source.get("not_damped", math_cfg.get("not_damped", 1000))
+        requested = stage_controls(math_cfg, source)
+        cmd_iterations = requested["iterations"]
+        line_damping = requested["line_search_damping"]
+        not_damped = requested["not_damped"]
         deck["solver"].update(method=method, max_iter=cmd_iterations)
         stage = StageControls(deck, entry, decisions, math_cfg, kind, method,
                               cmd_iterations, line_damping, not_damped)
@@ -717,7 +720,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                     "scale_floor": 1e-30, "min_source_scale_fraction": 0.0,
                     "min_source_scale": 1e-18, "min_newton_max_iter": deck["solver"]["max_iter"]},
                 global_continuity_closure={"mode": "enforce", "tolerance": 0.01, "source_floor": 1e-14})
-        _decision(decisions, "Iterations", source["iterations"] or math_cfg["iterations"],
+        _decision(decisions, "Iterations", cmd_iterations,
                   "solver.max_iter", deck["solver"]["max_iter"], "Stage value takes precedence", "W201", index)
         sweep = {"mode": "iv", "contact": contact, "current_contact": contact,
                  "start": v0, "stop": v1, "step": 1.0,
@@ -727,7 +730,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                  "vtk_format": "vtu", "vtk_fields": fields, "vtk_binary": options.vtu_binary,
                  "csv_all_contacts": True, "write_state_file": entry["output_state"]}
         if entry["kind"] == "sweep":
-            extrapolate = source.get("extrapolate", math_cfg["extrapolate"])
+            extrapolate = requested["extrapolate"]
             if not slot_load_line:
                 predictor = "linear" if extrapolate else "none"
                 sweep["continuation"] = {"predictor": {"mode": predictor}}
@@ -748,7 +751,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         elif method != "poisson_only" and poisson_stages:
             # Preserve the original nonlinear Poisson budget when coalescing
             # equilibrium statements. A single block update is not a solve.
-            poisson_budget = sum(s["iterations"] or math_cfg["iterations"] or 100
+            poisson_budget = sum(stage_controls(math_cfg, s)["iterations"]
                                  for s in poisson_stages)
             sweep["initialization"] = {"mode": "poisson_block",
                                        "poisson_max_iter": poisson_budget}
@@ -950,6 +953,10 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                     _decision(decisions, "--diagnostic", name, "solver.diagnostic_history", True,
                               "Requested solver history", stage=index)
                     continue
+                if name == "newton-history" and (wide_stage_controls or
+                        sweep.get("external_circuit", {}).get("solver") == "coupled_newton"):
+                    raise DeckEmitError("E407", detail="Newton attempt CSV requires a double device sweep "
+                                        "without coupled load-line Newton")
                 diagnostics = sweep.setdefault("diagnostics", {})
                 key = name.replace("-", "_")
                 settings = diagnostics.setdefault(key, {})
@@ -1019,6 +1026,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                     row["name"]: row["decimal_work_function_eV"] for row in metal_reduction["blocking_contacts"]}
         plan["stages"].append(entry)
         decks.append(deck)
+        solve_groups.append(group)
     if not decks:
         raise DeckEmitError("E407", detail="no executable stages")
     if options.population_linear_defect is not None and not defect_applied:
@@ -1032,7 +1040,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     result = StagePlanResult(plan, decks, decisions, deepcopy({"ir": ir, "mesh": mesh, "report": report,
         "work_dir": work_dir, "cmd_name": cmd_name, "sha": sha, "options": options,
         "sidecar": sidecar, "rebases": rebases, "current_starts": current_starts,
-        "saved_voltages": saved_voltages, "slot_context": slot_context, "metal_reduction": metal_reduction}))
+        "saved_voltages": saved_voltages, "slot_context": slot_context, "metal_reduction": metal_reduction}),
+        solve_groups=solve_groups)
     try:
         _validate_result(result)
     except DeckEmitError as error:
@@ -1069,12 +1078,14 @@ def bind_current_start(result: StagePlanResult, stage_index: int,
     return _emit(**context)
 
 
-def write_stage_plan(out_dir: Path, result: StagePlanResult) -> list[Path]:
+def write_stage_plan(out_dir: Path, result: StagePlanResult, *, math_sources=None) -> list[Path]:
     """Validate before writing stage_plan, decks and mapping decisions."""
     _validate_result(result)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     documents = {"stage_plan.json": result.stage_plan, "decisions.json": result.decisions}
+    if result.solve_groups:
+        documents["math_resolution.json"] = math_resolution(result, math_sources)
     documents.update({s["deck"]: d for s, d in zip(result.stage_plan["stages"], result.decks)})
     paths = []
     for name, doc in documents.items():

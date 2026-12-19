@@ -7,6 +7,13 @@ from ..cmd_parser.solve import active_bank_rose_threshold
 from .common import DeckEmitError, _decision
 
 
+def stage_controls(math_cfg, source):
+    """Resolve per-Solve operands before applying numerical profiles."""
+    return {key: source[key] if source.get(key) is not None else math_cfg.get(key, default)
+            for key, default in (("iterations", 50), ("line_search_damping", 1.0),
+                                 ("not_damped", 1000), ("extrapolate", False))}
+
+
 def apply_population_linear_defect(stage, value):
     """Apply the request after operator selection and before filling default keys."""
     if value is None:

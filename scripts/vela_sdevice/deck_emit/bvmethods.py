@@ -3,6 +3,8 @@ from __future__ import annotations
 import math
 
 from ..numerical_profiles import BASIC_STATE_FIELDS
+from ..transport_controls import population_metric
+from .math_controls import stage_controls
 from .strategies import supports_bvmethods_physics
 
 STATE_FIELDS = frozenset(BASIC_STATE_FIELDS)
@@ -177,15 +179,9 @@ def apply_bvmethods_profile(deck, ir, stage, sidecar, *, source_stage=None, init
     if circuit := sweep.get("external_circuit"):
         # Sentaurus settings are resolved per Coupled stage, overriding Math.
         numeric = source_stage if source_stage is not None else stage
-        damping = numeric.get("line_search_damping", ir["math"].get("line_search_damping", 1.0))
-        not_damped = numeric.get("not_damped", ir["math"].get("not_damped", 1000))
-        # Resolve the budget at the actual Coupled stage. An unrelated seed
-        # solve may have a larger solver.max_iter and must not enlarge the
-        # resistor sweep budget or its adaptive step-growth denominator.
-        iterations = numeric.get("iterations")
-        if iterations is None:
-            iterations = ir["math"].get("iterations", 50)
-        circuit.setdefault("max_iterations", iterations)
+        controls = stage_controls(ir["math"], numeric)
+        damping, not_damped = controls["line_search_damping"], controls["not_damped"]
+        circuit.setdefault("max_iterations", controls["iterations"])
         iterations = circuit["max_iterations"]
         if damping != 1 or not_damped < iterations:
             raise ValueError("BVMethods CMD currently supports undamped Sentaurus settings only: LineSearchDamping=1 and NotDamped>=the effective iteration budget; vendor line-search/Bank-Rose algorithms are not implemented")
@@ -196,11 +192,8 @@ def apply_bvmethods_profile(deck, ir, stage, sidecar, *, source_stage=None, init
                 raise ValueError("native_approx supports RelErrControl only; choose legacy stopping for absolute update control")
             metric = circuit.setdefault("coupled_update_convergence", {})
             metric.setdefault("mode", "report")
-            metric.setdefault("digits", ir["math"].get("digits", 5))
-            for key, source in (("electron_reference_cm3", "err_ref_electron_cm3"),
-                                ("hole_reference_cm3", "err_ref_hole_cm3")):
-                if ir["math"].get(source) is not None:
-                    metric.setdefault(key, ir["math"][source])
+            for key, value in population_metric(ir["math"]).items():
+                metric.setdefault(key, value)
         if circuit["solver"] != "coupled_newton":
             raise ValueError("BVMethods CMD profile requires coupled_newton")
         for target, source in (("coupled_initial_outer_step_V", "initial_step"),

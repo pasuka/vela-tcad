@@ -1050,6 +1050,51 @@ raise SystemExit(code)
         self.assertEqual(len(self.calls()), 1)
         self.assertTrue((self.root / "final_des.vtu").exists())
 
+    def test_final_math_report_and_failure_link(self):
+        self.cmd.write_text(self.cmd.read_text() +
+                            "\nMath { NumberOfThreads=3 Digits=6 RHSMin=1e-12 Extrapolate }")
+        self.assert_exit(0, self.call(str(self.cmd), "--check", "--threads", "1",
+                                      "--diagnostic", "newton-history"))
+        run = json.loads((self.work / "run_manifest.json").read_text())
+        trace = json.loads((self.work / run["math_resolution"]).read_text())
+        self.assertEqual(trace["threads"], 1)
+        self.assertEqual(trace["math"]["number_of_threads"], 3)
+        self.assertEqual(trace["source"][-1]["keyword"], "Extrapolate")
+        for row in trace["stages"]:
+            deck = json.loads((self.work / row["deck"]).read_text())
+            self.assertTrue(deck["sweep"]["diagnostics"]["newton_history"]["enabled"])
+            self.assertEqual(row["solver"]["method"], deck["solver"]["method"])
+        self.assertEqual(trace["stages"][-1]["predictor"]["mode"], "linear")
+        self.assert_exit(5, self.call(mode="fail"))
+        report = json.loads((self.work / "fail_report.json").read_text())
+        self.assertEqual(report["math_resolution"], run["math_resolution"])
+        self.assertEqual(report["deck"], trace["stages"][0]["deck"])
+        self.assertNotIn("newton_attempt", report)
+
+    def test_newton_failure_context_uses_current_matching_rows_only(self):
+        from vela_sdevice.orchestrator.newton_report import attempt_summary, history_stamp
+        stage = {"csv": "stage03.csv"}
+        deck = {"sweep": {"diagnostics": {"newton_history": {"enabled": True}}}}
+        a = self.root / "stage03_newton_attempts.csv"
+        i = self.root / "stage03_newton_iterations.csv"
+        a.write_text("run_id,segment_id,attempt_id,reason\nr,4,7,old\n")
+        previous = history_stamp(self.root, stage, deck)
+        self.assertIsNone(attempt_summary(self.root, stage, deck, previous))
+        a.write_text("run_id,segment_id,attempt_id,reason\nr,4,7,old\nr,4,8,step_rejected\n")
+        i.write_text("run_id,segment_id,attempt_id,iteration,raw_update_norm,top_psi_node\n"
+                     "r,4,8,3,0.001,21\nr,5,8,9,0.9,99\n")
+        row = attempt_summary(self.root, stage, deck, previous)
+        self.assertEqual(row["reason"], "step_rejected")
+        self.assertEqual(row["last_iteration"]["top_psi_node"], "21")
+        self.assertEqual(row["last_iteration"]["raw_update_norm"], "0.001")
+        previous = history_stamp(self.root, stage, deck)
+        a.write_text("run_id,segment_id,attempt_id,reason\nr,4,8,interrupted\n")
+        self.assertNotIn("last_iteration", attempt_summary(self.root, stage, deck, previous))
+        i.write_text("run_id,segment_id,attempt_id,iteration,event,raw_update_norm,top_psi_node\n"
+                     "r,4,8,1,compensated_population,0,0\n")
+        last = attempt_summary(self.root, stage, deck, previous)["last_iteration"]
+        self.assertEqual(last, {"iteration": "1", "event": "compensated_population"})
+
     def test_check_records_input_byte_identity_and_cli_arguments(self):
         path = self.root / "numerics.json"
         path.write_bytes(b'{ "schema": "vela.sdevice_sidecar.v1" }\r\n')

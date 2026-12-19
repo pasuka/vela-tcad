@@ -19,6 +19,7 @@ import time
 from ..cmd_parser import parse_cmd_file
 from ..cmd_parser.syntax import SourceNumber
 from .configuration import resolve_configuration, select_transport
+from .newton_report import attempt_summary, history_stamp
 from ..deck_emit import DeckEmitError, EmitOptions, bind_current_start, emit_stage_plan, rebase_stage, write_stage_plan
 from ..physics_selection import active_models_from_ir, bind_physics
 from ..materials import MaterialsError, default_models_par_path, emit_materials, write_materials
@@ -102,7 +103,8 @@ class DeviceRun:
     def __init__(self, cmd, options):
         self.cmd, self.options = Path(cmd).resolve(), options
         source_arithmetic = {}
-        self.ir = parse_cmd_file(self.cmd, arithmetic_input=source_arithmetic,
+        self.math_sources = []
+        self.ir = parse_cmd_file(self.cmd, arithmetic_input=source_arithmetic, math_sources=self.math_sources,
             native_sti_avalanche=bool(getattr(options, "ideal_metal", None)
                                       or getattr(options, "finite_metal", None)))
         self.source_temperature = source_arithmetic.get("temperature_K")
@@ -116,6 +118,7 @@ class DeviceRun:
         self.lock = RunLock(self.work / ".lock")
         self.stream = None
         self.stage = None
+        self.history_before = None
         self.proc = None
         self.interrupted = False
         self.signal_number = None
@@ -163,6 +166,7 @@ class DeviceRun:
         try:
             self.work.mkdir(parents=True, exist_ok=True)
             self.lock.acquire()
+            (self.work / "math_resolution.json").unlink(missing_ok=True)
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             self.stream = self.log_path.open("a", encoding="utf-8")
             self._signals()
@@ -487,6 +491,7 @@ class DeviceRun:
                 count = 1 if self.options.initial_only else len(self.result.decks)
                 for index in range(count):
                     self.stage = index
+                    self.history_before = None
                     if self.interrupted:
                         raise RunError("E801", f"Interrupted by signal {self.signal_number} before stage {index}")
                     stage = self.result.stage_plan["stages"][index]
@@ -520,6 +525,12 @@ class DeviceRun:
                                "accepted_points": len(records), "reached_voltages_V": voltages,
                                "requested_arithmetic_precision": precision,
                                "reported_arithmetic_precision": reported_precision}
+                    reasons = {}
+                    for row in records:
+                        if reason := row.get("newton_convergence_reason"):
+                            reasons[reason] = reasons.get(reason, 0) + 1
+                    if reasons:
+                        runtime["newton_convergence_reasons"] = reasons
                     if index in self.extended_states:
                         runtime["accepted_extended80_state"] = self.extended_states[index].record
                     if stopped:
@@ -616,6 +627,15 @@ class DeviceRun:
     def _failure(self, error):
         report = {"stage": self.stage, "message_id": error.message_id, "message": error.message,
                   "details": error.details, "exit_code": error.exit_code}
+        if self.stage is not None and self.result is not None:
+            entry = self.result.stage_plan["stages"][self.stage]
+            report["deck"] = entry["deck"]
+            if "math_resolution" in self.manifest:
+                report["math_resolution"] = self.manifest["math_resolution"]
+            if error.message_id in ("E501", "E502", "E503"):
+                summary = attempt_summary(self.work, entry, self.result.decks[self.stage], self.history_before)
+                if summary:
+                    report["newton_attempt"] = summary
         try:
             self.log("FATAL", str(error))
         except OSError:
@@ -776,7 +796,8 @@ class DeviceRun:
             inputs = self.result.stage_plan["inputs"]
             inputs.pop("sidecar", None)
             inputs["configuration"] = configuration
-        write_stage_plan(self.work, self.result)
+        write_stage_plan(self.work, self.result, math_sources=self.math_sources)
+        self.manifest["math_resolution"] = "math_resolution.json"
         self.manifest["decisions"] = self.result.decisions
         self.manifest["sidecar_overrides"] = [{"stage": s["index"], "keys": s["sidecar_overrides"]}
                                              for s in self.result.stage_plan["stages"]]
@@ -811,6 +832,7 @@ class DeviceRun:
         if os.name == "nt" and not str(self.work).isascii():
             deck_path = "./" + deck_path
         args = runner + ["--config", deck_path, "--log", runner_log.name, "--log-profile", profile]
+        self.history_before = history_stamp(self.work, stage, self.result.decks[index])
         try:
             self.proc = subprocess.Popen(args, cwd=self.work, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0)

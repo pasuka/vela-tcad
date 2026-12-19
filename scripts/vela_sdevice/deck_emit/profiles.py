@@ -174,7 +174,9 @@ def apply_two_terminal_population(stage: StageControls, *, contacts, mesh, curre
         if "block_absolute_convergence" in population_solver:
             population_solver["block_absolute_convergence"]["mode"] = "report"
         _decision(stage.decisions, "RelErrControl", True, "solver.population_update_convergence", update,
-                  "Use the CMD relative update threshold; native RhsMin mapping is unavailable on this path",
+                  ("Record the update metric only; compensated Newton stops on residuals"
+                   if options.compensated_population else
+                   "Use the CMD relative update threshold; native RhsMin mapping is unavailable on this path"),
                   stage=stage.index)
     if stage.entry["kind"] == "sweep" and stage.method == "poisson_only":
         raise DeckEmitError("E407", detail="Population sweep requires coupled continuity equations")

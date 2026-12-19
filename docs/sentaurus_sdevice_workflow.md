@@ -73,7 +73,7 @@ vela device [选项] <name_des.cmd | name_des | name>
 Vela 自有选项：`--check`、`--allow-lossy`、`--keep-intermediate/--no-keep-intermediate`、
 `--vtu-binary`（默认）、`--vtu-ascii`、`--plot-final-only`、`--diagnostic`。
 Use repeatable `--diagnostic terminal-balance`, `--diagnostic continuity-balance`,
-`--diagnostic transport`, or `--diagnostic solver-history` to request reports. Terminal and continuity
+`--diagnostic transport`, `--diagnostic newton-history`, or `--diagnostic solver-history` to request reports. Terminal and continuity
 reports default to all declared electrodes when no contact list was provided.
 
 For a classical, voltage-driven silicon diode with one thermionic Schottky
@@ -448,7 +448,7 @@ TDX 从 DF-ISE 生成的 TDR 可能会将掺杂单位标为 `?`。自动掺杂�
 这类单位标签，需先按源数据确认并提供浓度单位。
 | Electrode | 大小写敏感的接触名，Voltage、栅 Barrier/WorkFunction/Material、Schottky、Resist/Resistor | 不支持分布电阻或掺杂多晶硅栅；电阻只可在扫描接触；`sdevice_gate_contact_mapping`/`sdevice_deck_emit` |
 | Physics | 等温 DD、Boltzmann/Fermi、常数/Masetti 迁移率、高场、SRH/Auger、OldSlotboom、VanOverstraeten、已映射带间隧穿与固定电荷 | 有效作用域需可表达；`.par` 活跃参数逐项门控；IALMob/热输运及未映射系数模型拒绝；`sdevice_materials` |
-| Math | 线程、Iterations、Extrapolate、ExitOnFailure、AvalDerivatives、已映射 BreakCriteria；解析并记录 Digits/RelErrControl/ErrRef | stage Iterations 映射 max_iter；Extrapolate 映射到扫段的 `sweep.continuation.predictor.mode`，同段的 `Quasistationary(Extrapolate ...)` 或 `-Extrapolate` 优先；Digits/RelErrControl/ErrRef 记录 W201，不替代 Vela 接受规则 |
+| Math | 线程、Iterations、Extrapolate、ExitOnFailure、AvalDerivatives、已映射 BreakCriteria；解析并记录 Digits/RelErrControl/ErrRef | stage Iterations 映射 max_iter；Extrapolate 映射到扫段的 `sweep.continuation.predictor.mode`，同段的 `Quasistationary(Extrapolate ...)` 或 `-Extrapolate` 优先；Digits/RelErrControl/ErrRef 按阶段映射，见下文 Math 参数与实际判停 |
 | Solve | 初始/续接 Coupled、单接触 Quasistationary 电压或电流目标、Save/Load、Plot/CurrentPlot Time、NewCurrentPrefix | HDF5 状态链；Current Time 在实际运行时绑定；多 Goal/Transient/Continuation/ACCoupled/System 拒绝 |
 | ABA/外接电阻/电流目标/Schottky | 解析、校验、deck 发射已有覆盖；门控成功可生成计划 | `sdevice_deck_emit` + WP12 中性网格 `--check`；除具名验收外，原生数值资格未建立 |
 | Plot | 第 3.3 节数据名、`/Vector`、VTU/PVD、ASCII 或 inline base64 binary | 不能提供的已识别字段 W202；坐标采样/积分/极值 CurrentPlot 请求 W105/W106 |
@@ -608,6 +608,37 @@ Remove-Item Env:PYTHONPATH
 
 本节列出的命令在 WP12 中已实际执行；前面 `<...>` 与库接口 code block 是调用签名，需代入实际文件。
 
+### 2. Math 参数与实际判停
+
+成功生成阶段计划时，`sd-sim` 同时写入 `math_resolution.json`
+（`vela.math_resolution.v1`），由 `run_manifest.json` 的 `math_resolution`
+字段指向。可先运行 `sd-sim --check input.cmd` 检查映射，再运行仿真核实实际接受原因。
+
+- `source` 保存 CMD 中 Math 关键字的原文和行号，`math` 为解析后的值，含默认值。
+  直接传入 IR 时可能缺少源位置。默认 Iterations 为 50，Digits 为 5，RelErrControl 开启。
+  Iterations 必须为正整数，Digits 为 0 到 15 的整数。
+- `stages[].solve` 列出合并到该阶段的语句。末条语句的显式设置优先于 Math。
+  `requested` 和 `origins` 记录迭代、阻尼和外推请求及来源。核对数值策略时请查看
+  `solver`、`external_circuit`、`predictor`、`input_state`、`sidecar_overrides`
+  和该阶段的 JSON 输入。它们反映应用器件配置和重设起点后的结果。报告只摘录已输出的字段，
+  缺省行为由对应求解器决定。通用 Derivatives 没有统一开关，雪崩导数查看
+  `derivatives.avalanche` 对应的 `source_jacobian`。
+- `stopping.operands` 区分请求值、目标字段、实际配置值及覆盖情况。
+  `matches` 仅表示配置值相符。判断是否用于收敛需要结合 `update_role`。
+  适用的 `native_approx` 路径按物理更新误差 E < 1 或限定归一化范围内的映射 RHS < 1e-5 判停，
+  另有有限性和线性精度检查。补偿载流子 Newton 按残差和相应质量条件判停，
+  即使输入含 Digits 和 ErrRef，更新指标也不控制此路径的接受。
+  单体四场密度梯度求解标为 `four_field_residual`，端到端扩展精度更新标为 `extended80_update`。
+  独立 Poisson 阶段及冻结状态标为 `not_applicable`。W201 表示启发式映射。
+  RHSMin 仅记录 W115，RHSMax 与 RhsAndUpdateConvergence 返回 E118。
+  以上规则均未认定与原生 SDevice 严格等价。
+- 实际运行后，若接受点 CSV 提供判停原因，清单中的 `stages[].newton_convergence_reasons`
+  按原因计数。用 `--diagnostic newton-history` 可在受支持的双精度器件扫描中输出
+  `stageNN_newton_attempts.csv` 与 `stageNN_newton_iterations.csv`，不支持扩展精度
+  阶段或耦合负载线。E501、E502、E503 失败时，`fail_report.json` 可附带本次运行
+  默认路径下最新尝试的 `newton_attempt`，按运行、分段和尝试编号关联末次迭代。
+  自定义历史文件、没有新记录或该算法未提供的诊断量可能缺失。
+
 ## 3. 输出契约（C6）
 
 ### 3.1 文件命名
@@ -705,7 +736,7 @@ Vela 替换：器件 plot `.tdr` → `.vtu`；`.sav` → `.h5`；另生成 `<plo
 | W114 | warning | — | `Physics model '{key}' is recorded as metadata only` | 有效集中 `status=metadata_only` 的模型 |
 | W115 | warning | — | `Math RhsMin is recorded but the native RHS stopping test is not mapped` | Vela 的残差范数及接受规则仍按当前求解路径执行 |
 | W116 | warning | — | `Thermode boundaries are inactive for an isothermal calculation` | 等温求解不装配热边界 |
-| W201 | warning | — | `Math '{kw}={value}' mapped heuristically to '{vela}'` | Iterations 映射 `solver.max_iter`；Digits/RelErrControl/ErrRef 仅记录，目标为空，不声明原生收敛等价 |
+| W201 | warning | — | `Math '{kw}={value}' mapped heuristically to '{vela}'` | Iterations 映射 `solver.max_iter`；Digits/RelErrControl/ErrRef 依求解路径生效，参见 `math_resolution.json` |
 | W202 | warning | — | `Plot field '{data_name}' is not available in Vela; skipped` | 如 `eTemperature` |
 | W203 | warning | — | `Implicit plot fields appended: {list}` | 无 `PlotExplicit` 时 |
 | W204 | warning | — | `Device plot '{tdr}' is written as '{vtu}'` | `.tdr`→`.vtu` |
@@ -895,11 +926,10 @@ does not claim native RHSMin equivalence. Independent work-point quality
 is reported; nonfinite and linear precision rejection remain enforced.
 
 The effective Coupled stage's Iterations overrides Math for the external
-resistor budget and adaptive increment. Digits and carrier ErrRef populate
+resistor budget and adaptive increment. Digits and explicit Poisson and carrier ErrRef values populate
 its update metric, with explicit sidecar controls taking precedence.
 Absolute update control is unsupported by native_approx and fails conversion.
-RhsMin and RhsAndUpdateConvergence remain recorded, not general mappings to
-the diagnostic rule. Explicit physical coordinates/legacy stopping/full
+RhsMin is recorded with W115. RhsAndUpdateConvergence and RHSMax return E118. Explicit physical coordinates/legacy stopping/full
 derivatives or QF state preserve rollback paths. Other operator defaults and
 the PN2D discretization bundle remain separate.
 

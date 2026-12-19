@@ -835,7 +835,7 @@ _MATH_RECORDED = {
     "autocnpminstepfactor", "autonpminstepfactor", "newtonplot",
 }
 
-def parse_math_block(block: Block, ctx: ParseContext, math: dict) -> None:
+def parse_math_block(block: Block, ctx: ParseContext, math: dict, sources=None) -> None:
     section = "Math"
     stream = TokenStream(block.body, ctx.source)
     try:
@@ -860,8 +860,21 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict) -> None:
                 _, group, last = stream.take_group()
                 brace_group = True
             text = assignment_text(key, value)
+            if sources is not None:
+                sources.append({"line": key.line, "keyword": name,
+                                "text": ctx.source.slice(key.start, last.end)})
+            if base in {"iterations", "digits", "notdamped", "linesearchdamping", "rhsmin",
+                        "numberofthreads", "number_of_threads"}:
+                if value is None or group is not None or negated:
+                    raise SyntaxIssue(f"{name} requires one numeric assignment", key.line, text)
+            if base in {"relerrcontrol", "derivatives", "avalderivatives", "exitonfailure"}:
+                if value is not None or group is not None:
+                    raise SyntaxIssue(f"{name} does not take arguments", key.line, text)
             if base == "iterations":
-                math["iterations"] = parse_int(value, "Iterations")
+                count = parse_int(value, "Iterations")
+                if count < 1:
+                    raise SyntaxIssue("Iterations must be positive", key.line, text)
+                math["iterations"] = count
             elif base == "linesearchdamping":
                 math["line_search_damping"] = parse_number(value, "LineSearchDamping")
                 if not 0 < math["line_search_damping"] <= 1:
@@ -871,7 +884,10 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict) -> None:
                 if math["not_damped"] < 0:
                     raise SyntaxIssue("NotDamped must be nonnegative", key.line, text)
             elif base == "digits":
-                math["digits"] = coerce_value(value)
+                digits = parse_int(value, "Digits")
+                if not 0 <= digits <= 15:
+                    raise SyntaxIssue("Digits must be an integer in [0,15]", key.line, text)
+                math["digits"] = digits
             elif base == "relerrcontrol":
                 math["rel_err_control"] = not negated
             elif base == "plotexplicit":
@@ -879,13 +895,15 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict) -> None:
                     raise SyntaxIssue("PlotExplicit does not take arguments", key.line, text)
                 math["plot_explicit"] = not negated
             elif base == "errref":
-                carrier = group[0].value.lower() if group else ""
-                if carrier == "poisson":
-                    math["err_ref_poisson_V"] = parse_number(value, "ErrRef")
-                elif carrier == "electron":
-                    math["err_ref_electron_cm3"] = parse_number(value, "ErrRef")
-                elif carrier == "hole":
-                    math["err_ref_hole_cm3"] = parse_number(value, "ErrRef")
+                if negated or brace_group or not group or len(group) != 1 or value is None:
+                    raise SyntaxIssue("Expected ErrRef(equation)=value", key.line, text)
+                carrier = group[0].value.lower()
+                if carrier in ("poisson", "electron", "hole"):
+                    reference = parse_number(value, "ErrRef")
+                    if not 0 < reference < float("inf"):
+                        raise SyntaxIssue("ErrRef must be finite and positive", key.line, text)
+                    unit = "V" if carrier == "poisson" else "cm3"
+                    math[f"err_ref_{carrier}_{unit}"] = reference
                 else:
                     math["ignored"].append({"keyword": f"ErrRef({group[0].value if group else ''})",
                                             "value": value.value if value else None,
@@ -921,6 +939,8 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict) -> None:
                     raise SyntaxIssue("Conflicting ExtendedPrecision settings", key.line, text)
                 math["arithmetic_precision"] = precision
             elif base == "extrapolate":
+                if value is not None:
+                    raise SyntaxIssue("Expected Extrapolate or -Extrapolate", key.line, text)
                 math["extrapolate"] = not negated
                 for option in group or []:
                     if option.kind == "word" and not is_number(option.value):
@@ -962,9 +982,12 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict) -> None:
             elif base == "exitonfailure":
                 math["exit_on_failure"] = not negated
             elif base in ("numberofthreads", "number_of_threads"):
-                math["number_of_threads"] = parse_int(value, "NumberOfThreads")
+                count = parse_int(value, "NumberOfThreads")
+                if count < 1:
+                    raise SyntaxIssue("NumberOfThreads must be positive", key.line, text)
+                math["number_of_threads"] = count
             elif base == "rhsmin":
-                if negated or group is not None or not parse_number(value, "RhsMin") > 0:
+                if not 0 < parse_number(value, "RhsMin") < float("inf"):
                     raise SyntaxIssue("RhsMin requires a positive number", key.line, text)
                 math["ignored"].append({"keyword": name, "value": value.value,
                                         "line": key.line, "finding_id": "W115"})

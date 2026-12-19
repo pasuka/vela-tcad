@@ -43,7 +43,9 @@ def coupled_sweeps(stages, *, quantum=False):
 
 def population_metric(math_cfg, *, pn2d=False):
     """Map Digits and explicit ErrRef values, preserving the PN2D voltage default."""
-    update = {"digits": math_cfg["digits"]}
+    # Direct profile callers may supply a partial Math block. Match the CMD
+    # default while retaining an explicit Digits=0.
+    update = {"digits": math_cfg.get("digits", 5)}
     if pn2d:
         update["potential_reference_V"] = math_cfg.get("err_ref_poisson_V", 0.0258)
     for source, key in (("err_ref_poisson_V", "potential_reference_V"),

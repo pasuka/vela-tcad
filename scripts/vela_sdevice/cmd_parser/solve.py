@@ -138,7 +138,10 @@ def _parse_coupled(head: Token, stream: TokenStream, ctx: ParseContext) -> dict:
                 option_stream.next()
                 value = option_stream.take_value()
             if key.value.lower() == "iterations" and value is not None:
-                statement["iterations"] = parse_int(value, "Iterations")
+                count = parse_int(value, "Iterations")
+                if count < 1:
+                    raise SyntaxIssue("Iterations must be positive", key.line, key.value)
+                statement["iterations"] = count
             elif key.value.lower() == "linesearchdamping" and value is not None:
                 damping = parse_number(value, "LineSearchDamping")
                 if not 0 < damping <= 1:
@@ -339,7 +342,7 @@ def active_bank_rose_threshold(stage: dict, math: dict) -> Optional[int]:
     """Return the requested threshold when a carrier stage can activate it."""
     if stage["kind"] not in ("initial", "sweep") or stage["equations"] == ["Poisson"]:
         return None
-    iterations = stage["iterations"] or math["iterations"] or 100
+    iterations = stage["iterations"] if stage["iterations"] is not None else math["iterations"]
     threshold = stage.get("not_damped", math.get("not_damped"))
     return threshold if threshold is not None and threshold < iterations else None
 

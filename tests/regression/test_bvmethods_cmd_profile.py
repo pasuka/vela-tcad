@@ -54,6 +54,17 @@ class BVMethodsCmdProfileTests(unittest.TestCase):
         self.assertEqual(deck["solver"]["carrier_row_convergence"]["mode"], "report")
         self.assertEqual(deck["solver"]["global_continuity_closure"]["mode"], "enforce")
 
+    def test_partial_math_defaults_digits_only_when_absent(self):
+        for digits, expected in ((None, 5), (0, 0), (7, 7)):
+            with self.subTest(digits=digits):
+                deck, ir, stage, _ = self.inputs()
+                ir["math"].pop("digits", None)
+                if digits is not None:
+                    ir["math"]["digits"] = digits
+                apply_bvmethods_profile(deck, ir, stage, {})
+                metric = deck["sweep"]["external_circuit"]["coupled_update_convergence"]
+                self.assertEqual(metric["digits"], expected)
+
     def test_approximate_stopping_reads_math_update_references_and_preserves_override(self):
         d, ir, stage, _ = self.inputs()
         ir["math"].update(digits=6, err_ref_electron_cm3=2e10, err_ref_hole_cm3=3e10)
