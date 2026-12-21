@@ -21,6 +21,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 from build_vela_sdevice_pyz import build_archive
 from vela_sdevice.log_levels import WORKBENCH_COMMAND_ENV
 from vela_sdevice.materials import default_models_par_path
+from vela_sdevice.output_metadata import resolve_plot_fields
 from vela_sdevice.plt import read_plt_document
 from vela_sdevice.vtu import read_numeric_array
 from vela_sdevice.orchestrator.outputs import vtu_metadata
@@ -1337,6 +1338,25 @@ raise SystemExit(code)
             self.assertTrue(all(len(values) == 82 for values in fields))
             results.append((curve, fields))
         self.assertEqual(*results)
+
+    def test_final_plot_reads_array_descriptors_before_raw_appended_data(self):
+        path = self.root / "raw.vtu"
+        header = (b'<VTKFile><UnstructuredGrid><Piece><PointData>'
+                  b'<DataArray Name="ElectricField" NumberOfComponents="3" format="appended" offset="0"/>'
+                  b'</PointData><CellData><DataArray Name="Generation" format="appended" offset="16"/>'
+                  b'</CellData></Piece></UnstructuredGrid><AppendedData encoding="raw">_')
+        payload = b'\x0c\x00\x00\x00' + bytes(12) + b'\x04\x00\x00\x00\xff\x00<&'
+        path.write_bytes(header + payload + b'</AppendedData>\n</VTKFile>')
+        requests = [{"data_name": "ElectricField", "component": "vector"},
+                    {"data_name": "Generation", "component": "element"},
+                    {"data_name": "Generation", "component": "scalar"}]
+        fields = resolve_plot_fields(path, requests)
+        self.assertEqual([field["status"] for field in fields], ["written", "written", "unavailable"])
+
+        for invalid in (b"<VTKFile><PointData></VTKFile>", header + payload):
+            path.write_bytes(invalid)
+            with self.assertRaisesRegex(OSError, "Invalid final VTU"):
+                resolve_plot_fields(path, requests)
 
     def test_final_plot_reports_actual_arrays_and_isothermal_material_fields(self):
         runner = os.environ.get("VELA_EXAMPLE_RUNNER")

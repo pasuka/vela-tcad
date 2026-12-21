@@ -13,6 +13,14 @@ def _vtu_arrays(path):
     with Path(path).open("rb") as stream:
         domain = None
         for event, item in ET.iterparse(stream, events=("start", "end")):
+            if event == "start" and item.tag == "AppendedData" and item.get("encoding") == "raw":
+                # All array descriptors precede the opaque bytes, which are not XML.
+                # Check the closing tags without streaming the payload through Expat.
+                size = stream.seek(0, io.SEEK_END)
+                stream.seek(max(0, size - io.DEFAULT_BUFFER_SIZE))
+                if not re.search(rb"</AppendedData>\s*</VTKFile>\s*\Z", stream.read()):
+                    raise ET.ParseError("incomplete raw AppendedData")
+                break
             if item.tag in ("PointData", "CellData"):
                 domain = item.tag if event == "start" else None
             elif event == "start" and item.tag == "DataArray" and domain:
