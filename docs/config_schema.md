@@ -2248,6 +2248,10 @@ Method selection:
   `sweep.frozen_state_compute_current=true` evaluates terminal currents on the
   supplied state. Replay success and zero residual placeholders do not imply
   that the state satisfies the nonlinear equations or any acceptance gates.
+  For a single frozen point with terminal current evaluation enabled,
+  `sweep.frozen_supply_voltage_V` records the saved external voltage in volts.
+  The replay uses the device bias for the state and reports the external
+  voltage separately. It does not solve a new load line.
 
 Commonly used controls:
 - max_iter
@@ -5287,6 +5291,25 @@ target with each entry in `current_points_A_per_um`. The accepted equation is
 have the same scalar-control meaning as for the resistor mode. The two modes
 are mutually exclusive.
 
+A legacy double-precision population Newton IV ramp may use
+`sweep.write_secant_file` with `write_state_file` to retain its penultimate
+accepted state at the goal. The next same-direction ramp may pair
+`sweep.resume_secant_file` with `initial_state_file` to reuse the accepted
+junction and restore the predictor history. Use distinct HDF5 files. The
+runner checks the device inputs, solver, mesh, endpoint and direction before
+reusing the state. A mismatched pair is rejected. A standalone initial
+state continues to seed a fresh solve. This option excludes compensated
+states, explicit bias lists, simultaneous goals and circuit controls.
+
+An ordinary double-precision IV ramp may specify secondary targets in
+`sweep.voltage_goals`, for example
+`[{"contact":"gate","start_V":0,"stop_V":1.2}]`.
+The primary contact needs distinct start and stop voltages. Each secondary
+contact must be unique and distinct from the primary. At each trial, including
+a retry, all targets use the same fraction of the primary ramp. Both directions
+are supported. Explicit bias lists, arclength, series resistance, fixed current
+and voltage-to-current control cannot be combined with this list.
+
 For a Newton voltage sweep, optional
 `sweep.fixed_contact_current: {"contact": "base", "value_A_per_um": 1e-8}`
 holds the signed current at a separate ohmic terminal. Each trial solves
@@ -5616,6 +5639,15 @@ breakdown (for BV reverse):
 - breakdown.max_electric_field_V_per_m
 - breakdown.current_jump_ratio
 - breakdown.non_convergence
+
+For a double-precision sweep, set `breakdown.voltage_contact` together with
+one or more of `voltage_abs_V`, `voltage_min_V` and `voltage_max_V` in the
+same breakdown object. These compare the accepted device voltage in volts
+against an absolute limit (positive), a signed lower limit or a signed
+upper limit, respectively. A lower limit must be less than an upper limit.
+Equality triggers a stop. The triggering point is retained with criterion
+`voltage_abs`, `voltage_min` or `voltage_max`. A series resistor changes the
+supply voltage but the criterion still uses the device terminal.
 
 Terminal-current stop criteria (every sweep mode; Sentaurus
 `BreakCriteria{ Current(...) }`):

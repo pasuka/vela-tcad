@@ -907,6 +907,35 @@ raise SystemExit(code)
         self.assertEqual(stage["accepted_extended80_state"]["voltages_V"]["anode"], literal)
         self.assertTrue((self.root / "current_des.plt").exists())
 
+    def test_secant_replacement_rejected_before_resume(self):
+        from vela_sdevice.orchestrator.checkpoints import file_sha256, verify_secant
+        from vela_sdevice.orchestrator.support import RunError
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            name = "mid.secant.h5"
+            (work / name).write_bytes(b"accepted")
+            stages = [{"checkpoint": {"secant": name, "secant_sha256": file_sha256(work / name)}}]
+            verify_secant(work, name, stages)
+            (work / name).write_bytes(b"replaced")
+            with self.assertRaises(RunError):
+                verify_secant(work, name, stages)
+
+    def test_checkpoint_replacement_rejected_before_load(self):
+        from vela_sdevice.orchestrator.checkpoints import accepted_checkpoint, verify_parent
+        from vela_sdevice.orchestrator.support import RunError
+
+        state = self.root / "equilibrium.h5"
+        state.write_bytes(b"accepted state")
+        completed = [{"index": 0, "checkpoint": accepted_checkpoint(self.root, {"output_state": state.name}, None)},
+                     {"index": 1, "checkpoint": {"archive": "other.h5"}}]
+        verify_parent(self.root, 0, state.name, completed)
+        state.write_bytes(b"rejected trial")
+        with self.assertRaisesRegex(RunError, "changed after acceptance"):
+            verify_parent(self.root, 0, state.name, completed)
+        state.unlink()
+        with self.assertRaisesRegex(RunError, "Cannot restore"):
+            verify_parent(self.root, 0, state.name, completed)
+
     def test_strict_load_checks_the_named_parent_before_starting_runner(self):
         from hashlib import sha256
         from vela_sdevice.orchestrator import DeviceRun
@@ -922,6 +951,7 @@ raise SystemExit(code)
             stage_plan={"stages": [{"index": 0, "output_state": saved},
                                    {"index": 1, "output_state": latest},
                                    {"index": 2, "input_state": saved}]},
+            input_stages={1: 0, 2: 0},
             decks=[{}, {}, {"solver": {"require_end_to_end_precision": True}}],
         )
         parent = AcceptedExtendedStage(
@@ -1518,6 +1548,102 @@ raise SystemExit(code)
         self.assertEqual(manifest["tdr_output"]["stage"], manifest["stages"][-1]["index"])
         self.assertTrue(tdr.with_suffix(".vtu").is_file())
         self.assertFalse(list(root.glob(".tdr-*")))
+
+    def test_current_prefix_and_checkpoint_index_across_load(self):
+        text = self.cmd.read_text().replace('Quasistationary(', 'Save(FilePrefix="start") Quasistationary(')
+        self.cmd.write_text(text.rstrip()[:-1] + '''
+            NewCurrentPrefix="branch_" Load(FilePrefix="start")
+            Quasistationary(Goal{Name="anode" Voltage=-.5}) {Coupled {Poisson Electron Hole}}
+            Save(FilePrefix="end") Plot(FilePrefix="selected") }''')
+        self.assert_exit(0, self.call())
+        outputs = json.loads((self.work / "output_index.json").read_text())
+        stages = outputs["stages"]
+        self.assertEqual(stages[2]["input_stage"], 0)
+        self.assertEqual(stages[2]["curve"]["first_row"], 0)
+        self.assertEqual(stages[3]["curve"]["first_row"], stages[2]["accepted_points"])
+        self.assertEqual(stages[3]["curve"]["file"], "branch_current_des.plt")
+        self.assertEqual(stages[3]["checkpoint"]["archive"], "end_des.h5")
+        self.assertIn("selected_des.vtu", stages[3]["fields"][-1]["files"])
+        self.assertEqual((self.root / "selected_des.vtu").read_bytes(), (self.root / outputs["final_vtu"]).read_bytes())
+
+    def test_real_runner_restores_load_line_observables(self):
+        import csv
+        runner = os.environ.get("VELA_EXAMPLE_RUNNER")
+        if not runner or not Path(runner).is_file():
+            self.skipTest("VELA_EXAMPLE_RUNNER unavailable")
+        header = self.cmd.read_text().split("Solve {")[0].replace(
+            'Name="anode" Voltage=0', 'Name="anode" Voltage=0 Resist=1000')
+        self.cmd.write_text(header + '''Solve {
+            Poisson Coupled {Poisson Electron Hole}
+            Quasistationary(InitialStep=.25 MaxStep=.25 Goal{Name="anode" Voltage=.05})
+                {Coupled {Poisson Electron Hole}}
+            Save(FilePrefix="mid") NewCurrentPrefix="reload_" Load(FilePrefix="mid")
+            NewCurrentPrefix="end_"
+            Quasistationary(InitialStep=.25 MaxStep=.25 Goal{Name="anode" Voltage=.08})
+                {Coupled {Poisson Electron Hole}}
+        }''')
+        self.assert_exit(0, self.call(str(self.cmd), "--keep-intermediate", env={"VELA_EXAMPLE_RUNNER": runner}))
+        outputs = json.loads((self.work / "output_index.json").read_text())["stages"]
+        with (self.work / "stage01.csv").open() as stream:
+            saved = list(csv.DictReader(stream))[-1]
+        with (self.work / "stage02.csv").open() as stream:
+            loaded, = list(csv.DictReader(stream))
+        with (self.work / "stage03.csv").open() as stream:
+            first = next(csv.DictReader(stream))
+        meta = vtu_metadata(self.work / outputs[2]["fields"][-1]["source"])
+        _, rows = read_plt_document((self.root / "reload_current_des.plt").read_text())
+        terminal = rows[0]["anode"]
+        self.assertAlmostEqual(float(saved["outer_voltage_V"]), .05)
+        self.assertGreater(float(saved["current_total_A_per_um"]), 0)
+        self.assertAlmostEqual(float(saved["inner_voltage_V"]) + 1000 * float(saved["current_total_A_per_um"]),
+                               .05, delta=1e-7)
+        for column, field, key in (("inner_voltage_V", "InnerVoltage_V", "inner_voltage_V"),
+                                   ("outer_voltage_V", "OuterVoltage_V", "outer_voltage_V"),
+                                   ("current_total_A_per_um", "TotalCurrent_A_per_um", "total_current_A_per_um")):
+            expected = float(saved[column])
+            self.assertAlmostEqual(float(loaded[column]), expected, delta=1e-12)
+            self.assertAlmostEqual(terminal[key], expected, delta=1e-12)
+            self.assertAlmostEqual(meta["anode_" + field], expected, delta=1e-12)
+        self.assertAlmostEqual(float(first["outer_voltage_V"]), .05, delta=1e-12)
+        self.assertAlmostEqual(float(first["inner_voltage_V"]), float(saved["inner_voltage_V"]), delta=1e-7)
+
+    def test_real_runner_synchronized_goals_break_and_restart(self):
+        import csv
+        runner = os.environ.get("VELA_EXAMPLE_RUNNER")
+        if not runner or not Path(runner).is_file():
+            self.skipTest("VELA_EXAMPLE_RUNNER unavailable")
+        self.cmd.write_text(self.cmd.read_text().split("Solve {")[0] + '''
+            Math { ExitOnFailure BreakCriteria { Voltage(Contact="cathode" MinVal=-.009) } }
+            Solve {
+              Poisson Coupled { Poisson Electron Hole }
+              NewCurrentPrefix="both_"
+              Quasistationary(InitialStep=.25 MaxStep=.25
+                  Goal {Name="anode" Voltage=.04} Goal {Name="cathode" Voltage=-.02}) {
+                Coupled { Poisson Electron Hole }
+                CurrentPlot(Time=(0;.5;1))
+                Plot(FilePrefix="cross" when(Contact="cathode" Voltage=-.009))
+              }
+              Save(FilePrefix="partial") NewCurrentPrefix="reload_" Load(FilePrefix="partial")
+            }''')
+        done = self.call(str(self.cmd), "--keep-intermediate", env={"VELA_EXAMPLE_RUNNER": runner})
+        self.assert_exit(0, done)
+        stages = json.loads((self.work / "run_manifest.json").read_text())["stages"]
+        self.assertEqual(stages[1]["termination"], "voltage")
+        self.assertFalse(stages[1]["goal_reached"])
+        self.assertEqual(stages[1]["accepted_points"], 3)
+        self.assertEqual(stages[1]["trigger"]["criterion"], "voltage_min")
+        self.assertEqual(stages[1]["reached_voltages_V"], stages[2]["reached_voltages_V"])
+        with (self.work / "stage01.csv").open() as stream:
+            accepted = list(csv.DictReader(stream))
+        for row in accepted:
+            self.assertAlmostEqual(float(row["contact_cathode_voltage_V"]), -.5 * float(row["bias_V"]))
+        _, rows = read_plt_document((self.root / "both_current_des.plt").read_text())
+        self.assertEqual(len(rows), 2)
+        field = vtu_metadata(self.root / "cross_des.vtu")
+        for name, value in (("anode", .02), ("cathode", -.01)):
+            self.assertAlmostEqual(rows[-1][name]["inner_voltage_V"], value)
+            self.assertAlmostEqual(field[name + "_InnerVoltage_V"], value)
+            self.assertAlmostEqual(stages[2]["reached_voltages_V"][name], value)
 
     def test_real_runner_current_save_load_chain(self):
         runner = os.environ.get("VELA_EXAMPLE_RUNNER")

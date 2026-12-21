@@ -372,17 +372,34 @@
         "break_criteria": {
           "type": "array",
           "items": {
-            "type": "object",
-            "required": ["kind", "contact", "abs_val_A_per_um", "min_val_A_per_um", "max_val_A_per_um", "line"],
-            "additionalProperties": false,
-            "properties": {
-              "kind": {"const": "Current"},
-              "contact": {"type": "string"},
-              "abs_val_A_per_um": {"type": ["number", "null"]},
-              "min_val_A_per_um": {"type": ["number", "null"]},
-              "max_val_A_per_um": {"type": ["number", "null"]},
-              "line": {"$ref": "#/definitions/line"}
-            }
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["kind", "contact", "abs_val_A_per_um", "min_val_A_per_um", "max_val_A_per_um", "line"],
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {"const": "Current"},
+                  "contact": {"type": "string"},
+                  "abs_val_A_per_um": {"type": ["number", "null"]},
+                  "min_val_A_per_um": {"type": ["number", "null"]},
+                  "max_val_A_per_um": {"type": ["number", "null"]},
+                  "line": {"$ref": "#/definitions/line"}
+                }
+              },
+              {
+                "type": "object",
+                "required": ["kind", "contact", "abs_val_V", "min_val_V", "max_val_V", "line"],
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {"const": "Voltage"},
+                  "contact": {"type": "string"},
+                  "abs_val_V": {"type": ["number", "null"]},
+                  "min_val_V": {"type": ["number", "null"]},
+                  "max_val_V": {"type": ["number", "null"]},
+                  "line": {"$ref": "#/definitions/line"}
+                }
+              }
+            ]
           }
         },
         "exit_on_failure": {"type": "boolean", "default": false},
@@ -422,6 +439,7 @@
           "line_search_damping": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
           "not_damped": {"type": "integer", "minimum": 0},
           "goal": {"$ref": "#/definitions/goal"},
+          "additional_goals": {"type": "array", "items": {"$ref": "#/definitions/goal"}},
           "t_control": {"$ref": "#/definitions/t_control"},
           "extrapolate": {"type": "boolean"},
           "current_mode_contacts": {
@@ -598,6 +616,7 @@
         "not_damped": {"type": "integer", "minimum": 0},
         "options": {"type": "object", "description": "Other Coupled(...) options recorded verbatim, e.g. LineSearchDamping."},
         "goal": {"$ref": "#/definitions/goal"},
+        "additional_goals": {"type": "array", "items": {"$ref": "#/definitions/goal"}},
         "t_control": {"$ref": "#/definitions/t_control"},
         "extrapolate": {"type": "boolean"},
         "body": {"type": "array", "items": {"$ref": "#/definitions/statement"}, "description": "quasistationary: inner statements (one coupled plus optional plot/current_plot)."},

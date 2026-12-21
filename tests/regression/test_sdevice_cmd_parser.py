@@ -283,7 +283,9 @@ Solve { Quasistationary(Goal {Name="drain" Voltage=10}) {
 
     def test_goal_forms_E110(self) -> None:
         two_goals = 'Quasistationary(InitialStep=0.1 Goal{Name="a" Voltage=1} Goal{Name="c" Voltage=1}) { Coupled { Poisson Electron Hole } }'
-        ir = self.findings(deck(solve=two_goals))
+        ir = self.findings(deck(solve=two_goals.replace('Name="a"', 'Name="c"')))
+        self.assert_fatal(ir, "E110", 15, 'Goal{Name="c"')
+        ir = self.findings(deck(solve=two_goals.replace('Name="c" Voltage=', 'Name="c" Current=')))
         self.assert_fatal(ir, "E110", 15, 'Goal{Name="c"')
         ir = self.findings(deck(solve='Quasistationary(Goal{Model="DeviceTemperature" Parameter="Temperature" Value=400}) { Coupled { Poisson } }'))
         self.assert_fatal(ir, "E110", 15, "Model=")

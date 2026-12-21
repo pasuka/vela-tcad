@@ -36,6 +36,20 @@ struct BVReverseCriteria {
     Real currentMax_A_per_um = std::numeric_limits<Real>::quiet_NaN();
     std::string currentContact;
 
+    // Device-side terminal voltage, including in a load-line sweep.
+    std::string voltageContact;
+    Real voltageAbs_V = 0.0;
+    Real voltageMin_V = std::numeric_limits<Real>::quiet_NaN();
+    Real voltageMax_V = std::numeric_limits<Real>::quiet_NaN();
+
+    std::string voltageCriterion(Real voltage) const
+    {
+        if (voltageAbs_V > 0 && std::abs(voltage) >= voltageAbs_V) return "voltage_abs";
+        if (voltage <= voltageMin_V) return "voltage_min";
+        if (voltage >= voltageMax_V) return "voltage_max";
+        return {};
+    }
+
     bool hasCurrentCriteria() const
     {
         return currentAbs_A_per_um > 0.0 || !std::isnan(currentMin_A_per_um) ||
@@ -332,6 +346,20 @@ struct ArithmeticSweepVoltageControls {
     std::vector<ArithmeticReal> biasPoints, vtkBiasPoints;
 };
 
+/// Additional voltage boundary on the same normalized ramp as sweep.contact.
+struct SweepVoltageGoal {
+    std::string contact;
+    Real start_V;
+    Real stop_V;
+
+    Real at(Real bias, Real start, Real stop) const
+    {
+        if (bias == start) return start_V;
+        if (bias == stop) return stop_V;
+        return std::lerp(start_V, stop_V, (bias - start) / (stop - start));
+    }
+};
+
 struct DCSweepConfig {
     CurveSweepMode mode = CurveSweepMode::IV;
     std::string contact;
@@ -373,7 +401,11 @@ struct DCSweepConfig {
     std::string csvFile = "dc_sweep.csv";
     std::string initialStateFile;
     std::string writeStateFile;
+    std::string writeSecantFile;
+    std::string resumeSecantFile;
     bool frozenStateComputeCurrent = false;
+    /// Supply coordinate of a saved load-line point, not a new circuit solve.
+    std::optional<Real> frozenSupplyVoltage_V;
     // Authoritative stage controls. Existing binary64 sweep callers continue
     // using the compatibility fields above.
     std::optional<ArithmeticSweepVoltageControls> arithmeticVoltageControls;
@@ -395,6 +427,7 @@ struct DCSweepConfig {
     std::vector<TerminalChargeConfig> terminalCharges;
     bool storedChargeEnabled = false;
     StoredChargeConfig storedCharge;
+    std::vector<SweepVoltageGoal> voltageGoals;
     BVReverseCriteria breakdown;
     SweepDiagnosticsConfig diagnostics;
     SweepContinuationConfig continuation;

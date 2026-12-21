@@ -156,6 +156,15 @@ def apply_two_terminal_population(stage: StageControls, *, contacts, mesh, curre
     population_solver.update(state_variables="potential_density", quasi_fermi_reference="none",
                              primary_variable_coordinates="unit", quasi_fermi_update_limit_V=0.0,
                              continuity_row_scaling={"enabled": False})
+    if stage.kind == "load":
+        if options.compensated_population:
+            raise DeckEmitError("E407", detail="Compensated population replay is not supported")
+        # Keep the saved densities and coordinates. Evaluate currents at those
+        # values without inserting an extra Newton solve into the script.
+        sweep["frozen_state_compute_current"] = True
+        _decision(stage.decisions, "Load", True, "sweep.frozen_state_compute_current", True,
+                  "Evaluate terminal currents from the restored two-terminal state", stage=stage.index)
+        return
     if options.compensated_population:
         population_solver["compensated_population_state"] = True
     if stage.method != "poisson_only":

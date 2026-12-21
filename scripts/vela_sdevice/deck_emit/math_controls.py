@@ -95,16 +95,25 @@ def apply_stage_math(math_cfg, solver, sweep, entry, decisions, index):
         sweep.setdefault("diagnostics", {})["path_ionization_integrals"] = diag
     criteria = math_cfg["break_criteria"]
     if criteria:
-        if len(criteria) != 1:
-            raise DeckEmitError("E407", detail="runner supports only one Current break contact")
-        criterion = criteria[0]
-        entry.setdefault("break", {})["current"] = [{k: v for k, v in criterion.items()
-            if k in ("contact", "abs_val_A_per_um", "min_val_A_per_um", "max_val_A_per_um") and v is not None}]
-        breakdown = {"current_contact": criterion["contact"]}
-        for old, new in (("abs_val_A_per_um", "current_abs_A_per_um"),
-                         ("min_val_A_per_um", "current_min_A_per_um"), ("max_val_A_per_um", "current_max_A_per_um")):
-            if criterion.get(old) is not None:
-                breakdown[new] = criterion[old]
+        breakdown = {}
+        for criterion in criteria:
+            kind = criterion["kind"].lower()
+            unit = "V" if kind == "voltage" else "A_per_um"
+            contact = criterion["contact"]
+            if contact not in entry["electrode_voltages_start_V"] or f"{kind}_contact" in breakdown:
+                raise DeckEmitError("E407", detail=f"Expected one declared {kind} break contact")
+            if kind == "voltage" and solver.get("arithmetic_precision") == "extended80":
+                raise DeckEmitError("E407", detail="Voltage BreakCriteria require a double-precision stage")
+            limits = {k: criterion[k] for k in (f"{mode}_val_{unit}" for mode in ("abs", "min", "max"))
+                      if criterion.get(k) is not None}
+            if (not limits or limits.get(f"abs_val_{unit}", 1) <= 0
+                    or limits.get(f"min_val_{unit}", float("-inf")) >= limits.get(f"max_val_{unit}", float("inf"))):
+                raise DeckEmitError("E407", detail=f"Invalid {kind} break limits for {contact}")
+            stop = {"contact": contact, **limits}
+            entry.setdefault("break", {})[kind] = [stop] if kind == "current" else stop
+            breakdown[f"{kind}_contact"] = contact
+            for key, value in limits.items():
+                breakdown[f"{kind}_{key.replace('_val_', '_')}"] = value
         sweep["breakdown"] = breakdown
     if not math_cfg["aval_derivatives"] and "impact_ionization" in solver:
         solver["impact_ionization"]["source_jacobian"] = "frozen"

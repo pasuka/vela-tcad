@@ -3,13 +3,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from hashlib import sha256
 import json
 import math
 import re
 import subprocess
 
 from ..cmd_parser.syntax import SourceNumber
+from .checkpoints import file_sha256 as _file_sha256
 from .support import RunError
 
 
@@ -29,14 +29,6 @@ def _source_control(text):
     if not math.isfinite(view):
         raise ValueError("control is outside the output coordinate range")
     return view
-
-
-def _file_sha256(path):
-    digest = sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 @dataclass

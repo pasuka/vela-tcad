@@ -124,6 +124,21 @@ the full Release suite and SDE offline package qualification.
 The default branch must expose the workflow before GitHub offers manual runs.
 With GitHub CLI, use `gh workflow run ci.yml --ref <branch> -f suite=pn2d`.
 
+The `sdevice_solve_continuation` test runs the PN2D IV reference through
+`sd-sim` on a 0 to 0.5 V grid with 62.5 mV spacing. It compares a single
+sweep with a split at 0.25 V, including both samples at the join. It checks
+accepted currents and the final potential and carrier fields with relative
+tolerance 1e-6, absolute floors 1e-20 A/um and 1e-8 V for current and
+potential, and no density floor. A reverse branch to 0.125 V followed by
+Load must reproduce the split forward curve and final fields exactly.
+Changing the directory and CMD basename must also preserve these results.
+The same checks cover 0 to 80 mV in 20 mV steps, split at 40 mV with a
+branch to 20 mV, with and without extrapolation. The resumed sweep must
+reuse the accepted junction and retain the predecessor from the original
+branch. This checks repeatability across segments, not absolute current accuracy.
+See [the continuation test](check_sdevice_continuation.py) for the generated
+Solve programs and `max_abs_errors.json` for the measured differences.
+
 PN2D uses the shared Release build, `sentaurus_u2022_12` constants and the checked-in
 [reference archive](../../reference_tcad/pn2d_sentaurus2018/ci/README.md).
 It runs equilibrium, the complete IV and compensated BV sweeps, and both

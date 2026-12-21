@@ -2278,6 +2278,12 @@ if(VELA_ENABLE_PN2D_CI)
     # Seed the scheduler for a fresh Release build with no CTest timing history.
     set_tests_properties(pn2d_ci_stage PROPERTIES FIXTURES_SETUP pn2d_ci_reference
         LABELS pn2d-ci COST 380)
+    add_test(NAME sdevice_solve_continuation
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/regression/check_sdevice_continuation.py
+            --launcher $<TARGET_FILE:sd-sim> ${_pn2d_ci_args})
+    set_tests_properties(sdevice_solve_continuation PROPERTIES
+        FIXTURES_REQUIRED pn2d_ci_reference LABELS "pn2d-ci;sdevice" TIMEOUT 1200)
+    vela_set_windows_msys2_test_path(sdevice_solve_continuation)
     set(_pn2d_ci_cases 0v iv bv)
     foreach(_variant P0 P1 P2 P3 D1 D2 G1 G2)
         list(APPEND _pn2d_ci_cases ${_variant}-forward ${_variant}-reverse)

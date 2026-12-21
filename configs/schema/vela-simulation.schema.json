@@ -540,6 +540,14 @@
     "sweep": {
       "additionalProperties": true,
       "properties": {
+        "write_secant_file": {
+          "type": "string", "minLength": 1,
+          "description": "HDF5 predecessor of a completed population IV sweep, paired with write_state_file."
+        },
+        "resume_secant_file": {
+          "type": "string", "minLength": 1,
+          "description": "Resume a compatible two-point population IV history with initial_state_file."
+        },
         "predictor": {
           "description": "Legacy DC alias for sweep.continuation.predictor.mode. New decks use continuation.predictor.",
           "oneOf": [
@@ -898,6 +906,22 @@
         },
         "stop": {
           "type": "number"
+        },
+        "frozen_supply_voltage_V": {
+          "description": "Outer supply of a single restored device point with frozen_state_compute_current.",
+          "type": "number"
+        },
+        "voltage_goals": {
+          "description": "Additional applied voltages interpolated with the primary IV ramp.",
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["contact", "start_V", "stop_V"],
+            "properties": {
+              "contact": {"type": "string", "minLength": 1},
+              "start_V": {"type": "number"}, "stop_V": {"type": "number"}
+            }
+          }
         },
         "fixed_contact_current": {
           "type": "object",

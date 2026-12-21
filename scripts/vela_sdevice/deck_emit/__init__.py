@@ -31,7 +31,8 @@ from .physics import apply_interface_transport, emit_physics
 from .profiles import (AVALANCHE_PROFILES, PN2D_OBTUSE_PROFILE, apply_two_terminal_population,
                        apply_sidecar, apply_voltage_profile)
 from .slot import apply_extended_update, apply_idvd_controls, bind_load_line
-from .solve import _bias, _ordered_times, _voltage_steps, expand_times, group_stages
+from .execution import execution_groups, link_population_secants, resolve_dependencies, solve_resolution
+from .solve import _bias, _ordered_times, _voltage_steps, expand_times, step_controls, voltage_ramp
 
 REPO = resource_root()
 SCHEMA_ID = "vela.stage_plan.v1"
@@ -80,6 +81,7 @@ class StagePlanResult:
     # when an earlier stage stops before its goal. These are not part of C4.
     _context: dict = field(default_factory=dict, repr=False)
     solve_groups: list = field(default_factory=list, repr=False)
+    input_stages: dict = field(default_factory=dict, repr=False)
 
 
 _SLOT_IDVD_PROFILE = "slot_population_phumob_fixed_bias_v1"
@@ -222,10 +224,10 @@ def emit_stage_plan(ir: dict, *, mesh_qualification: dict, materials_report: dic
 
 def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha: str,
           options: EmitOptions, sidecar: dict | None, rebases: dict,
-          current_starts: dict | None = None, saved_voltages: dict | None = None,
+          current_starts: dict | None = None, accepted_controls: dict | None = None,
           slot_context: dict | None = None, metal_reduction: dict | None = None) -> StagePlanResult:
     current_starts = current_starts or {}
-    saved_voltages = saved_voltages or {}
+    accepted_controls = accepted_controls or {}
     slot_idvd_population = report.get("slot_idvd_population_coordinates", False)
     sti_binding = report.get("sti_ialmob")
     slot_profile = (slot_context.get("stage_profile", "slot_population_bvds_v1") if slot_context
@@ -542,13 +544,16 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     voltages = {e["name"]: e["initial_voltage_V"] for e in electrodes}
     wide_stage_controls = solver.get("arithmetic_precision") == "extended80"
     slot_load_line = wide_stage_controls and slot_profile == "slot_population_bvds_v1"
-    groups = group_stages(source_stages, split_electron_initialization=split_electron_initialization)
+    groups = execution_groups(source_stages, split_electron_initialization=split_electron_initialization,
+                              population_seed=sti_bv and wide_stage_controls,
+                              quantum=solver.get("electron_quantum_potential", {}).get("enabled", False))
     if (slot_context or options.pn2d_obtuse_qualification) and options.population_linear_defect is not None:
         raise DeckEmitError("E407", detail="Bound SLOT and qualified obtuse runs cannot override the linear defect")
     defect_applied = False
     decks, snapshots, solve_groups = [], {}, []
     voltage_plot_indices = {}
     current_targets = {}
+    supply = None
     statements = ir["solve"]["statements"]
     previous_statement_index = -1
     global_plot = 0
@@ -572,6 +577,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                 raise DeckEmitError("E407", detail="Save precedes a solved stage")
             statement = ir["solve"]["statements"][source["statement_index"]]
             prefix = statement["file_prefix"]
+            if not prefix or prefix in snapshots:
+                raise DeckEmitError("E407", detail=f"Save needs a unique nonempty FilePrefix: {prefix!r}")
             state = _basename(prefix + ("" if "." in prefix else "_des.sav"), "Save")
             state = str(Path(state).with_suffix(".h5"))
             if state == options.equilibrium_seed:
@@ -581,8 +588,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                 raise DeckEmitError("E407", detail="multiple Save aliases of one stage cannot be emitted")
             previous["output_state"] = state
             decks[-1]["sweep"]["write_state_file"] = state
-            snapshots[prefix] = (state, deepcopy(saved_voltages.get(state, voltages)),
-                                 decks[-1]["sweep"]["contact"], dict(current_targets))
+            snapshots[prefix] = (state, deepcopy(voltages), decks[-1]["sweep"]["contact"],
+                                 dict(current_targets), supply)
             _decision(decisions, "Save", prefix, "sweep.write_state_file", state, "HDF5 snapshot", "W205")
             continue
         index = len(decks)
@@ -604,15 +611,19 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         if kind == "load":
             prefix = ir["solve"]["statements"][source["statement_index"]]["file_prefix"]
             if prefix in snapshots:
-                input_state, voltages, load_contact, current_targets = deepcopy(snapshots[prefix])
+                input_state, voltages, load_contact, current_targets, supply = deepcopy(snapshots[prefix])
             elif slot_context and prefix in slot_context["load_states"]:
                 input_state = slot_context["load_states"][prefix]
+                supply = None
+                current_targets.clear()
             else:
                 raise DeckEmitError("E407", detail=f"Load has no earlier Save: {prefix}")
             _decision(decisions, "Load", prefix, "contacts.bias", voltages, "Saved voltages restored", "W208", index)
         start = deepcopy(voltages)
-        goal = source.get("goal")
-        contact = goal["contact"] if goal else (load_contact if slot_idvd_population and load_contact
+        goal, voltage_goals = voltage_ramp(
+            source, start, supported=not (wide_stage_controls or series_contacts or slot_context
+                                          or slot_idvd_population or metal_reduction or sti_binding))
+        contact = goal["contact"] if goal else (load_contact if (slot_idvd_population or supply is not None) and load_contact
                                                 else electrodes[0]["name"])
         if contact not in start:
             raise DeckEmitError("E407", detail=f"unknown goal contact {contact}")
@@ -631,11 +642,15 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                 fixed_current = {"contact": held[0], "value_A_per_um": current_targets[held[0]]}
             if current:
                 current_targets[contact] = goal["current_A_per_um"]
-        v0 = start[contact]
+        # A series circuit steps in supply voltage but restarts the device at its
+        # measured terminal voltage. Never feed the latter back as a supply.
+        resume_circuit = kind == "sweep" and contact in series_contacts and supply is not None
+        v0 = supply if resume_circuit else start[contact]
         v1 = _finite(goal["voltage_V"], "Goal") if goal and not current else v0
         has_voltage_span = _decimal(v0) != _decimal(v1) if wide_stage_controls else v0 != v1
         wide_checkpoints = wide_stage_controls and not current
         voltages[contact] = v1
+        voltages.update({g["contact"]: g["stop_V"] for g in voltage_goals})
         entry = {"index": index, "ir_stage_index": group[0]["index"],
             "kind": "load" if kind == "load" else "equilibrium" if kind == "initial" or (goal and not has_voltage_span and not current) else "sweep",
             "deck": f"simulation_stage{index:02d}.json", "csv": f"stage{index:02d}.csv",
@@ -644,12 +659,18 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             "current_file": source["outputs"]["current_file"],
             "plt_write": "all_accepted_steps", "vtu_write": {"per_accepted_step": not options.plot_final_only,
                 "series": [], "after_stage": []}, "required_t": [], "sidecar_overrides": []}
+        if kind == "load" and supply is not None:
+            if wide_stage_controls:
+                raise DeckEmitError("E407", detail="Load of a series-resistor state requires double precision")
+            entry["restored_supply_V"] = supply
         times = []
         for member in group:
             for plot in member["outputs"]["plot_files"]:
                 if condition := plot.get("when"):
-                    if kind != "sweep" or current or not has_voltage_span or condition["contact"] != contact:
-                        raise DeckEmitError("E407", detail="Plot when requires the contact of a voltage sweep")
+                    observed = condition["contact"]
+                    if (kind != "sweep" or current or not has_voltage_span or observed not in start
+                            or (observed != contact and start[observed] == voltages[observed])):
+                        raise DeckEmitError("E407", detail="Plot when requires a moving voltage goal")
                     if options.plot_final_only:
                         continue
                     _finite(condition["voltage_V"], "Plot when Voltage")
@@ -660,7 +681,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                         voltage_plot_indices[name] = number + 1
                         name = name.replace("NNNN", f"{number:04d}")
                     entry["vtu_write"].setdefault("voltage_events", []).append({
-                        **condition, "ascending": v1 > v0, "file": name,
+                        **condition, "ascending": (v1 > v0 if observed == contact else
+                                                   voltages[observed] > start[observed]), "file": name,
                     })
                 elif plot["time"] is None:
                     entry["vtu_write"]["after_stage"].append(plot["vela_pattern"])
@@ -729,6 +751,12 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                  "write_vtk": True, "vtk_prefix": f"stage{index:02d}",
                  "vtk_format": "vtu", "vtk_fields": fields, "vtk_binary": options.vtu_binary,
                  "csv_all_contacts": True, "write_state_file": entry["output_state"]}
+        if "restored_supply_V" in entry:
+            sweep.update(frozen_supply_voltage_V=supply, frozen_state_compute_current=True)
+        if voltage_goals:
+            sweep["voltage_goals"] = voltage_goals
+            _decision(decisions, "Goal", source["additional_goals"], "sweep.voltage_goals", voltage_goals,
+                      f"Apply simultaneous affine voltage ramps with {contact} as the shared coordinate", stage=index)
         if entry["kind"] == "sweep":
             extrapolate = requested["extrapolate"]
             if not slot_load_line:
@@ -773,13 +801,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                       sweep["initialization"], "Build the electron stage seed with nonlinear Poisson",
                       stage=index)
         if kind == "sweep":
-            control = source["t_control"]
-            controls = {key: control[key] if control[key] is not None else SourceNumber(default)
-                        for key, default in (("initial_step", ".1"), ("min_step", ".001"),
-                                             ("max_step", "1"), ("increment", "2"), ("decrement", "2"))}
-            limits = {key: _decimal(value) for key, value in controls.items()} if wide_stage_controls else controls
-            if not 0 < limits["min_step"] <= limits["initial_step"] <= limits["max_step"] <= 1 or limits["increment"] < 1 or limits["decrement"] <= 1:
-                raise DeckEmitError("E407", detail="invalid Quasistationary step controls")
+            controls = step_controls(source["t_control"], wide=wide_stage_controls)
             if current:
                 if index not in current_starts and not options.defer_current_times and any(t != 1 for t in times):
                     raise DeckEmitError("E407", detail="current-goal Time points need the measured initial current (WP5)")
@@ -1003,8 +1025,16 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             if mesh["angles"]["obtuse_element_count"] or not mesh["qualification"]["non_obtuse"]:
                 raise DeckEmitError("E408", policy="mixed_voronoi", n=mesh["angles"]["obtuse_element_count"])
             geometry["require_non_obtuse"] = True
-        if sidecar and kind == "load" and deck["solver"]["method"] != "frozen_state":
-            raise DeckEmitError("E409", file="sidecar", detail="Load must retain frozen_state")
+        expected_method = "frozen_state" if kind == "load" else None
+        if source["equations"] == ["Poisson"]:
+            expected_method = "poisson_only"
+        actual_method = deck["solver"]["method"]
+        if ((expected_method and actual_method != expected_method)
+                or (not expected_method and actual_method in ("poisson_only", "frozen_state"))):
+            detail = f"Stage {index} must retain {expected_method or 'a carrier solve'}"
+            if use_sidecar:
+                raise DeckEmitError("E409", file="sidecar", detail=detail)
+            raise DeckEmitError("E407", detail=detail)
         if wide_stage_controls and not current:
             emit_decimal_controls(
                 stage, ir["physics"].get("temperature_K"), slot_profile=slot_profile,
@@ -1024,11 +1054,23 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                 deck["solver"]["extended80_stage_profile"] = slot_profile
                 controls["metal_work_functions_eV"] = {
                     row["name"]: row["decimal_work_function_eV"] for row in metal_reduction["blocking_contacts"]}
+        if resume_circuit:
+            deck["sweep"]["external_circuit"]["initial_inner_voltage_V"] = start[contact]
+        accepted = accepted_controls.get(index, {})
+        if kind != "load":
+            supply = accepted.get("supply_V", v1) if "external_circuit" in deck["sweep"] else None
+        if current and "current_A_per_um" in accepted:
+            current_targets[contact] = accepted["current_A_per_um"]
+        voltages.update(accepted.get("voltages", {}))
         plan["stages"].append(entry)
         decks.append(deck)
         solve_groups.append(group)
     if not decks:
         raise DeckEmitError("E407", detail="no executable stages")
+    external = [options.equilibrium_seed, *(slot_context or {}).get("load_states", {}).values()]
+    input_stages = resolve_dependencies(plan, external)
+    if two_terminal and not options.compensated_population:
+        link_population_secants(plan["stages"], decks, input_stages, accepted_controls, external)
     if options.population_linear_defect is not None and not defect_applied:
         raise DeckEmitError("E407", detail="--population-linear-defect requires a population Newton stage")
     if sidecar and any(i >= len(decks) for i in sidecar.get("apply_to", [])):
@@ -1040,8 +1082,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     result = StagePlanResult(plan, decks, decisions, deepcopy({"ir": ir, "mesh": mesh, "report": report,
         "work_dir": work_dir, "cmd_name": cmd_name, "sha": sha, "options": options,
         "sidecar": sidecar, "rebases": rebases, "current_starts": current_starts,
-        "saved_voltages": saved_voltages, "slot_context": slot_context, "metal_reduction": metal_reduction}),
-        solve_groups=solve_groups)
+        "accepted_controls": accepted_controls, "slot_context": slot_context, "metal_reduction": metal_reduction}),
+        solve_groups=solve_groups, input_stages=input_stages)
     try:
         _validate_result(result)
     except DeckEmitError as error:
@@ -1052,7 +1094,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
 
 
 def rebase_stage(result: StagePlanResult, stage_index: int, reached_voltages_V: dict,
-                 *, update_saved_state: bool = False) -> StagePlanResult:
+                 *, update_saved_state: bool = False, supply_V=None, current_A_per_um=None) -> StagePlanResult:
     """Regenerate this and later stages from measured voltages, preserving snapshots."""
     if not isinstance(stage_index, int) or not 0 <= stage_index < len(result.decks):
         raise DeckEmitError("E407", detail="invalid rebase stage index")
@@ -1061,9 +1103,12 @@ def rebase_stage(result: StagePlanResult, stage_index: int, reached_voltages_V: 
         raise DeckEmitError("E407", detail="rebase requires the original emitter result")
     context["rebases"][stage_index] = deepcopy(reached_voltages_V)
     if update_saved_state and stage_index:
-        previous = result.stage_plan["stages"][stage_index - 1]
-        context["saved_voltages"][previous["output_state"]] = {
-            **previous["electrode_voltages_start_V"], **reached_voltages_V}
+        accepted = {"voltages": {key: _finite(value, key) for key, value in reached_voltages_V.items()}}
+        if supply_V is not None:
+            accepted["supply_V"] = _finite(supply_V, "accepted supply")
+        if current_A_per_um is not None:
+            accepted["current_A_per_um"] = _finite(current_A_per_um, "accepted current")
+        context["accepted_controls"][stage_index - 1] = accepted
     return _emit(**context)
 
 
@@ -1086,6 +1131,7 @@ def write_stage_plan(out_dir: Path, result: StagePlanResult, *, math_sources=Non
     documents = {"stage_plan.json": result.stage_plan, "decisions.json": result.decisions}
     if result.solve_groups:
         documents["math_resolution.json"] = math_resolution(result, math_sources)
+        documents["solve_resolution.json"] = solve_resolution(result)
     documents.update({s["deck"]: d for s, d in zip(result.stage_plan["stages"], result.decks)})
     paths = []
     for name, doc in documents.items():

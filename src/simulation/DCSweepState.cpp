@@ -77,11 +77,83 @@ void SweepStateFiles::save(const std::filesystem::path& path, const DDSolution& 
     metadata["bias_V"] = bias;
     metadata["bias_contact"] = sweep.contact;
     metadata["state_role"] = role;
+    if (sweep.frozenSupplyVoltage_V)
+        metadata["supply_voltage_V"] = *sweep.frozenSupplyVoltage_V;
     metadata["contact_biases_V"] = baseBiases;
     metadata["contact_biases_V"][sweep.contact] = bias;
+    for (const auto& goal : sweep.voltageGoals)
+        metadata["contact_biases_V"][goal.contact] = goal.at(bias, sweep.start, sweep.stop);
     DDStateArchiveScope stateScope(std::move(metadata));
 #endif
     writeDDSolutionState(path, solution, sweep.scaling);
+}
+
+#ifdef VELA_ENABLE_HDF5_STATE
+namespace {
+// A secant is meaningful only for the same device equations and accepted
+// endpoint. Steps, sampling and output destinations may differ by segment.
+std::string secantIdentity(nlohmann::json cfg, const DCSweepConfig& sweep,
+                           Real bias, const DDSolution& current,
+                           Real previousBias, const DDSolution& previous)
+{
+    for (auto& contact : cfg.at("contacts"))
+        if (contact.at("name") == sweep.contact)
+            contact["bias"] = bias;
+    cfg.erase("output_csv");
+    cfg.erase("runtime_log");
+    cfg.erase("sweep");
+    cfg["contact"] = sweep.contact;
+    cfg["inputs"] = activeDDStateArchiveMetadata()->at("input_file_sha256");
+    cfg["bias_V"] = bias;
+    cfg["previous_bias_V"] = previousBias;
+    std::string bytes = cfg.dump();
+    for (const auto* state : {&current, &previous}) {
+        if (state->stateVariables != "potential_density")
+            throw std::invalid_argument("DCSweep: secant requires population states");
+        for (const auto* v : {&state->psi, &state->phin, &state->phip, &state->n,
+                              &state->p, &state->populationPsi}) {
+            if (v->size())
+                bytes.append(reinterpret_cast<const char*>(v->data()), v->size() * sizeof(Real));
+        }
+    }
+    return stateSha256(bytes);
+}
+} // namespace
+#endif
+
+void SweepStateFiles::saveSecant(const nlohmann::json& cfg, const DDSolution& current,
+                                 Real previousBias, const DDSolution& previous) const
+{
+#ifdef VELA_ENABLE_HDF5_STATE
+    auto metadata = *activeDDStateArchiveMetadata();
+    metadata["secant_sha256"] = secantIdentity(cfg, sweep, sweep.stop, current, previousBias, previous);
+    DDStateArchiveScope scope(std::move(metadata));
+    save(sweep.writeSecantFile, previous, previousBias, "accepted_predecessor");
+#else
+    throw std::invalid_argument("HDF5 state archives not enabled in this build");
+#endif
+}
+
+std::pair<Real, DDSolution> SweepStateFiles::loadSecant(
+    const nlohmann::json& cfg, const DDSolution& current) const
+{
+#ifdef VELA_ENABLE_HDF5_STATE
+    const auto& context = *activeDDStateArchiveMetadata();
+    const auto state = readStateArchive(sweep.resumeSecantFile, nodeCount,
+                                        context.at("mesh_sha256").get<std::string>());
+    const auto& meta = state.metadata;
+    const Real bias = meta.at("bias_V");
+    auto previous = restoreDDSolution(state, sweep.scaling);
+    if (meta.at("state_role") != "accepted_predecessor" ||
+        meta.at("potential_origin_V") != context.at("potential_origin_V") ||
+        meta.at("bias_contact") != sweep.contact ||
+        (sweep.start - bias) * (sweep.stop - sweep.start) <= 0 ||
+        meta.at("secant_sha256") != secantIdentity(cfg, sweep, sweep.start, current, bias, previous))
+        throw std::invalid_argument("DCSweep: incompatible accepted secant or endpoint");
+    return {bias, std::move(previous)};
+#else
+    throw std::invalid_argument("HDF5 state archives not enabled in this build");
+#endif
 }
 
 void SweepStateFiles::saveAccepted(const std::string& prefixString, Real voltage,

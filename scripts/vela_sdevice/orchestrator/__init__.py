@@ -40,6 +40,8 @@ from ..slot_transport import _apply_slot_idvd_bgn_default, _is_slot_idvd_profile
 from .slot_ialmob import (_slot_idvd_ohmic_polarity, bind_slot_stage_inputs, check_slot_effective_doping,
                           stage_slot_decimal_material)
 from .pn2d_obtuse import allow_obtuse_reference, classify as classify_pn2d_obtuse
+from .checkpoints import (accepted_checkpoint, file_sha256, terminal_currents, termination_reason,
+                          verify_parent, verify_secant)
 from .support import RunError, RunLock, write_json
 
 
@@ -489,6 +491,7 @@ class DeviceRun:
                     self.log("INFO", f"{mixed_policy} uses extended arithmetic with the mixed-precision linear solver and state path")
                 self.publisher = OutputPublisher(self.cmd.parent, self.work, self.result)
                 count = 1 if self.options.initial_only else len(self.result.decks)
+                accepted_currents = {}
                 for index in range(count):
                     self.stage = index
                     self.history_before = None
@@ -499,15 +502,7 @@ class DeviceRun:
                         contact = stage["sweep"]["contact"]
                         if not index or not records:
                             raise RunError("E407", "Current stage has no preceding accepted state")
-                        exact = self.extended_states.get(index - 1)
-                        if exact is not None:
-                            current = exact.currents.get(contact)
-                        else:
-                            current = records[-1].get(f"contact_{contact}_total_A_per_um")
-                            if current is None and records[-1].get("current_contact") == contact:
-                                current = records[-1].get("current_total_A_per_um")
-                            if current is not None:
-                                current = float(current)
+                        current = accepted_currents[index - 1].get(contact)
                         if current is None:
                             raise RunError("E407", f"Previous accepted state has no measured current for '{contact}'")
                         self.result = bind_current_start(self.result, index, current, voltages)
@@ -523,8 +518,19 @@ class DeviceRun:
                     stopped = self._break_reached(index, records)
                     runtime = {"index": index, "runner_exit_code": status, "goal_reached": reached,
                                "accepted_points": len(records), "reached_voltages_V": voltages,
+                               "termination": termination_reason(status, records, reached, stopped),
+                               "input_stage": self.result.input_stages.get(index),
                                "requested_arithmetic_precision": precision,
                                "reported_arithmetic_precision": reported_precision}
+                    if records:
+                        last = records[-1]
+                        terminal = self.result.decks[index]["sweep"]["contact"]
+                        runtime["terminal"] = {"contact": terminal, "device_voltage_V": voltages[terminal],
+                                               "supply_voltage_V": float(last.get("outer_voltage_V") or last["bias_V"])}
+                        if stopped == "voltage":
+                            runtime["trigger"] = {"criterion": last["voltage_stop_criterion"],
+                                                  "contact": stage["break"]["voltage"]["contact"],
+                                                  "voltage_V": float(last["stop_voltage_V"])}
                     reasons = {}
                     for row in records:
                         if reason := row.get("newton_convergence_reason"):
@@ -549,9 +555,30 @@ class DeviceRun:
                         raise RunError("E502", f"Stage {index} failed with ExitOnFailure", stderr=stderr)
                     if not records or not (self.work / stage["output_state"]).is_file():
                         raise RunError("E503", f"Stage {index} produced no accepted state for the next stage", stderr=stderr)
+                    runtime["checkpoint"] = accepted_checkpoint(self.work, stage, self.extended_states.get(index))
+                    secant = self.result.decks[index]["sweep"].get("write_secant_file")
+                    if reached and secant:
+                        try:
+                            runtime["checkpoint"].update(secant=secant, secant_sha256=file_sha256(self.work / secant))
+                        except OSError as error:
+                            raise RunError("E503", f"Missing accepted secant '{secant}': {error}") from error
+                    parent = self.result.input_stages.get(index)
+                    exact = self.extended_states.get(index)
+                    if stage["kind"] == "load" and parent is not None:
+                        # Frozen replay need not recompute terminal currents.
+                        accepted_currents[index] = accepted_currents[parent]
+                    elif exact is not None:
+                        accepted_currents[index] = exact.currents
+                    else:
+                        accepted_currents[index] = terminal_currents(last, voltages)
+                    circuit = "external_circuit" in self.result.decks[index]["sweep"]
+                    current_mode = stage.get("sweep", {}).get("mode") == "current"
                     if index + 1 < count and (not reached or stage.get("fixed_contact_current")
-                                               or stage.get("sweep", {}).get("mode") == "current"):
-                        self.result = rebase_stage(self.result, index + 1, voltages, update_saved_state=True)
+                                               or current_mode or circuit):
+                        self.result = rebase_stage(
+                            self.result, index + 1, voltages, update_saved_state=True,
+                            supply_V=(exact.outer if exact else runtime["terminal"]["supply_voltage_V"]) if circuit else None,
+                            current_A_per_um=accepted_currents[index].get(terminal) if current_mode and not reached else None)
                         self.publisher.result = self.result
                         self.log("WARNING", f"W206: stage {index} reached {voltages}; rebasing later decks")
                         self._write_plan()
@@ -601,6 +628,9 @@ class DeviceRun:
                 self.manifest["exit_code"] = exit_code
                 self.manifest["outputs"] = sorted(self.publisher.outputs) if self.publisher else []
                 try:
+                    if self.publisher:
+                        write_json(self.work / "output_index.json", self.publisher.index_document(self.manifest["stages"]))
+                        self.manifest["output_index"] = "output_index.json"
                     write_json(self.work / "run_manifest.json", self.manifest)
                     self.log("SUMMARY", json.dumps({"exit_code": exit_code, "stages": self.manifest["stages"],
                         "outputs": self.manifest["outputs"]}))
@@ -785,9 +815,10 @@ class DeviceRun:
             stage = self.result.stage_plan["stages"][index]
             metadata = {"CmdSHA256": self.ir["source"]["sha256"], "Stage": index}
             swept = deck["sweep"]["contact"]
-            held = stage.get("fixed_contact_current", {}).get("contact")
+            dynamic = {swept, stage.get("fixed_contact_current", {}).get("contact")}
+            dynamic.update(g["contact"] for g in deck["sweep"].get("voltage_goals", []))
             for name, bias in stage["electrode_voltages_start_V"].items():
-                if name not in (swept, held):
+                if name not in dynamic:
                     metadata[name + "_OuterVoltage_V"] = bias
                     metadata[name + "_InnerVoltage_V"] = bias
             deck["sweep"]["vtk_field_data"] = metadata
@@ -798,6 +829,7 @@ class DeviceRun:
             inputs["configuration"] = configuration
         write_stage_plan(self.work, self.result, math_sources=self.math_sources)
         self.manifest["math_resolution"] = "math_resolution.json"
+        self.manifest["solve_resolution"] = "solve_resolution.json"
         self.manifest["decisions"] = self.result.decisions
         self.manifest["sidecar_overrides"] = [{"stage": s["index"], "keys": s["sidecar_overrides"]}
                                              for s in self.result.stage_plan["stages"]]
@@ -807,12 +839,18 @@ class DeviceRun:
     def _execute(self, index, runner):
         stage = self.result.stage_plan["stages"][index]
         strict = self.result.decks[index]["solver"].get("require_end_to_end_precision", False)
-        if strict and stage["input_state"]:
-            archive = stage["input_state"]
-            for prior in self.result.stage_plan["stages"][:index]:
-                if prior["output_state"] == archive:
-                    verify_extended_stage_parent(self.work, archive, self.extended_states.get(prior["index"]))
-                    break
+        parent = self.result.input_stages.get(index)
+        if parent is not None:
+            if strict:
+                verify_extended_stage_parent(self.work, stage["input_state"],
+                                             self.extended_states.get(parent))
+            else:
+                verify_parent(self.work, parent, stage["input_state"], self.manifest["stages"])
+        sweep = self.result.decks[index]["sweep"]
+        if "resume_secant_file" in sweep:
+            verify_secant(self.work, sweep["resume_secant_file"], self.manifest["stages"])
+        if "write_secant_file" in sweep:
+            (self.work / sweep["write_secant_file"]).unlink(missing_ok=True)
         for path in [self.work / stage["csv"], *self.work.glob(f"stage{index:02d}_*.vtu")]:
             path.unlink(missing_ok=True)
         if stage["output_state"] != stage["input_state"]:
@@ -962,7 +1000,14 @@ class DeviceRun:
         if sweep.get("mode") == "current":
             return abs(float(last["current_total_A_per_um"]) - sweep["stop_current_A_per_um"]) <= 1e-10, voltages
         outer = float(last.get("outer_voltage_V") or last["bias_V"])
-        return abs(outer - stage["electrode_voltages_goal_V"][contact]) <= 1e-12, voltages
+        reached = abs(outer - stage.get("restored_supply_V", stage["electrode_voltages_goal_V"][contact])) <= 1e-12
+        if "restored_supply_V" in stage:
+            reached = reached and abs(voltages[contact] - stage["electrode_voltages_goal_V"][contact]) <= 1e-12
+        for goal in self.result.decks[index]["sweep"].get("voltage_goals", []):
+            name = goal["contact"]
+            voltages[name] = float(last[f"contact_{name}_voltage_V"])
+            reached = reached and abs(voltages[name] - goal["stop_V"]) <= 1e-12
+        return reached, voltages
 
     def _break_reached(self, index, records):
         """A configured physical stop completes a stage before the sweep goal."""
@@ -974,6 +1019,9 @@ class DeviceRun:
             event = last.get("ionization_stop_criterion", "")
             if event.startswith(f"path_ionization_integral_rank_{ionization['rank']}_"):
                 return "ionization_integral"
+        if "voltage" in criteria and last.get("voltage_stop_criterion") in (
+                "voltage_min", "voltage_max", "voltage_abs"):
+            return "voltage"
         for criterion in criteria.get("current", []):
             contact = criterion["contact"]
             exact = self.extended_states.get(index)

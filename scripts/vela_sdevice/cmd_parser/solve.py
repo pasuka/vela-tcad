@@ -186,11 +186,11 @@ def _parse_goal(inner: List[Token], ctx: ParseContext, line: int, text: str) -> 
             unsupported = True
             continue
         value = stream.take_value()
-        if lower == "name":
+        if lower == "name" and "contact" not in goal:
             goal["contact"] = value.value
-        elif lower == "voltage":
+        elif lower == "voltage" and "voltage_V" not in goal and "current_A_per_um" not in goal:
             goal["voltage_V"] = parse_number(value, "Voltage")
-        elif lower == "current":
+        elif lower == "current" and "voltage_V" not in goal and "current_A_per_um" not in goal:
             goal["current_A_per_um"] = parse_number(value, "Current")
         else:
             unsupported = True
@@ -217,10 +217,17 @@ def _parse_quasistationary(head: Token, stream: TokenStream, ctx: ParseContext) 
             opener, inner, closer = param_stream.take_group()
             goals += 1
             text = ctx.source.slice(key.start, closer.end)
-            if goals > 1:
-                ctx.error("E110", key.line, SECTION, text, text=text)
+            goal = _parse_goal(inner, ctx, key.line, text)
+            if goal is None:
                 continue
-            statement["goal"] = _parse_goal(inner, ctx, key.line, text)
+            first = statement["goal"]
+            if first is None:
+                statement["goal"] = goal
+            elif ("voltage_V" not in first or "voltage_V" not in goal
+                  or any(g["contact"] == goal["contact"] for g in [first, *statement.get("additional_goals", [])])):
+                ctx.error("E110", key.line, SECTION, text, text=text)
+            else:
+                statement.setdefault("additional_goals", []).append(goal)
         elif lower == "dozero":
             statement["t_control"]["do_zero"] = True
         elif lower in ("extrapolate", "-extrapolate"):
@@ -248,6 +255,11 @@ def _parse_quasistationary(head: Token, stream: TokenStream, ctx: ParseContext) 
         ctx.error("E110", head.line, SECTION, ctx.source.line_text(head.line), text="Quasistationary without Goal")
     _, body, _ = stream.take_group()
     statement["body"] = parse_statements(body, ctx, nested=True)
+    solvers = [s for s in statement["body"] if s["kind"] in ("poisson", "coupled")]
+    if len(solvers) != 1:
+        raise SyntaxIssue("Quasistationary requires exactly one Poisson or Coupled solve", head.line, head.value)
+    if sum(s["kind"] == "current_plot" for s in statement["body"]) > 1:
+        raise SyntaxIssue("Only one CurrentPlot schedule is supported per sweep", head.line, head.value)
     if statement["goal"] is None:
         del statement["goal"]
     return statement
@@ -262,6 +274,8 @@ def parse_statements(tokens: List[Token], ctx: ParseContext, nested: bool = Fals
             if head.kind != "word":
                 raise SyntaxIssue(f"unexpected '{head.value}' in Solve", head.line, head.value)
             lower = head.value.lower()
+            if nested and lower in ("set", "save", "load", "newcurrentprefix", "newcurrentfile"):
+                raise SyntaxIssue(f"{head.value} must be between solves", head.line, head.value)
             if lower == "poisson" and not stream.at_punct("{") and not stream.at_punct("("):
                 statements.append({"kind": "poisson", "line": head.line, "equations": ["Poisson"], "iterations": None})
             elif lower == "coupled":
@@ -369,6 +383,8 @@ def build_stages(statements: List[dict], current_resolved: str) -> List[dict]:
     stages: List[dict] = []
     prefix = ""
     current_mode: List[str] = []
+    saved_modes: Dict[str, List[str]] = {}
+    last_solution = None
 
     def new_stage(kind: str, index: int, statement: dict, equations: List[str], iterations: Optional[int]) -> dict:
         stage: dict = {"index": len(stages), "kind": kind, "statement_index": index, "equations": equations,
@@ -384,19 +400,21 @@ def build_stages(statements: List[dict], current_resolved: str) -> List[dict]:
         if kind in ("poisson", "coupled"):
             stage = new_stage("initial", index, statement, list(statement["equations"]), statement["iterations"])
         elif kind == "quasistationary":
-            inner = [s for s in statement["body"] if s["kind"] == "coupled"]
-            equations = list(inner[0]["equations"]) if inner else []
-            iterations = inner[0]["iterations"] if inner else None
-            stage = new_stage("sweep", index, statement, equations, iterations)
-            for key in ("line_search_damping", "not_damped"):
-                if inner and key in inner[0]:
-                    stage[key] = inner[0][key]
+            solve = next(s for s in statement["body"] if s["kind"] in ("poisson", "coupled"))
+            stage = new_stage("sweep", index, solve, list(solve["equations"]), solve["iterations"])
             if statement.get("goal") is not None:
                 stage["goal"] = statement["goal"]
+            if "additional_goals" in statement:
+                stage["additional_goals"] = statement["additional_goals"]
             if "extrapolate" in statement:
                 stage["extrapolate"] = statement["extrapolate"]
             stage["t_control"] = statement["t_control"]
         elif kind in ("save", "load"):
+            name = statement["file_prefix"]
+            if kind == "save":
+                saved_modes[name] = current_mode.copy()
+            else:
+                current_mode = saved_modes.get(name, []).copy()
             stage = new_stage(kind, index, statement, [], None)
         elif kind == "new_current_prefix":
             prefix = statement["prefix"]
@@ -408,8 +426,8 @@ def build_stages(statements: List[dict], current_resolved: str) -> List[dict]:
                 current_mode.remove(statement["contact"])
             continue
         elif kind == "plot":
-            if stages:
-                stages[-1]["outputs"]["plot_files"].append(_plot_file(statement, numbered=False))
+            if last_solution is not None:
+                last_solution["outputs"]["plot_files"].append(_plot_file(statement, numbered=False))
             continue
         else:
             continue
@@ -427,13 +445,16 @@ def build_stages(statements: List[dict], current_resolved: str) -> List[dict]:
         stage["depends_on"] = [stages[-1]["index"]] if stages else []
         stage["line"] = statement["line"]
         stages.append(stage)
+        if kind != "save":
+            last_solution = stage
     return stages
 
 
 def build_analysis(stages: List[dict], physics: dict, math: dict, rejected_at_gate1: bool = False) -> dict:
     sweeps = [s for s in stages if s["kind"] == "sweep" and "goal" in s]
     analysis = {"kind": "equilibrium", "reason": _REASONS["R1"],
-                "sweep_contacts": [s["goal"]["contact"] for s in sweeps],
+                "sweep_contacts": [g["contact"] for s in sweeps
+                                   for g in [s["goal"], *s.get("additional_goals", [])]],
                 "final_contact": sweeps[-1]["goal"]["contact"] if sweeps else None,
                 "final_voltage": sweeps[-1]["goal"].get("voltage_V") if sweeps else None}
     if rejected_at_gate1:

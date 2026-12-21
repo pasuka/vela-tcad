@@ -128,4 +128,5 @@ def supports_two_terminal_population(contacts, mesh, solver, kind, current, swee
             and solver.get("carrier_statistics", {}).get("model", "boltzmann") == "boltzmann"
             and solver.get("coupled_operator", "legacy") == "legacy"
             and not solver.get("electron_quantum_potential", {}).get("enabled", False)
-            and kind != "load" and not current and "external_circuit" not in sweep)
+            and (kind != "load" or (not pn2d and solver.get("arithmetic_precision", "double") == "double"))
+            and not current and "external_circuit" not in sweep)

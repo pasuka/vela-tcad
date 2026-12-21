@@ -36,6 +36,9 @@ struct SweepStateFiles {
     DDSolution load(const std::filesystem::path& path) const;
     void save(const std::filesystem::path& path, const DDSolution& solution,
               Real bias, const char* role) const;
+    void saveSecant(const nlohmann::json& cfg, const DDSolution& current,
+                    Real previousBias, const DDSolution& previous) const;
+    std::pair<Real, DDSolution> loadSecant(const nlohmann::json& cfg, const DDSolution& current) const;
     void saveAccepted(const std::string& prefixString, Real voltage,
                       const DDSolution& solution) const;
 };

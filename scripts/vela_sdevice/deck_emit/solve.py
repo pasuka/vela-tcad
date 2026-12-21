@@ -4,8 +4,50 @@ from __future__ import annotations
 from decimal import Decimal, localcontext
 
 from ..cmd_parser.syntax import SourceNumber
-from ..transport_controls import group_stages
 from .common import DeckEmitError, _decimal, _finite
+
+
+def voltage_ramp(source, start, *, supported):
+    """Choose a moving coordinate, then parameterize all other goals by its t."""
+    first = source.get("goal")
+    additional = source.get("additional_goals")
+    if not additional:
+        return first, []
+    if not supported or source.get("current_mode_contacts"):
+        raise DeckEmitError("E407", detail="Simultaneous goals need a double-precision voltage sweep "
+                            "without current, resistor or bound device controls")
+    endpoints = {}
+    for goal in [first, *additional]:
+        name = goal["contact"]
+        if name not in start or name in endpoints or "voltage_V" not in goal or "current_A_per_um" in goal:
+            raise DeckEmitError("E407", detail=f"Expected distinct voltage goals on declared contacts: {name}")
+        endpoints[name] = _finite(goal["voltage_V"], "Goal")
+    # A constant first goal must not turn the entire sweep into equilibrium.
+    primary = next((name for name, value in endpoints.items() if value != start[name]), None)
+    if primary is None:
+        return first, []
+    companions = [{"contact": name, "start_V": start[name], "stop_V": value}
+                  for name, value in endpoints.items() if name != primary]
+    return {"contact": primary, "voltage_V": endpoints[primary]}, companions
+
+
+def step_controls(control, *, wide):
+    """Resolve omitted normalized steps inside the requested interval."""
+    values = {key: control[key] if control[key] is not None else SourceNumber(default)
+              for key, default in (("initial_step", ".1"), ("min_step", ".001"),
+                                   ("max_step", "1"), ("increment", "2"), ("decrement", "2"))}
+    number = _decimal if wide else float
+    if control["initial_step"] is None:
+        values["initial_step"] = min(values["initial_step"], values["max_step"], key=number)
+        if control["min_step"] is not None:
+            values["initial_step"] = max(values["initial_step"], values["min_step"], key=number)
+    if control["min_step"] is None:
+        values["min_step"] = min(values["min_step"], values["initial_step"], key=number)
+    limits = {key: number(_finite(value, key)) for key, value in values.items()}
+    if (not 0 < limits["min_step"] <= limits["initial_step"] <= limits["max_step"] <= 1
+            or limits["increment"] < 1 or limits["decrement"] <= 1):
+        raise DeckEmitError("E407", detail="invalid Quasistationary step controls")
+    return values
 
 
 def _voltage_steps(v0, v1, controls, intervals, wide):

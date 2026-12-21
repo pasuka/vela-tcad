@@ -4788,6 +4788,122 @@ TEST_CASE("DCSweep: explicit bias_points solve only requested biases", "[dc_swee
         dir / "accepted" / "state_bias_0p400000.h5"));
 }
 
+TEST_CASE("DCSweep: simultaneous voltage goals share accepted bias and voltage stop", "[dc_sweep]")
+{
+    const auto dir = makeUniqueSweepDir();
+    const ScopedDirectoryCleanup cleanup{dir};
+    std::filesystem::create_directories(dir);
+    const auto mesh = writePNMesh(dir);
+    const auto state = dir / "accepted.h5";
+    const auto csv = dir / "co_ramp.csv";
+    const auto path = writeSweepConfig(dir, mesh, csv, {
+        {"stop", 0.1}, {"step", 0.025}, {"write_state_file", state.string()},
+        {"voltage_goals", {{{"contact", "cathode"}, {"start_V", 0.0}, {"stop_V", -0.04}}}},
+        {"breakdown", {{"voltage_contact", "cathode"}, {"voltage_min_V", -0.015}}}
+    });
+    const auto result = DCSweep{}.runWithResult(path.string());
+    REQUIRE(result.points.size() == 3);
+    const auto& last = result.points.back();
+    REQUIRE(last.converged);
+    REQUIRE(last.breakdownCriterion == "voltage_min");
+    REQUIRE(last.bias == Catch::Approx(0.05));
+    const auto archive = readTestArchive(state, result.mesh);
+    REQUIRE(archive.metadata.at("state_role") == "accepted");
+    const auto& biases = archive.metadata.at("contact_biases_V");
+    REQUIRE(biases.at("anode").get<Real>() == Catch::Approx(0.05));
+    REQUIRE(biases.at("cathode").get<Real>() == Catch::Approx(-0.02));
+    const auto rows = readCsvRows(csv);
+    REQUIRE(rows.size() == 4);
+    const auto column = std::find(rows[0].begin(), rows[0].end(), "contact_cathode_voltage_V");
+    REQUIRE(column != rows[0].end());
+    const auto index = static_cast<std::size_t>(column - rows[0].begin());
+    for (std::size_t i = 1; i < rows.size(); ++i)
+        REQUIRE(std::stod(rows[i].at(index)) == Catch::Approx(-0.01 * static_cast<Real>(i - 1)));
+
+    // Independent solve with both endpoints fixed. Checking the solution
+    // catches a ramp used only by the output writers, not by assembly.
+    auto fixed = baseSweepConfig(dir, mesh, dir / "fixed.csv");
+    fixed["contacts"][1]["bias"] = -0.02;
+    fixed["sweep"]["start"] = fixed["sweep"]["stop"] = 0.05;
+    fixed["sweep"]["write_state_file"] = (dir / "fixed.h5").string();
+    std::ofstream(path) << fixed.dump();
+    const auto reference = DCSweep{}.runWithResult(path.string());
+    REQUIRE(reference.points.back().converged);
+    const auto expected = readTestArchive(dir / "fixed.h5", reference.mesh);
+    for (const auto* field : {"psi", "phin", "phip"}) {
+        const auto& observed = archive.fields.at(field);
+        const auto& values = expected.fields.at(field);
+        REQUIRE(observed.size() == values.size());
+        for (std::size_t i = 0; i < values.size(); ++i)
+            REQUIRE(observed[i] == Catch::Approx(values[i]).margin(1e-8));
+    }
+}
+
+TEST_CASE("DCSweep: a voltage limit at the accepted start prevents a trial", "[dc_sweep]")
+{
+    const auto dir = makeUniqueSweepDir();
+    const ScopedDirectoryCleanup cleanup{dir};
+    std::filesystem::create_directories(dir);
+    const auto mesh = writePNMesh(dir);
+    const auto path = writeSweepConfig(dir, mesh, dir / "start.csv", {
+        {"stop", 0.1}, {"step", 0.025},
+        {"breakdown", {{"voltage_contact", "anode"}, {"voltage_max_V", 0.0}}}
+    });
+    const auto result = DCSweep{}.runWithResult(path.string());
+    REQUIRE(result.points.size() == 1);
+    REQUIRE(result.points.front().converged);
+    REQUIRE(result.points.front().bias == 0.0);
+    REQUIRE(result.points.front().breakdownCriterion == "voltage_max");
+}
+
+TEST_CASE("DCSweep: a population secant is bound to its forward endpoint", "[dc_sweep]")
+{
+    const auto dir = makeUniqueSweepDir();
+    const ScopedDirectoryCleanup cleanup{dir};
+    std::filesystem::create_directories(dir);
+    const auto mesh = writePNMesh(dir);
+    const auto end = (dir / "end.h5").string();
+    const auto previous = (dir / "previous.h5").string();
+    const nlohmann::json solver = {{"method", "newton"}, {"state_variables", "potential_density"},
+                                   {"coupled_operator", "legacy"}, {"carrier_statistics", {{"model", "boltzmann"}}},
+                                   {"impact_ionization", "none"}};
+    const auto path = writeSweepConfig(dir, mesh, dir / "first.csv", {
+        {"stop", 0.04}, {"step", 0.02}, {"write_state_file", end}, {"write_secant_file", previous}
+    }, solver);
+    const auto first = DCSweep{}.runWithResult(path.string());
+    REQUIRE(first.points.back().converged);
+    REQUIRE(first.points.back().bias == Catch::Approx(0.04));
+    nlohmann::json next = {{"start", 0.04}, {"stop", 0.06}, {"step", 0.02},
+                           {"initial_state_file", end}, {"resume_secant_file", previous}};
+    const auto run = [&] {
+        return DCSweep{}.runWithResult(writeSweepConfig(dir, mesh, dir / "next.csv", next, solver).string());
+    };
+    const auto continued = run();
+    REQUIRE(continued.points.front().converged);
+    REQUIRE(continued.points.front().newtonIterations == 0);
+    REQUIRE(continued.points.front().newtonConvergenceReason == "accepted_endpoint");
+    REQUIRE(continued.points.front().totalCurrent == first.points.back().totalCurrent);
+    REQUIRE(continued.points.back().converged);
+    SECTION("wrong endpoint voltage") { next["start"] = 0.05; }
+    SECTION("wrong endpoint state") { next["initial_state_file"] = previous; }
+    SECTION("reverse direction") { next["stop"] = 0.0; next["step"] = -0.02; }
+    REQUIRE_THROWS_AS(run(), std::invalid_argument);
+}
+
+TEST_CASE("DCSweep: ambiguous additional voltage goals are rejected", "[dc_sweep]")
+{
+    const auto dir = makeUniqueSweepDir();
+    const ScopedDirectoryCleanup cleanup{dir};
+    std::filesystem::create_directories(dir);
+    const auto mesh = writePNMesh(dir);
+    for (const auto& goal : {nlohmann::json{{"contact", "anode"}, {"start_V", 0}, {"stop_V", 1}},
+                             nlohmann::json{{"contact", "cathode"}, {"start_V", 1}, {"stop_V", 2}}}) {
+        const auto path = writeSweepConfig(dir, mesh, dir / "bad.csv",
+                                            {{"voltage_goals", nlohmann::json::array({goal})}});
+        REQUIRE_THROWS_AS(DCSweep{}.runWithResult(path.string()), std::invalid_argument);
+    }
+}
+
 TEST_CASE("DCSweep: write_state_file stores latest converged restart state", "[dc_sweep]")
 {
     const auto dir = makeUniqueSweepDir();

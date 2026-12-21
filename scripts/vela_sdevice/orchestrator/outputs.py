@@ -23,6 +23,8 @@ class OutputPublisher:
         self.last_records = []
         self.stage_rows = []
         self.triggered_voltage_events = set()
+        self.curves = {}
+        self.fields = {}
         self.accepted_index = 0
         # Explicit FilePrefix/Time names are reserved across the entire plan.
         # Additional per-accepted-point copies must never overwrite them.
@@ -31,6 +33,7 @@ class OutputPublisher:
             for n in range(len(series["t"]))}
         for stage in result.stage_plan["stages"]:
             self.reserved_names.update(event["file"] for event in stage["vtu_write"].get("voltage_events", ()))
+            self.reserved_names.update(stage["vtu_write"].get("after_stage", ()))
 
     def _path(self, name):
         path = self.root / name
@@ -69,6 +72,8 @@ class OutputPublisher:
             sweep = stage.get("sweep", {})
             contact = sweep.get("contact", self.result.decks[index]["sweep"]["contact"])
             start, goal = stage["electrode_voltages_start_V"][contact], stage["electrode_voltages_goal_V"][contact]
+            if sweep.get("mode") == "voltage":
+                start = sweep["start_V"]
             rows = rows_from_runner_csv(snapshot, sweep_contact=contact, electrodes=names,
                 t_to_bias=(start, goal), electrode_voltages=stage["electrode_voltages_start_V"])
             # Wide per-contact columns are authoritative for all electrodes.
@@ -78,10 +83,9 @@ class OutputPublisher:
                         value = record.get(f"contact_{name}_{carrier}_A_per_um")
                         if value not in (None, ""):
                             row[name][key] = float(value)
-                if fixed := stage.get("fixed_contact_current"):
-                    name = fixed["contact"]
-                    voltage = float(record[f"contact_{name}_voltage_V"])
-                    row[name].update(outer_voltage_V=voltage, inner_voltage_V=voltage)
+                    voltage = record.get(f"contact_{name}_voltage_V")
+                    if voltage not in (None, ""):
+                        row[name].update(outer_voltage_V=float(voltage), inner_voltage_V=float(voltage))
                 if sweep.get("mode") == "current":
                     initial = float(records[0]["current_total_A_per_um"])
                     target = sweep["stop_current_A_per_um"]
@@ -99,6 +103,12 @@ class OutputPublisher:
                 self.last_signature = signature
             if final:
                 self.completed_rows[stage["current_file"]] = prior + selected
+                selected_ids = {id(row) for row in selected}
+                self.curves[index] = {
+                    "file": stage["current_file"], "first_row": len(prior),
+                    "accepted_indices": [i for i, row in enumerate(rows) if id(row) in selected_ids],
+                    "t": [row["time"] for row in selected],
+                }
         return records
 
     def _publish_fields(self, index, stage, *, final):
@@ -111,6 +121,8 @@ class OutputPublisher:
             if "PointIndex" not in meta or "t" not in meta:
                 raise RunError("E602", f"Output writer failed for '{source.name}': runner metadata missing")
             t = meta["t"]
+            if not math.isfinite(meta["PointIndex"]) or int(meta["PointIndex"]) != meta["PointIndex"] or meta["PointIndex"] < 0:
+                raise RunError("E602", f"Output writer failed for '{source.name}': invalid PointIndex")
             if not math.isfinite(t):
                 raise RunError("E602", f"Output writer failed for '{source.name}': non-finite t")
             events = stage["vtu_write"].get("voltage_events", ())
@@ -143,12 +155,15 @@ class OutputPublisher:
                     name = f"{prefix}_{self.accepted_index:04d}_des.vtu"
                 self.accepted_index += 1
                 visible.append(name)
+            frame = {"source": source.name, "point_index": int(meta["PointIndex"]), "t": t, "files": []}
+            self.fields.setdefault(index, []).append(frame)
             if not self.result.stage_plan["outputs"]["plot_final_only"]:
                 for name in dict.fromkeys(visible):
                     target = self._path(name)
                     shutil.copyfile(source, target)
                     self.outputs.add(str(target))
                     self.entries.append({"timestep": len(self.entries), "file": name})
+                    frame["files"].append(name)
             self.last_vtu = source
             self.published.add(str(source))
             target = self._path(self.result.stage_plan["outputs"]["final_vtu"])
@@ -163,3 +178,20 @@ class OutputPublisher:
                 target = self._path(name)
                 shutil.copyfile(self.last_vtu, target)
                 self.outputs.add(str(target))
+                self.fields[index][-1]["files"].append(name)
+
+    def index_document(self, stages):
+        """Relate each saved state to the curve slice and fields it produced."""
+        results = []
+        for runtime in stages:
+            index = runtime["index"]
+            frames = self.fields.get(index, [])
+            results.append({"stage": index, "input_stage": runtime.get("input_stage"),
+                            "accepted_points": runtime["accepted_points"],
+                            "checkpoint": runtime.get("checkpoint"),
+                            "terminal": runtime.get("terminal"), "termination": runtime["termination"],
+                            "curve": self.curves.get(index), "fields": frames})
+        final = self.result.stage_plan["outputs"]["final_vtu"]
+        return {"schema": "vela.output_index.v1", "stages": results,
+                "final_vtu": final if self.last_vtu else None,
+                "final_source": self.last_vtu.name if self.last_vtu else None}

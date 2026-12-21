@@ -74,16 +74,26 @@ std::unordered_map<std::string, Real> SweepPointSolver::transportContactBiases(
     return filtered;
 }
 
-Real SweepPointSolver::sweptContactPotential(Real appliedVoltage) const
+std::unordered_map<std::string, Real> SweepPointSolver::biasesAt(
+    Real voltage, std::optional<Real> fixedCurrentVoltage) const
 {
-    const auto specIt = contactSpecs.find(sweep.contact);
-    if (specIt == contactSpecs.end() ||
-        specIt->second.type != ContactType::MetalGate) {
-        return appliedVoltage;
-    }
-    ContactBoundarySpec sweptSpec = specIt->second;
-    sweptSpec.bias = appliedVoltage;
-    return effectivePoissonDirichletPotential(sweptSpec);
+    // Derive all boundaries from this trial, without mutating accepted biases.
+    auto biases = baseBiases;
+    auto apply = [&](const std::string& name, Real applied) {
+        const auto spec = contactSpecs.find(name);
+        if (spec != contactSpecs.end() && spec->second.type == ContactType::MetalGate) {
+            auto gate = spec->second;
+            gate.bias = applied;
+            applied = effectivePoissonDirichletPotential(gate);
+        }
+        biases[name] = applied;
+    };
+    apply(sweep.contact, voltage);
+    for (const auto& goal : sweep.voltageGoals)
+        apply(goal.contact, goal.at(voltage, sweep.start, sweep.stop));
+    if (fixedCurrentVoltage)
+        biases.at(sweep.fixedCurrentContact) = *fixedCurrentVoltage;
+    return biases;
 }
 
 static void recordNewtonDiagnostics(SolvePointAttempt& attempt, const NewtonResult& result)
@@ -120,17 +130,18 @@ static void recordCoupledDiagnostics(SolvePointAttempt& attempt, const NewtonRes
     attempt.carrierRowRecoveryMaxDensityRatio = result.carrierRowRecovery.maxCarrierDensityRatio;
 }
 
+SolvePointAttempt SweepPointSolver::resumeAccepted(const DDSolution& state)
+{
+    return solveDevicePoint(sweep.start, &state, false, std::nullopt, false, true);
+}
+
 SolvePointAttempt SweepPointSolver::solveDevicePoint(
     Real voltage, const DDSolution* initial, bool allowContactCurrentQfFloorCapture,
-    std::optional<Real> fixedCurrentVoltage, bool stabilizePredictor)
+    std::optional<Real> fixedCurrentVoltage, bool stabilizePredictor, bool resume)
 {
     ScopedPerformanceTimer timer("dc.solve_point");
     incrementPerformanceCounter("dc.solve_point_calls");
-    auto biases = baseBiases;
-    biases[sweep.contact] = sweptContactPotential(voltage);
-    if (fixedCurrentVoltage) {
-        biases.at(sweep.fixedCurrentContact) = *fixedCurrentVoltage;
-    }
+    auto biases = biasesAt(voltage, fixedCurrentVoltage);
     try {
         bool solverConverged = false;
         DDSolution sol;
@@ -152,7 +163,7 @@ SolvePointAttempt SweepPointSolver::solveDevicePoint(
             attempt.contactCurrentOverrides = buildContactCurrentQfFloorOverrides(
                 mesh, *initial, contactCurrentQfFloorContacts);
         }
-        if (solverMethod == SolverMethod::FrozenState) {
+        if (resume || solverMethod == SolverMethod::FrozenState) {
             if (initial == nullptr) {
                 throw std::invalid_argument(
                     "DCSweep: frozen_state replay requires an initial state at every point.");
@@ -161,11 +172,11 @@ SolvePointAttempt SweepPointSolver::solveDevicePoint(
             sol.converged = true;
             sol.iters = 0;
             solverConverged = true;
-            attempt.solverMethod = "frozen_state";
+            attempt.solverMethod = resume ? "newton" : "frozen_state";
             attempt.gummelIterations = 0;
             attempt.newtonIterations = 0;
-            attempt.handoffStage = "diagnostic_state_replay";
-            attempt.newtonConvergenceReason = "frozen_state_no_solve";
+            attempt.handoffStage = resume ? "accepted_secant" : "diagnostic_state_replay";
+            attempt.newtonConvergenceReason = resume ? "accepted_endpoint" : "frozen_state_no_solve";
         } else if (solverMethod == SolverMethod::Newton) {
             // Keep the shared solver configuration untouched for same-voltage retries.
             std::optional<NewtonConfig> predictedConfig;

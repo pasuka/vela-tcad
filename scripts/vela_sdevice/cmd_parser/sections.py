@@ -1017,13 +1017,15 @@ def _parse_break_criteria(tokens: List[Token], ctx: ParseContext, math: dict, li
         inner: List[Token] = []
         if stream.at_punct("("):
             _, inner, _ = stream.take_group()
-        if head.value.lower() != "current":
+        if head.value.lower() not in ("current", "voltage"):
             math["ignored"].append({"keyword": f"BreakCriteria.{head.value}", "value": None,
                                     "line": head.line, "finding_id": "W102"})
             ctx.warn("W102", head.line, section, head.value, kw=f"BreakCriteria.{head.value}")
             continue
-        entry = {"kind": "Current", "contact": "", "abs_val_A_per_um": None, "min_val_A_per_um": None,
-                 "max_val_A_per_um": None, "line": head.line}
+        kind = head.value.capitalize()
+        unit = "V" if kind == "Voltage" else "A_per_um"
+        entry = {"kind": kind, "contact": "", "line": head.line,
+                 **{f"{key}_val_{unit}": None for key in ("abs", "min", "max")}}
         inner_stream = TokenStream(inner, ctx.source)
         while not inner_stream.at_end():
             key = inner_stream.next()
@@ -1033,11 +1035,11 @@ def _parse_break_criteria(tokens: List[Token], ctx: ParseContext, math: dict, li
             if lower == "contact":
                 entry["contact"] = value.value
             elif lower == "absval":
-                entry["abs_val_A_per_um"] = parse_number(value, "AbsVal")
+                entry[f"abs_val_{unit}"] = parse_number(value, "AbsVal")
             elif lower == "minval":
-                entry["min_val_A_per_um"] = parse_number(value, "MinVal")
+                entry[f"min_val_{unit}"] = parse_number(value, "MinVal")
             elif lower == "maxval":
-                entry["max_val_A_per_um"] = parse_number(value, "MaxVal")
+                entry[f"max_val_{unit}"] = parse_number(value, "MaxVal")
             else:
                 raise SyntaxIssue(f"unknown BreakCriteria option '{key.value}'", key.line, key.value)
         math["break_criteria"].append(entry)

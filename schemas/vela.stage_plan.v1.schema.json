@@ -115,6 +115,7 @@
         "kind": {"enum": ["equilibrium", "sweep", "load"]},
         "deck": {"$ref": "#/definitions/relpath", "description": "simulation_stageNN.json (format_version 2)."},
         "csv": {"$ref": "#/definitions/relpath", "description": "Runner output CSV for this stage."},
+        "restored_supply_V": {"type": "number", "description": "Supply coordinate of a loaded series-resistor state."},
         "input_state": {
           "oneOf": [{"type": "null"}, {"$ref": "#/definitions/relpath"}],
           "description": "HDF5 state consumed by this stage; null only for the first stage (initialization.mode=poisson_block or none)."
@@ -228,6 +229,17 @@
               "properties": {
                 "rank": {"type": "integer", "minimum": 1},
                 "value": {"type": "number", "exclusiveMinimum": 0}
+              }
+            },
+            "voltage": {
+              "type": "object",
+              "required": ["contact"],
+              "additionalProperties": false,
+              "properties": {
+                "contact": {"type": "string"},
+                "abs_val_V": {"type": "number", "exclusiveMinimum": 0},
+                "min_val_V": {"type": "number"},
+                "max_val_V": {"type": "number"}
               }
             },
             "current": {

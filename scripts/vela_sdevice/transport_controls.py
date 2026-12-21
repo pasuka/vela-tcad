@@ -3,15 +3,24 @@ from copy import deepcopy
 
 
 def group_stages(stages, *, split_electron_initialization):
-    """Group consecutive initialization solves without changing the input IR."""
+    """Fuse a leading Poisson warm start only if no boundary is observable.
+
+    Later Poisson statements have an input checkpoint. Grouping them would
+    skip that solve because the runner prefers the initial state to a seed.
+    """
     sources = deepcopy(stages)
     groups = []
     for source in sources:
-        if (source["kind"] == "initial" and groups and groups[-1][-1]["kind"] == "initial"
-                and not (split_electron_initialization and source["index"] in (1, 2))):
-            groups[-1].append(source)
-        else:
-            groups.append([source])
+        if len(groups) == 1 and len(groups[0]) == 1 and not split_electron_initialization:
+            seed = groups[0][0]
+            if (seed["kind"] == source["kind"] == "initial"
+                    and seed["statement_index"] + 1 == source["statement_index"]
+                    and not seed["outputs"]["plot_files"]
+                    and set(seed["equations"]) in ({"Poisson"}, {"Poisson", "eQuantumPotential"})
+                    and {"Poisson", "Electron", "Hole"} <= set(source["equations"])):
+                groups[0].append(source)
+                continue
+        groups.append([source])
     return groups
 
 

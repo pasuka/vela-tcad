@@ -246,18 +246,129 @@ class SectionBoundaryTests(unittest.TestCase):
         self.assertEqual(template, original)
 
     def test_initialization_groups_preserve_original_solve_sequence(self):
-        from vela_sdevice.deck_emit.solve import group_stages
+        from vela_sdevice.transport_controls import group_stages
 
-        stages = [{"kind": kind, "index": i} for i, kind in
+        stages = [{"kind": kind, "index": i, "statement_index": i, "outputs": {"plot_files": []},
+                   "equations": ["Poisson"] if not i else ["Poisson", "Electron", "Hole"]} for i, kind in
                   enumerate(("initial", "initial", "initial", "sweep", "save", "load"))]
         ordinary = group_stages(stages, split_electron_initialization=False)
         split = group_stages(stages, split_electron_initialization=True)
-        self.assertEqual([len(g) for g in ordinary], [3, 1, 1, 1])
+        # Only the leading Poisson seed can be folded. Run the second carrier solve separately.
+        self.assertEqual([len(g) for g in ordinary], [2, 1, 1, 1, 1])
         self.assertEqual([len(g) for g in split], [1] * 6)
         self.assertEqual([s for group in ordinary for s in group], stages)
         ordinary[0][0]["index"] = 99
         self.assertEqual(stages[0]["index"], 0)
         self.assertEqual(split[0][0]["index"], 0)
+
+
+class SolvePlanTests(unittest.TestCase):
+    def command(self, solve, math=""):
+        return parse_cmd_text('''File {Grid="mesh.grd" Parameter="models.par" Current="iv"}
+            Electrode { {Name="left" Voltage=0} {Name="right" Voltage=0} }
+            ''' + math + " Solve {" + solve + "}", path_name="arbitrary.cmd")
+
+    def plan(self, solve, math=""):
+        ir = self.command(solve, math)
+        self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+        return emit(ir)
+
+    def test_observable_poisson_and_repeated_coupled_are_separate(self):
+        result = self.plan('''Poisson Plot(FilePrefix="electrostatic")
+            Coupled { Poisson Electron Hole } Coupled { Hole Electron Poisson }
+            Quasistationary(Goal{Name="left" Voltage=-1}) { Poisson }''')
+        self.assertEqual([d["solver"]["method"] for d in result.decks],
+                         ["poisson_only", "newton", "newton", "poisson_only"])
+        self.assertEqual(result.input_stages, {1: 0, 2: 1, 3: 2})
+        self.assertEqual(result.stage_plan["stages"][0]["vtu_write"]["after_stage"], ["electrostatic_des.vtu"])
+        for equations in ("", "Poisson Poisson", "Poisson Hole", "Electron Hole", "Poisson Electron"):
+            with self.subTest(equations=equations), self.assertRaises(DeckEmitError):
+                self.plan("Coupled {" + equations + "}")
+
+    def test_sweep_body_must_be_unambiguous(self):
+        for body in ("", "Poisson Coupled {Poisson Electron Hole}", 'Poisson Save(FilePrefix="x")',
+                     'Poisson NewCurrentPrefix="lost"', 'Poisson Set("left" mode current)'):
+            with self.subTest(body=body):
+                ir = self.command('Quasistationary(Goal{Name="left" Voltage=1}) {' + body + '}')
+                self.assertFalse(ir["verdict"]["accepted"])
+
+    def test_restore_named_state_mode_dependencies_and_outputs(self):
+        result = self.plan('''Poisson Coupled { Poisson Electron Hole } Save(FilePrefix="eq")
+            Plot(FilePrefix="saved") Set("left" mode current)
+            Quasistationary(Goal{Name="left" Current=1e-6}) { Coupled { Poisson Electron Hole } }
+            Save(FilePrefix="biased") NewCurrentPrefix="branch_" Load(FilePrefix="eq")
+            Quasistationary(Goal{Name="left" Voltage=1}) { Coupled { Poisson Electron Hole } }
+            Load(FilePrefix="biased")
+            Quasistationary(Goal{Name="right" Voltage=1}) { Coupled { Poisson Electron Hole } }''')
+        self.assertEqual(result.input_stages, {1: 0, 2: 0, 3: 2, 4: 1, 5: 4})
+        self.assertNotIn("fixed_contact_current", result.decks[3]["sweep"])
+        self.assertEqual(result.decks[5]["sweep"]["fixed_contact_current"],
+                         {"contact": "left", "value_A_per_um": 1e-6})
+        with tempfile.TemporaryDirectory() as root:
+            write_stage_plan(Path(root), result)
+            stages = json.loads((Path(root) / "solve_resolution.json").read_text())["stages"]
+        self.assertEqual(stages[0]["plot"]["after_stage"], ["saved_des.vtu"])
+        self.assertEqual(len(stages[0]["commands"]), 2)
+        self.assertEqual(stages[4]["input_stage"], 1)
+        self.assertEqual(stages[4]["current_file"], "branch_" + stages[0]["current_file"])
+        self.assertEqual(stages[4]["current_mode_contacts"], ["left"])
+
+    def test_save_must_not_alias_another_checkpoint(self):
+        for first, second in (("eq", "eq"), ("eq", "eq_des.dat"), ("Same", "same")):
+            with self.subTest(first=first, second=second), self.assertRaises(DeckEmitError):
+                self.plan(f'Poisson Save(FilePrefix="{first}") Poisson Save(FilePrefix="{second}")')
+        with self.assertRaisesRegex(DeckEmitError, "overwritten"):
+            self.plan('Poisson Save(FilePrefix="stage01_state.sav") Poisson')
+
+    def test_multi_voltage_ramp_and_rebased_step_sizes(self):
+        result = self.plan('''Coupled {Poisson Electron Hole}
+            Quasistationary(MaxStep=.05 Goal{Name="left" Voltage=0} Goal{Name="right" Voltage=-1})
+            { Coupled {Poisson Electron Hole} CurrentPlot(Time=(0;0.5;1)) }''',
+            'Math {BreakCriteria {Voltage(Contact="right" MinVal=-0.4) Current(Contact="left" AbsVal=5)}}')
+        sweep = result.decks[1]["sweep"]
+        self.assertEqual(sweep["contact"], "right")
+        self.assertEqual(sweep["initial_step"], .05)
+        self.assertEqual(sweep["breakdown"]["voltage_min_V"], -.4)
+        self.assertEqual(sweep["breakdown"]["current_abs_A_per_um"], 5)
+        updated = rebase_stage(result, 1, {"left": .25, "right": -.5})
+        ramp = updated.decks[1]["sweep"]
+        self.assertEqual(ramp["contact"], "left")
+        self.assertEqual(ramp["initial_step"], .0125)
+        self.assertEqual(ramp["voltage_goals"], [{"contact": "right", "start_V": -.5, "stop_V": -1}])
+        self.assertEqual(updated.stage_plan["stages"][1]["electrode_voltages_goal_V"], {"left": 0, "right": -1})
+
+    def test_series_resume_keeps_outer_and_inner_voltage_separate(self):
+        ir = self.command('''Coupled { Poisson Electron Hole }
+            Quasistationary(Goal{Name="left" Voltage=10}) {Coupled {Poisson Electron Hole}}
+            Save(FilePrefix="turn") Load(FilePrefix="turn")
+            Quasistationary(Goal{Name="left" Voltage=15}) {Coupled {Poisson Electron Hole}}''')
+        ir["electrodes"][0]["attributes"]["resist_ohm_um"] = 1e6
+        result = rebase_stage(emit(ir), 2, {"left": 3.25}, update_saved_state=True, supply_V=5)
+        self.assertEqual(result.stage_plan["stages"][2]["restored_supply_V"], 5)
+        load = result.decks[2]["sweep"]
+        self.assertEqual(load["start"], 3.25)
+        ramp = result.decks[3]["sweep"]
+        self.assertEqual(ramp["start"], 5)
+        self.assertEqual(ramp["initial_step"], 1)
+        self.assertEqual(ramp["external_circuit"]["initial_inner_voltage_V"], 3.25)
+
+    def test_current_hold_after_partial_stop_uses_measured_current(self):
+        plan = self.plan('''Coupled { Poisson Electron Hole } Set("left" mode current)
+            Quasistationary(Goal{Name="left" Current=1e-5}) {Coupled {Poisson Electron Hole}}
+            Save(FilePrefix="turn") Load(FilePrefix="turn")
+            Quasistationary(Goal{Name="right" Voltage=.5}) {Coupled {Poisson Electron Hole}}''')
+        result = rebase_stage(plan, 2, {"left": .35}, update_saved_state=True, current_A_per_um=2e-6)
+        self.assertEqual(result.decks[3]["sweep"]["fixed_contact_current"]["value_A_per_um"], 2e-6)
+        self.assertEqual(result.stage_plan["stages"][3]["electrode_voltages_start_V"]["left"], .35)
+
+    def test_invalid_step_goals_and_criteria(self):
+        for invalid in ('MinStep=.4 InitialStep=.2', 'Decrement=1', 'Increment=.9', 'MaxStep=0',
+                        'Goal{Name="absent" Voltage=-1}'):
+            with self.subTest(invalid=invalid), self.assertRaises(DeckEmitError):
+                self.plan('Quasistationary(Goal{Name="left" Voltage=1} ' + invalid + ') { Poisson }')
+        for bad in ('AbsVal=0', 'MinVal=1 MaxVal=1', ''):
+            with self.subTest(bad=bad), self.assertRaises(DeckEmitError):
+                self.plan("Poisson", 'Math { BreakCriteria { Voltage(Contact="left" ' + bad + ') } }')
 
 
 class NumericalStrategyTests(unittest.TestCase):
@@ -600,6 +711,27 @@ class DeckEmitterTests(unittest.TestCase):
             with self.assertRaisesRegex(RunError, 'IALMob "111"'):
                 ialmob_family_coefficients(parse(blocks[:-1]), True)
 
+    def test_population_seed_preserves_the_qualified_three_command_group(self):
+        from vela_sdevice.deck_emit.execution import execution_groups
+        text = """File {Grid="mesh.grd" Parameter="models.par"}
+            Electrode { {Name="a" Voltage=0} {Name="c" Voltage=0} }
+            Solve { Coupled(Iterations=1000 LineSearchDamping=1e-8) {Poisson}
+                Coupled {Poisson Electron} Coupled {Poisson Electron Hole} }"""
+        def groups(script, qualified):
+            ir = parse_cmd_text(script, path_name="seed.cmd")
+            self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+            return execution_groups(ir["stages"], split_electron_initialization=False,
+                                    quantum=False, population_seed=qualified)
+
+        initial, = groups(text, True)
+        self.assertEqual([s["index"] for s in initial], [0, 1, 2])
+        self.assertEqual(initial[-1]["equations"], ["Poisson", "Electron", "Hole"])
+        with self.assertRaisesRegex(DeckEmitError, "unsupported equation set"):
+            groups(text, False)
+        for directive in ('Save(FilePrefix="mid")', 'Plot(FilePrefix="snapshot")'):
+            with self.assertRaisesRegex(DeckEmitError, "unsupported equation set"):
+                groups(text.replace("Coupled {Poisson Electron}", directive + " Coupled {Poisson Electron}"), True)
+
     def test_unbound_density_gradient_avalanche_fails_stage_emission(self):
         ir = parse_cmd_text('''File {Grid="mesh.grd" Parameter="models.par"}
             Electrode { {Name="a" Voltage=0} {Name="c" Voltage=0} }
@@ -619,7 +751,7 @@ class DeckEmitterTests(unittest.TestCase):
             Math { ExtendedPrecision RelErrControl Digits=5 ElementVolumeAvalanche
                 RefDens_eGradQuasiFermi_EparallelToInterface_HFS=1.000000000000000001e14
                 RefDens_hGradQuasiFermi_EparallelToInterface_HFS=2e14 }
-            Solve { Coupled(Iterations=50) {Poisson} Coupled {Poisson Electron Hole}
+            Solve { Coupled(Iterations=50) {Poisson} Coupled {Poisson Electron} Coupled {Poisson Electron Hole}
                 Quasistationary(Goal {Name="drain" Voltage=0.001}) {Coupled {Poisson Electron Hole}} }''',
             path_name="sti_extended.cmd", native_sti_avalanche=True)
         self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
@@ -1168,6 +1300,32 @@ Material="Silicon" {
         self.assertEqual(circuit["coupled_line_search_mode"], "full_step")
         self.assertEqual(circuit["load_line_convergence_mode"], "report")
         self.assertEqual(bv["solver"]["impact_ionization"]["sg_bernoulli_reference_density_cm3"], "material_ni")
+
+    def test_population_secant_requires_a_compatible_forward_parent(self):
+        path = REPO / "reference_tcad/pn2d_sentaurus2018/source/pn2d_iv_sdevice.cmd"
+        header = path.read_text().replace("File {", 'File { Parameter="models.par"', 1).rsplit("Quasistationary", 1)[0]
+
+        def ramp(v):
+            return ('Quasistationary(InitialStep=0.5 MinStep=1e-8 MaxStep=0.5 '
+                    f'Goal {{Name="Anode" Voltage={v}}}) {{ Coupled {{Poisson Electron Hole}} }}\n')
+
+        def compile_path(body, compensated=False):
+            ir = parse_cmd_text(header + body + "}", path_name="sample.cmd")
+            return emit(ir, options=EmitOptions(two_terminal_population=True, compensated_population=compensated))
+
+        segment = ramp(.04) + ramp(.08)
+        result = compile_path(segment)
+        secant = result.decks[1]["sweep"]["write_secant_file"]
+        self.assertEqual(result.decks[2]["sweep"]["resume_secant_file"], secant)
+        partial = rebase_stage(result, 2, {"Anode": .03, "Cathode": 0}, update_saved_state=True)
+        for other in (partial, compile_path(segment, True), compile_path(ramp(.04) + ramp(.02))):
+            self.assertNotIn("write_secant_file", other.decks[1]["sweep"])
+            self.assertNotIn("resume_secant_file", other.decks[2]["sweep"])
+        branch = compile_path(ramp(.04) + 'Save(FilePrefix="mid")' + ramp(.02) + 'Load(FilePrefix="mid")' + ramp(.08))
+        saved = branch.decks[1]["sweep"]
+        self.assertEqual(saved["write_secant_file"], saved["write_state_file"] + ".secant.h5")
+        self.assertNotIn("resume_secant_file", branch.decks[2]["sweep"])
+        self.assertEqual(branch.decks[-1]["sweep"]["resume_secant_file"], saved["write_secant_file"])
 
     def test_pn2d_population_uses_original_physics_and_quasistationary_controls(self):
         root = REPO / "reference_tcad/pn2d_sentaurus2018"

@@ -92,14 +92,17 @@ struct SweepPointSolver {
 
     std::unordered_map<std::string, Real> transportContactBiases(
         const std::unordered_map<std::string, Real>& allBiases) const;
-    Real sweptContactPotential(Real appliedVoltage) const;
+    std::unordered_map<std::string, Real> biasesAt(
+        Real voltage, std::optional<Real> fixedCurrentVoltage = std::nullopt) const;
+    SolvePointAttempt resumeAccepted(const DDSolution& state);
     SolvePointAttempt solvePoint(Real voltage, const DDSolution* initial,
                                  bool allowContactCurrentQfFloorCapture, bool stabilizePredictor = false);
 
 private:
     SolvePointAttempt solveDevicePoint(Real voltage, const DDSolution* initial,
                                        bool allowContactCurrentQfFloorCapture,
-                                       std::optional<Real> fixedCurrentVoltage, bool stabilizePredictor = false);
+                                       std::optional<Real> fixedCurrentVoltage, bool stabilizePredictor = false,
+                                       bool resume = false);
 };
 
 } // namespace vela::sweep_detail

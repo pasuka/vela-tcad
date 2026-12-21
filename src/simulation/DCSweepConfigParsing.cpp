@@ -590,6 +590,20 @@ DCSweepConfig dcSweepConfigFromJson(const nlohmann::json& cfg,
     sweep.stop = loadControl("stop", j.at("stop").get<Real>(), &VoltageControls::stop);
     sweep.step = loadControl("step", j.at("step").get<Real>(), &VoltageControls::step);
     sweep.biasPoints = readBiasPoints("bias_points", true, &VoltageControls::biasPoints);
+    if (j.contains("voltage_goals")) {
+        const auto& goals = j.at("voltage_goals");
+        if (!goals.is_array() || goals.empty() || sweep.start == sweep.stop)
+            throw std::invalid_argument("DCSweep: voltage_goals require a nonzero primary ramp and a nonempty list.");
+        for (const auto& goal : goals) {
+            if (goal.size() != 3 || !goal.contains("contact") ||
+                !goal.contains("start_V") || !goal.contains("stop_V"))
+                throw std::invalid_argument("DCSweep: voltage goal requires contact, start_V and stop_V.");
+            auto& target = sweep.voltageGoals.emplace_back(
+                goal.at("contact").get<std::string>(), goal.at("start_V").get<Real>(), goal.at("stop_V").get<Real>());
+            if (target.contact.empty() || !std::isfinite(target.start_V) || !std::isfinite(target.stop_V))
+                throw std::invalid_argument("DCSweep: voltage goal requires a named contact and finite endpoints.");
+        }
+    }
     const Real nominalStep = std::abs(sweep.step);
     sweep.shrinkFactor = loadControl("shrink_factor", j.value("shrink_factor", sweep.shrinkFactor),
                                     &VoltageControls::shrinkFactor);
@@ -661,9 +675,17 @@ DCSweepConfig dcSweepConfigFromJson(const nlohmann::json& cfg,
     sweep.csvAllContacts = j.value("csv_all_contacts", sweep.csvAllContacts);
     sweep.dopingWellCurrent = j.value("doping_well_current", false);
     sweep.initialStateFile = j.value("initial_state_file", std::string{});
+    sweep.writeSecantFile = j.value("write_secant_file", std::string{});
+    sweep.resumeSecantFile = j.value("resume_secant_file", std::string{});
     sweep.writeStateFile = j.value("write_state_file", std::string{});
     sweep.frozenStateComputeCurrent =
         j.value("frozen_state_compute_current", sweep.frozenStateComputeCurrent);
+    if (j.contains("frozen_supply_voltage_V")) {
+        const auto& supply = j.at("frozen_supply_voltage_V");
+        if (!supply.is_number() || !std::isfinite(supply.get<Real>()))
+            throw std::invalid_argument("DCSweep: frozen_supply_voltage_V must be a finite terminal voltage.");
+        sweep.frozenSupplyVoltage_V = supply.get<Real>();
+    }
     if (j.contains("initialization")) {
         const auto& init = j.at("initialization");
         if (!init.is_object())
@@ -1503,6 +1525,16 @@ DCSweepConfig dcSweepConfigFromJson(const nlohmann::json& cfg,
             optionalCriterion("current_min_A_per_um", std::numeric_limits<Real>::quiet_NaN());
         sweep.breakdown.currentMax_A_per_um =
             optionalCriterion("current_max_A_per_um", std::numeric_limits<Real>::quiet_NaN());
+        auto& stop = sweep.breakdown;
+        stop.voltageContact = bvCfg.value("voltage_contact", std::string{});
+        stop.voltageAbs_V = optionalCriterion("voltage_abs_V", 0);
+        stop.voltageMin_V = optionalCriterion("voltage_min_V", stop.voltageMin_V);
+        stop.voltageMax_V = optionalCriterion("voltage_max_V", stop.voltageMax_V);
+        const bool voltageLimits = stop.voltageAbs_V > 0 || std::isfinite(stop.voltageMin_V) ||
+                                   std::isfinite(stop.voltageMax_V);
+        if (voltageLimits != !stop.voltageContact.empty() ||
+            (bvCfg.contains("voltage_abs_V") && stop.voltageAbs_V <= 0) || stop.voltageMin_V >= stop.voltageMax_V)
+            throw std::invalid_argument("DCSweep: invalid voltage break criterion or missing contact.");
         sweep.breakdown.currentContact = bvCfg.value("current_contact", sweep.currentContact);
         if (sweep.breakdown.hasCurrentCriteria() && sweep.breakdown.currentContact.empty())
             throw std::invalid_argument("DCSweep: sweep.breakdown current criteria require a current contact.");
@@ -1521,6 +1553,10 @@ DCSweepConfig dcSweepConfigFromJson(const nlohmann::json& cfg,
     sweep.vtkPrefix = resolve(sweep.vtkPrefix);
     if (!sweep.initialStateFile.empty())
         sweep.initialStateFile = resolve(sweep.initialStateFile);
+    if (!sweep.writeSecantFile.empty())
+        sweep.writeSecantFile = resolve(sweep.writeSecantFile);
+    if (!sweep.resumeSecantFile.empty())
+        sweep.resumeSecantFile = resolve(sweep.resumeSecantFile);
     if (!sweep.continuation.arclength.initialSecantStateFile.empty()) {
         sweep.continuation.arclength.initialSecantStateFile =
             resolve(sweep.continuation.arclength.initialSecantStateFile);
@@ -1996,6 +2032,22 @@ void canonicalizeSweepContactsInPlace(const DeviceMesh& mesh,
 {
     canonicalizeContactNameInPlace(mesh, sweep.contact, "sweep.contact");
     canonicalizeContactNameInPlace(mesh, sweep.currentContact, "sweep.current_contact");
+    if (sweep.breakdown.hasCurrentCriteria())
+        canonicalizeContactNameInPlace(mesh, sweep.breakdown.currentContact, "sweep.breakdown.current_contact");
+    if (!sweep.breakdown.voltageContact.empty())
+        canonicalizeContactNameInPlace(mesh, sweep.breakdown.voltageContact, "sweep.breakdown.voltage_contact");
+    if (!sweep.voltageGoals.empty()) {
+        if (sweep.mode != CurveSweepMode::IV || sweep.externalResistor.enabled ||
+            sweep.voltageToCurrent.enabled || !sweep.fixedCurrentContact.empty() ||
+            sweep.continuation.arclength.enabled || !sweep.biasPoints.empty())
+            throw std::invalid_argument("DCSweep: voltage_goals require an ordinary IV voltage ramp.");
+        std::unordered_set<std::string> names{sweep.contact};
+        for (auto& goal : sweep.voltageGoals) {
+            canonicalizeContactNameInPlace(mesh, goal.contact, "sweep.voltage_goals.contact");
+            if (!names.insert(goal.contact).second)
+                throw std::invalid_argument("DCSweep: duplicate voltage goal for " + goal.contact);
+        }
+    }
     if (!sweep.fixedCurrentContact.empty()) {
         canonicalizeContactNameInPlace(mesh, sweep.fixedCurrentContact, "sweep.fixed_contact_current.contact");
     }

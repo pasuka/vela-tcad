@@ -62,6 +62,9 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
     const auto& rawInput = wideDeck.at("solver");
     const auto& input = deck.at("solver");
     const auto& sweep = deck.at("sweep");
+    if (sweep.contains("voltage_goals") || sweep.contains("frozen_supply_voltage_V") ||
+        (sweep.contains("breakdown") && sweep.at("breakdown").contains("voltage_contact")))
+        throw std::invalid_argument("Extended80 stage does not support simultaneous goals or voltage stop/replay controls.");
     if (!isExtendedSlotStage(deck))
         throw std::invalid_argument("Unsupported extended80 SLOT stage profile");
     const auto mode = input.at("method").get<std::string>();

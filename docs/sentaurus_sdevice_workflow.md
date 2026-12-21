@@ -278,12 +278,46 @@ write_stage_plan(out_dir, result)
 python -m vela_sdevice.deck_emit --ir execution_ir.json --mesh-qualification mesh_qualification.json --materials-report materials_report.json --out device_vela
 ```
 
-- 连续初始 Coupled 合并为平衡 stage；后段通过 `sweep.initial_state_file`/`write_state_file` 串接 HDF5。
-  Save 改写前段状态文件名并保存电压表；Load 用 `frozen_state` 恢复快照。同一段多个 Save 别名暂不支持，报 E407。
+- 独立 Poisson、完整 Poisson/Electron/Hole 联立求解和各次 Quasistationary 按命令顺序执行。
+  只有开头用于初始化、紧邻完整联立求解且没有独立输出的 Poisson 才可并入下一段。
+  重复的完整 Coupled、带 Save 或 Plot 的初始解以及后续 Poisson 各有自己的阶段。
+  单载流子初始化和 eQuantumPotential 沿用各自已支持的配置范围。
+  扩展精度 `sti_population_bv_v1` 另保留既有的三条连续初始化命令
+  `Poisson` → `Poisson Electron` → `Poisson Electron Hole`。仅在开头、前两条无独立输出、
+  中间无指令时，它们共同产生一个平衡阶段。该阶段用 Poisson 初值启动完整联立求解，
+  不生成独立的电子解，`solve_resolution.json` 标记
+  `initialization_policy=poisson_seed_then_full_dd`。
+- 后段通过 `sweep.initial_state_file` 与 `write_state_file` 串接 HDF5。
+  Save 命名本段状态并记录最后一个接受点。Load 通过 `frozen_state` 回到对应 Save，
+  恢复实测电极偏置、电流控制模式与目标。外接电阻的双精度恢复帧保留供电电压并重算端口电流。
+  读取本次运行产生的状态前会核对生产阶段、文件名和 SHA-256。校验失败报 E503。
+  同一段多个 Save 别名、重复命名或忽略大小写后相撞的状态文件报 E407。
+- 普通双精度电压扫描允许多个 `Goal`，每个接触只出现一次。首个有非零跨度的接触为主轴。
+  所有目标使用相同的归一化进度 t，按 `V(t) = Vstart + t (Vgoal − Vstart)` 同步变化。
+  其他电极保持原偏置。回退后按重试点重新计算所有目标。此路径不与电流控制、外接电阻、
+  专用绑定控制或扩展精度组合。电流与电压目标可分段执行。
 - 电压步长乘以本段 `|V1−V0|`；反向扫描保留 `step` 的负号。缺省采用手册 T-2022.03 Table 348：
   InitialStep=0.1、MinStep=0.001、MaxStep=1、Increment=2、Decrement=2。
   C4 `shrink_factor` 保留 Decrement 除数；runner deck `shrink_factor=1/Decrement`。
-  零电压跨度变为单点平衡并记录 W211。
+  省略的 InitialStep 限于给定的 MinStep 与 MaxStep 之间，省略的 MinStep 不超过实际 InitialStep。
+  显式参数必须满足 `0 < MinStep ≤ InitialStep ≤ MaxStep ≤ 1`、`Increment ≥ 1` 和 `Decrement > 1`。
+  全部目标电压跨度为零时变为单点平衡并记录 W211。
+- Math 的 BreakCriteria 可各指定一个 Current 和 Voltage 接触，使用 AbsVal、MinVal 或 MaxVal。
+  Voltage 限双精度，检查接受点的器件侧电压。达到任一条件时保留触发点并记录停止原因。
+  例如下面的双目标扫描在阴极电压首次不高于 −9 mV 的接受点停止，随后保存该点。
+
+  ```text
+  Math { BreakCriteria { Voltage(Contact="cathode" MinVal=-.009) } }
+  Solve {
+    Coupled { Poisson Electron Hole }
+    Quasistationary(InitialStep=.25 MaxStep=.25
+      Goal { Name="anode" Voltage=.04 } Goal { Name="cathode" Voltage=-.02 }) {
+      Coupled { Poisson Electron Hole }
+      Plot(FilePrefix="cross" when(Contact="cathode" Voltage=-.009))
+    }
+    Save(FilePrefix="partial")
+  }
+  ```
 - Plot/CurrentPlot 的 Time 范围展开后取排序去重并集；`vtk_bias_points` 保证电压必经点，C4 记录写出选择和全局 plot 序号。
 - `Quasistationary` 电压扫描内的 `Plot(FilePrefix="…" when(Contact="…" Voltage=…) NoOverwrite)`
   使用被扫接触的器件侧电压。在第一个达到条件的接受点写出快照，不增加强制落点。
@@ -355,6 +389,17 @@ VTU 在文件闭合后按 C4 全局编号及 FilePrefix 复制，PVD 原子更�
 `--plot-final-only` 只发布最终 VTU；成功后的 `--no-keep-intermediate` 移除工作目录阶段 CSV/VTU，
 保留状态文件、输入、计划和诊断记录。失败与中止保留中间产物。FieldData 的 goal 状态针对该段；
 整个流程的完成状态见 `run_manifest.json` 的退出码和各段记录。
+普通双精度双端载流子变量扫描（`--two-terminal-population`）在同向续扫、物理模型与求解配置一致时，
+保留交界点和前一个接受点。后段仍输出交界点，CSV 中 `accepted_endpoint` 表示复用，Newton 迭代为零。
+Load 后沿已保存分支继续时，外推也使用该分支的前一点。反扫、提前停止后的重定位和补偿态不自动续接这对状态。
+此机制用于保持分段前后的求解轨迹，不能据此判断极小电流的绝对精度。
+
+`solve_resolution.json` 记录 Solve 命令行号、方程、实际方法、阶段依赖、目标及输出选择。
+遇到 Load 时，`input_stage` 指向原 Save 的生产阶段。运行后用 `output_index.json` 对照每段的
+`termination`、`terminal`、`checkpoint` 与输出文件。`curve.first_row` 为该段在对应电流文件内
+从零计数的起始行，`accepted_indices` 仅列出实际写入的接受点序号。`fields` 记录场快照的
+源文件、PointIndex、归一化进度和发布文件。稀疏输出时曲线和快照可选择不同的点。
+如需复查原始 CSV 和 VTU，请保留中间文件。
 
 `run_manifest.json` records the invocation arguments, physical constants
 profile, and byte-level SHA-256 for the CMD and the input files read during
@@ -449,7 +494,7 @@ TDX 从 DF-ISE 生成的 TDR 可能会将掺杂单位标为 `?`。自动掺杂�
 | Electrode | 大小写敏感的接触名，Voltage、栅 Barrier/WorkFunction/Material、Schottky、Resist/Resistor | 不支持分布电阻或掺杂多晶硅栅；电阻只可在扫描接触；`sdevice_gate_contact_mapping`/`sdevice_deck_emit` |
 | Physics | 等温 DD、Boltzmann/Fermi、常数/Masetti 迁移率、高场、SRH/Auger、OldSlotboom、VanOverstraeten、已映射带间隧穿与固定电荷 | 有效作用域需可表达；`.par` 活跃参数逐项门控；IALMob/热输运及未映射系数模型拒绝；`sdevice_materials` |
 | Math | 线程、Iterations、Extrapolate、ExitOnFailure、AvalDerivatives、已映射 BreakCriteria；解析并记录 Digits/RelErrControl/ErrRef | stage Iterations 映射 max_iter；Extrapolate 映射到扫段的 `sweep.continuation.predictor.mode`，同段的 `Quasistationary(Extrapolate ...)` 或 `-Extrapolate` 优先；Digits/RelErrControl/ErrRef 按阶段映射，见下文 Math 参数与实际判停 |
-| Solve | 初始/续接 Coupled、单接触 Quasistationary 电压或电流目标、Save/Load、Plot/CurrentPlot Time、NewCurrentPrefix | HDF5 状态链；Current Time 在实际运行时绑定；多 Goal/Transient/Continuation/ACCoupled/System 拒绝 |
+| Solve | Poisson、初始/续接 Coupled、Quasistationary 同步电压目标或单电流目标、Save/Load、Plot/CurrentPlot Time、NewCurrentPrefix | HDF5 状态链，Current Time 在实际运行时绑定。拒绝同段混合电压与电流目标、多个电流目标及 Transient/Continuation/ACCoupled/System |
 | ABA/外接电阻/电流目标/Schottky | 解析、校验、deck 发射已有覆盖；门控成功可生成计划 | `sdevice_deck_emit` + WP12 中性网格 `--check`；除具名验收外，原生数值资格未建立 |
 | Plot | 第 3.3 节数据名、`/Vector`、VTU/PVD、ASCII 或 inline base64 binary | 不能提供的已识别字段 W202；坐标采样/积分/极值 CurrentPlot 请求 W105/W106 |
 | sidecar | 数值/诊断白名单，数组/标量替换，对象递归合并 | 不允许改模型、电极、目标、材料或输出名；每个覆盖键 W207；第 2.7 节 |
@@ -673,6 +718,7 @@ Vela 替换：器件 plot `.tdr` → `.vtu`；`.sav` → `.h5`；另生成 `<plo
   <Plot stem>.pvd
   name_des_vela/                       # 中间产物：execution_ir.json mesh.json doping.csv materials.json
                                        # mesh_qualification.json stage_plan.json simulation_stageNN.json
+                                       # solve_resolution.json output_index.json
                                        # stageNN_state.h5 stageNN.csv run_manifest.json fail_report.json .lock
 ```
 
@@ -757,7 +803,7 @@ Vela 替换：器件 plot `.tdr` → `.vtu`；`.sav` → `.h5`；另生成 `<plo
 | E107 | fatal | 1 | `Physics token '{text}' is not recognised` | 未知模型名/占位符 |
 | E108 | fatal | 1 | `Electrode attribute '{kw}' is not supported` | Table 206 中未映射属性（`Charge= Current= DistResist EqOhmic Neumann AreaFactor≠1 Material=…(N=|P=)`） |
 | E109 | fatal | 1 | `Solve statement '{text}' is not supported` | `System(...)`、`Transient`、`ACCoupled`、`Plugin`、`Continuation`、`Unset`、`Set` 非 `mode current` |
-| E110 | fatal | 1 | `Goal form '{text}' is not supported` | 多 `Goal`、`Regexp`、`Model=/Parameter=`、`DopingWell` |
+| E110 | fatal | 1 | `Goal form '{text}' is not supported` | 重复接触、混合目标、多个电流目标、`Regexp`、`Model=/Parameter=`、`DopingWell` |
 | E111 | fatal | 1 | `Electrode attribute '{kw}' is not defined in Table 206` | 未知属性 |
 | E112 | fatal | 1 | `File keyword '{kw}' changes inputs or physics and is not supported` | `Load= Save= MobilityDoping= LifeTime= OpticalGenerationInput=` 等 |
 | E113 | fatal | 1 | `Effective Physics model sets differ between semiconductor regions: {detail}` | 作用域展开后不一致 |
@@ -853,13 +899,16 @@ schema 之外、golden 夹具所依赖的确定性规则：
    记录并忽略的关键字进入 `math.ignored`（关键字按原拼写）并各发一条 W102。
 8. **Solve 语句与 stage**：`Poisson` 裸语句 → `statements[].kind="poisson"`，stage 视同
    `Coupled{Poisson}`；`Coupled` 无 `Iterations` → `iterations=null`；顶层 `Plot(FilePrefix=)`
-   折叠到其前一个 stage 的 `outputs.plot_files`（`time=null`，文件名 `<prefix>_des.tdr`）；
+   折叠到最近一次求解或 Load 的 `outputs.plot_files`（`time=null`，文件名 `<prefix>_des.tdr`）；
    Quasistationary 内 `Plot(... Time=...)` 文件名 `<prefix>_NNNN_des.tdr`；`NewCurrentPrefix` 更新
    后续 stage 的 `current_prefix`；`Set("c" mode current)` 记入后续 stage 的 `current_mode_contacts`。
-   可选键（`goal`、`t_control`、`options`、`current_mode_contacts`）只在有内容时出现。
+   Load 恢复对应 Save 记录的电流控制模式。每个 Quasistationary 需要一个 Poisson 或 Coupled，
+   最多一个 CurrentPlot 时间表。Set、Save、Load 和 NewCurrentPrefix 放在各段之间。
+   首个目标保存在 `goal` 中，后续同步电压目标按脚本顺序保存在 `additional_goals` 中。
+   可选键只在有内容时出现。
 9. **analysis.kind 规则**：R1 无 Quasistationary → `equilibrium`；R2 单个电压扫描且存在
    `Recombination.Avalanche`、`ComputeIonizationIntegrals`/`BreakAtIonIntegral` 或电流
-   `BreakCriteria` → `bv`；R3 单个电压扫描（其它） → `iv`（单个电流目标扫描也记 `iv`，
+   或电压 `BreakCriteria` → `bv`；R3 单个电压扫描（其它） → `iv`（单个电流目标扫描也记 `iv`，
    `reason` 为 `"R3: one Quasistationary with a current goal"`）；R4 多个 Quasistationary → `multi_stage`；
    R5 在门 1 被拒（预处理指令/占位符/Tcl 块）或文件不可解码（E115）→ `rejected`，各节不再求值，
    `electrodes`/`solve.statements` 为空；其它致命发现仍按 R1–R4 推导（`verdict` 单独表达拒绝）。

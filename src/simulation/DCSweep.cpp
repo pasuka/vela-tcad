@@ -80,6 +80,9 @@ bool sweepStopRequestedByCriterion(const DCSweepPoint& point)
     if (!point.breakdownDetected)
         return false;
     return point.breakdownCriterion.rfind("path_ionization_integral_rank_", 0) == 0 ||
+        point.breakdownCriterion == "voltage_abs" ||
+        point.breakdownCriterion == "voltage_min" ||
+        point.breakdownCriterion == "voltage_max" ||
         point.breakdownCriterion == "current_abs" ||
         point.breakdownCriterion == "current_min" ||
         point.breakdownCriterion == "current_max";
@@ -246,11 +249,35 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
     std::unordered_map<std::string, Real>& baseBiases = contactConfig.biases;
     ContactSpecsMap& contactSpecs = contactConfig.specs;
     const SweepStateFiles stateFiles{mesh.numNodes(), sweep, baseBiases};
+    const auto& voltageContact = sweep.breakdown.voltageContact;
+    Real heldVoltage = 0;
+    if (!voltageContact.empty() || !sweep.voltageGoals.empty()) {
+        // Compare applied terminal voltages, never a gate's work-function offset.
+        std::unordered_map<std::string, Real> applied;
+        for (const auto& spec : parseContactBoundarySpecs(cfg))
+            applied[canonicalContactName(mesh, spec.name, "contacts[]")] = spec.bias;
+        for (const auto& goal : sweep.voltageGoals) {
+            if (!applied.contains(goal.contact) || applied.at(goal.contact) != goal.start_V)
+                throw std::invalid_argument("DCSweep: voltage goal must start at the declared contact bias.");
+        }
+        if (!voltageContact.empty()) {
+            if (!applied.contains(voltageContact))
+                throw std::invalid_argument("DCSweep: voltage criterion requires a declared contact.");
+            heldVoltage = applied.at(voltageContact);
+        }
+    }
 
     const nlohmann::json solverCfg = cfg.value("solver", nlohmann::json::object());
     const PoissonChargeVolumePolicy poissonChargeVolumePolicy =
         parsePoissonChargeVolumePolicy(cfg);
     const SolverMethod solverMethod = solverMethodFromJson(cfg);
+    if (solverMethod == SolverMethod::FrozenState && !sweep.voltageGoals.empty())
+        throw std::invalid_argument("DCSweep: frozen_state cannot advance a voltage ramp.");
+    if (sweep.frozenSupplyVoltage_V &&
+        (solverMethod != SolverMethod::FrozenState || !sweep.frozenStateComputeCurrent ||
+         sweep.start != sweep.stop || sweep.biasPoints.size() != 1 || sweep.biasPoints.front() != sweep.start ||
+         sweep.externalResistor.enabled || sweep.voltageToCurrent.enabled))
+        throw std::invalid_argument("DCSweep: frozen_supply_voltage_V requires one frozen point with terminal currents.");
     const bool fixedCurrentEnabled = !sweep.fixedCurrentContact.empty();
     if (fixedCurrentEnabled) {
         const auto declaredContacts = parseContactBoundarySpecs(cfg);
@@ -268,6 +295,21 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
     }
     const bool populationCoordinates =
         solverCfg.value("state_variables", std::string{"potential_quasi_fermi"}) == "potential_density";
+    if (!sweep.writeSecantFile.empty() || !sweep.resumeSecantFile.empty()) {
+        if (!populationCoordinates || solverMethod != SolverMethod::Newton ||
+            solverCfg.value("compensated_population_state", false) ||
+            solverCfg.value("arithmetic_precision", "double") != "double" ||
+            solverCfg.value("coupled_operator", "legacy") != "legacy" ||
+            sweep.mode != CurveSweepMode::IV || sweep.start == sweep.stop ||
+            !sweep.biasPoints.empty() || !sweep.voltageGoals.empty() ||
+            sweep.externalResistor.enabled || sweep.voltageToCurrent.enabled ||
+            !sweep.fixedCurrentContact.empty() || sweep.continuation.arclength.enabled ||
+            (!sweep.writeSecantFile.empty() && (sweep.writeStateFile.empty() ||
+                sweep.writeSecantFile == sweep.writeStateFile || sweep.writeSecantFile == sweep.initialStateFile ||
+                sweep.writeSecantFile == sweep.resumeSecantFile)) ||
+            (!sweep.resumeSecantFile.empty() && sweep.initialStateFile.empty()))
+            throw std::invalid_argument("DCSweep: accepted secant requires distinct population IV checkpoints");
+    }
     const bool frozenLegacyPopulation = populationCoordinates && solverMethod == SolverMethod::FrozenState &&
         solverCfg.value("coupled_operator", std::string{"legacy"}) == "legacy";
     if (sweep.dopingWellCurrent &&
@@ -707,6 +749,9 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
         header.push_back("target_current_A_per_um");
         header.push_back("current_boundary_residual_A_per_um");
         header.push_back("boundary_control_evaluations");
+    } else if (sweep.frozenSupplyVoltage_V) {
+        header.push_back("inner_voltage_V");
+        header.push_back("outer_voltage_V");
     }
     std::vector<std::pair<std::string, std::string>> chargeColumns;
     std::vector<std::pair<std::string, std::string>> capacitanceColumns;
@@ -801,6 +846,12 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
     if (currentStopCriteriaEnabled) {
         header.push_back("stop_criterion");
         header.push_back("stop_current_A_per_um");
+    }
+    for (const auto& goal : sweep.voltageGoals)
+        header.push_back("contact_" + goal.contact + "_voltage_V");
+    if (!voltageContact.empty()) {
+        header.push_back("stop_voltage_V");
+        header.push_back("voltage_stop_criterion");
     }
     if (fixedCurrentEnabled) {
         header.push_back("contact_" + sweep.fixedCurrentContact + "_voltage_V");
@@ -1837,12 +1888,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
     };
 
     auto qfContactBiasesForVoltage = [&](Real voltage, std::optional<Real> fixedCurrentVoltage) {
-        auto biases = baseBiases;
-        biases[sweep.contact] = device.sweptContactPotential(voltage);
-        if (fixedCurrentVoltage) {
-            biases.at(sweep.fixedCurrentContact) = *fixedCurrentVoltage;
-        }
-        return device.transportContactBiases(biases);
+        return device.transportContactBiases(device.biasesAt(voltage, fixedCurrentVoltage));
     };
 
     auto appendQfBoundsDiagnostics = [](std::string diagnostics,
@@ -2242,7 +2288,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
         point.innerVoltage_V = boundaryControlEnabled
             ? boundaryObservation.innerVoltage_V : voltage;
         point.outerVoltage_V = boundaryControlEnabled
-            ? boundaryObservation.outerVoltage_V : voltage;
+            ? boundaryObservation.outerVoltage_V : sweep.frozenSupplyVoltage_V.value_or(voltage);
         point.seriesResistance_ohm_um = boundaryObservation.seriesResistance_ohm_um;
         point.loadLineResidual_V = boundaryObservation.loadLineResidual_V;
         point.targetCurrent_A_per_um = boundaryObservation.targetCurrent_A_per_um;
@@ -2452,6 +2498,27 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                     }
                 }
                 break;
+            }
+        }
+        Real terminalVoltage = heldVoltage;
+        std::string voltageCriterion;
+        if (converged && !voltageContact.empty()) {
+            if (voltageContact == sweep.contact)
+                terminalVoltage = voltage;
+            else if (voltageContact == sweep.fixedCurrentContact && attempt.fixedCurrentVoltage)
+                terminalVoltage = *attempt.fixedCurrentVoltage;
+            for (const auto& goal : sweep.voltageGoals)
+                if (goal.contact == voltageContact)
+                    terminalVoltage = goal.at(voltage, sweep.start, sweep.stop);
+            if (!point.breakdownDetected)
+                voltageCriterion = sweep.breakdown.voltageCriterion(terminalVoltage);
+            if (!voltageCriterion.empty()) {
+                point.breakdownDetected = true;
+                point.breakdownVoltage = point.bias;
+                point.breakdownCriterion = voltageCriterion;
+                if (runtimeLog.active())
+                    runtimeLogInfo("stop_criterion: " + voltageCriterion + " contact=" + voltageContact +
+                                   " voltage_V=" + formatReal(terminalVoltage));
             }
         }
         if (converged && sweep.diagnostics.pathIonizationIntegrals.enabled) {
@@ -3314,6 +3381,9 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             row.push_back(formatReal(point.targetCurrent_A_per_um));
             row.push_back(formatReal(point.currentBoundaryResidual_A_per_um));
             row.push_back(std::to_string(point.boundaryControlEvaluations));
+        } else if (sweep.frozenSupplyVoltage_V) {
+            row.push_back(formatReal(point.innerVoltage_V));
+            row.push_back(formatReal(point.outerVoltage_V));
         }
         if (sweep.storedChargeEnabled) {
             const char* storedColumn = sweep.storedCharge.perMeter ? "stored_charge_C_per_m" : "stored_charge_C";
@@ -3449,6 +3519,12 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 }
             }
             row.push_back(formatReal(currentPerInternalDepthToAPerUm(sweep.scaling, stopCurrent)));
+        }
+        for (const auto& goal : sweep.voltageGoals)
+            row.push_back(formatReal(goal.at(voltage, sweep.start, sweep.stop)));
+        if (!voltageContact.empty()) {
+            row.push_back(converged ? formatReal(terminalVoltage) : std::string{});
+            row.push_back(voltageCriterion);
         }
         if (fixedCurrentEnabled) {
             row.push_back(attempt.fixedCurrentVoltage ? formatReal(*attempt.fixedCurrentVoltage) : std::string{});
@@ -4380,9 +4456,9 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                     sweep.vtkFieldDataStrings.begin(), sweep.vtkFieldDataStrings.end());
                 vtkOptions.fieldDataValues.insert(vtkOptions.fieldDataValues.end(),
                     sweep.vtkFieldDataValues.begin(), sweep.vtkFieldDataValues.end());
-                const Real outer = boundaryControlEnabled ? boundaryObservation.outerVoltage_V : voltage;
+                const Real outer = point.outerVoltage_V;
                 Real t = sweep.stop == sweep.start ? 0.0 : (outer - sweep.start) / (sweep.stop - sweep.start);
-                bool reached = std::abs(outer - sweep.stop) <= 1.0e-12;
+                bool reached = sweep.frozenSupplyVoltage_V.has_value() || std::abs(outer - sweep.stop) <= 1.0e-12;
                 if (sweep.voltageToCurrent.enabled) {
                     const Real current = sweep.voltageToCurrent.currentDirection *
                         currentPerInternalDepthToAPerUm(sweep.scaling, point.totalCurrent);
@@ -4404,15 +4480,18 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 vtkOptions.fieldDataValues.emplace_back(sweep.contact + "_OuterVoltage_V", outer);
                 vtkOptions.fieldDataValues.emplace_back(sweep.contact + "_InnerVoltage_V", voltage);
             }
-            if (attempt.fixedCurrentVoltage) {
-                for (const std::string& name : {sweep.fixedCurrentContact + "_InnerVoltage_V",
-                                                sweep.fixedCurrentContact + "_OuterVoltage_V"}) {
+            auto setTerminalVoltage = [&](const std::string& contact, Real value) {
+                for (const auto& name : {contact + "_InnerVoltage_V", contact + "_OuterVoltage_V"}) {
                     const auto matches = [&](const auto& entry) { return entry.first == name; };
                     std::erase_if(vtkOptions.fieldDataStrings, matches);
                     std::erase_if(vtkOptions.fieldDataValues, matches);
-                    vtkOptions.fieldDataValues.emplace_back(name, *attempt.fixedCurrentVoltage);
+                    vtkOptions.fieldDataValues.emplace_back(name, value);
                 }
-            }
+            };
+            if (attempt.fixedCurrentVoltage)
+                setTerminalVoltage(sweep.fixedCurrentContact, *attempt.fixedCurrentVoltage);
+            for (const auto& goal : sweep.voltageGoals)
+                setTerminalVoltage(goal.contact, goal.at(voltage, sweep.start, sweep.stop));
             for (const auto& [name, currents] : point.contactCurrents) {
                 vtkOptions.fieldDataValues.emplace_back(
                     name + "_TotalCurrent_A_per_um",
@@ -4527,8 +4606,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             stateFiles.load(sweep.initialStateFile));
     } else if (sweep.initialization.mode == "poisson_block") {
         const Real initialBias = !sweep.biasPoints.empty() ? sweep.biasPoints.front() : sweep.start;
-        auto initializationBiases = baseBiases;
-        initializationBiases[sweep.contact] = device.sweptContactPotential(initialBias);
+        auto initializationBiases = device.biasesAt(initialBias);
         NewtonSolver initializer(
             mesh,
             matdb,
@@ -6250,8 +6328,17 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
     std::string startFailureReason;
     std::string startValidationDiagnostics;
     try {
-        startAttempt = solvePointWithContinuation(
-            sweep.start, initialState.get(), initialState != nullptr);
+        if (!sweep.resumeSecantFile.empty()) {
+            // The junction has already converged. Re-solving here adds a
+            // Newton correction and discards the previous predictor point.
+            auto [bias, previous] = stateFiles.loadSecant(cfg, *initialState);
+            startAttempt = device.resumeAccepted(*initialState);
+            biasHistory.setBias(bias);
+            biasHistory.accept(previous, bias, sweep.start);
+        } else {
+            startAttempt = solvePointWithContinuation(
+                sweep.start, initialState.get(), initialState != nullptr);
+        }
         startAttempt = enforceQfBounds(
             sweep.start,
             initialState.get(),
@@ -6285,7 +6372,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
     }
     recordPoint(sweep.start, startAttempt, startOk, 0.0, 0.0, 0, startFailureReason,
                 startValidationDiagnostics);
-    if (!startOk) {
+    if (!startOk || sweepStopRequestedByCriterion(points.back())) {
         return finishResult();
     }
     previousSolution = std::move(startAttempt.solution);
@@ -6441,9 +6528,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             attempt.handoffStage = "arclength";
             attempt.predictedInitialState = true;
 
-            auto arclengthBiases = baseBiases;
-            arclengthBiases[sweep.contact] =
-                device.sweptContactPotential(stepResult.state.lambda);
+            auto arclengthBiases = device.biasesAt(stepResult.state.lambda);
             const DDSolutionValidationResult validation = validateDDSolution(
                 attempt.solution,
                 mesh,
@@ -6574,6 +6659,9 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             }
         });
 
+    if (!sweep.writeSecantFile.empty() && biasHistory.previous() &&
+        biasHistory.currentBias() == sweep.stop)
+        stateFiles.saveSecant(cfg, previousSolution, biasHistory.previousBias(), *biasHistory.previous());
     return finishResult();
 }
 
