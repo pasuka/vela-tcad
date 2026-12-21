@@ -5,6 +5,40 @@ import csv
 import io
 from pathlib import Path
 import re
+import xml.etree.ElementTree as ET
+
+
+def _vtu_arrays(path):
+    arrays = set()
+    with Path(path).open("rb") as stream:
+        domain = None
+        for event, item in ET.iterparse(stream, events=("start", "end")):
+            if item.tag in ("PointData", "CellData"):
+                domain = item.tag if event == "start" else None
+            elif event == "start" and item.tag == "DataArray" and domain:
+                arrays.add((domain, item.get("Name"), item.get("NumberOfComponents", "1")))
+            if event == "end":
+                item.clear()
+    return arrays
+
+
+def resolve_plot_fields(path, requests):
+    """Match explicit Plot requests against the arrays in the final published VTU."""
+    if not requests:
+        return []
+    try:
+        arrays = _vtu_arrays(path) if path is not None else set()
+    except ET.ParseError as exc:
+        raise OSError(f"Invalid final VTU in {path}: {exc}") from exc
+    result = []
+    for field in requests:
+        name, component = field["data_name"], field["component"]
+        expected = ("CellData" if component == "element" else "PointData",
+                    name, "3" if component == "vector" else "1")
+        status = ("unknown" if not name else "no_snapshot" if path is None else
+                  "written" if expected in arrays else "unavailable")
+        result.append({**field, "status": status})
+    return result
 
 
 def accepted_records(path):

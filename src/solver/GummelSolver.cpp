@@ -2153,6 +2153,10 @@ void writeDDSolutionVTK(const std::string& filename,
     scalar("ElectronAffinity", electronAffinity_eV);
     scalar("ConductionBandEnergy", conductionBandEnergy_eV);
     scalar("ValenceBandEnergy", valenceBandEnergy_eV);
+    if (selection.wantsScalar("IntrinsicDensity"))
+        scalar("IntrinsicDensity", concentration(detail::buildNodeNi(mesh, matdb, temperature_K)));
+    if (selection.wantsScalar("LatticeTemperature"))
+        scalar("LatticeTemperature", std::vector<Real>(N, temperature_K));
     scalar("EffectiveIntrinsicDensity", concentration(effectiveNi));
     scalar("eEffectiveStateDensity", concentration(densityOfStatesNc));
     scalar("hEffectiveStateDensity", concentration(densityOfStatesNv));

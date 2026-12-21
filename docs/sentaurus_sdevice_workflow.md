@@ -757,6 +757,25 @@ Vela 替换：器件 plot `.tdr` → `.vtu`；`.sav` → `.h5`；另生成 `<plo
   只写 `Plot{}` 请求的字段，隐式追加 `ElectrostaticPotential`、`eDensity`、`hDensity`、
   `DopingConcentration`（`PlotExplicit` 时不追加）；无法提供的字段 W202 跳过。
 
+### 3.4 电极角色和输出核对
+
+SLOT Fermi/PhuMob 路径从四个启用电极的相邻材料识别唯一的多晶硅栅极和三个硅端。
+未连接的 SiO2 或 Nitride 边界可以保留。没有雪崩模型时，要求先扫描硅端电压再扫描栅压。
+原有模型组合及显式带隙收窄选择仍然有效。扩展精度栅极预偏置还检查导电区域隔离及其余端口零偏。
+这些规则不改变 STI 或 PN2D 专用入口的资格要求。
+
+常规等温漂移扩散 VTU 支持 `LatticeTemperature`（K，别名 `Temperature`）和
+`IntrinsicDensity`（cm⁻³，带隙收窄前的材料值）。`EffectiveIntrinsicDensity` 仍输出有效本征浓度。
+电子和空穴温度需要独立模型，不能用晶格温度代替。
+
+检查和求解时，`run_manifest.json` 的 `input_warnings` 保留解析告警、行号和原始输入，即便
+`--log-level error` 也可以核对。带 W102 的 `Method=ParDiSo` 不会切换线性求解器。
+存在显式 Plot 请求时，实际求解后的 `final_plot_fields` 记录
+末态 VTU 的数组名称、位置和分量匹配结果。状态有 `written`（匹配）、`unavailable`（无对应数组）、
+`unknown`（未识别名称）和 `no_snapshot`（无快照）。该记录只核对末态文件，不代表数值精度或
+所有中间帧。`--check` 不运行求解器，无法证明字段已写出。
+顶层 `CurrentPlot` 请求按 W105、W106 或 W118 报告，Solve 内的 `CurrentPlot(Time=...)` 保持原有采样行为。
+
 ## 4. 消息目录（C8）
 
 编号稳定、文案英文、每条带源文件行号（无行号时 `line=null`）。平台按编号匹配。
@@ -782,6 +801,8 @@ Vela 替换：器件 plot `.tdr` → `.vtu`；`.sav` → `.h5`；另生成 `<plo
 | W114 | warning | — | `Physics model '{key}' is recorded as metadata only` | 有效集中 `status=metadata_only` 的模型 |
 | W115 | warning | — | `Math RhsMin is recorded but the native RHS stopping test is not mapped` | Vela 的残差范数及接受规则仍按当前求解路径执行 |
 | W116 | warning | — | `Thermode boundaries are inactive for an isothermal calculation` | 等温求解不装配热边界 |
+| W117 | warning | — | `Electrode attribute '{text}' is only applied to Schottky contacts and is ignored here` | 非肖特基接触的电子、空穴复合速度 |
+| W118 | warning | — | `Top-level CurrentPlot request '{text}' is ignored` | 顶层其他请求，保留 Solve 内的时间采样 |
 | W201 | warning | — | `Math '{kw}={value}' mapped heuristically to '{vela}'` | Iterations 映射 `solver.max_iter`；Digits/RelErrControl/ErrRef 依求解路径生效，参见 `math_resolution.json` |
 | W202 | warning | — | `Plot field '{data_name}' is not available in Vela; skipped` | 如 `eTemperature` |
 | W203 | warning | — | `Implicit plot fields appended: {list}` | 无 `PlotExplicit` 时 |

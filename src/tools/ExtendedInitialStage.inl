@@ -1022,9 +1022,11 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
         // During zero-drain gate prebias, the oxide separates the gate's
         // conducting component from the isopotential silicon contacts.
         std::vector<unsigned char> conductingMaterial;
-        if (phumob && !sti && currentContact == "gate") {
+        if (phumob && !sti) {
             conductingMaterial.resize(problem.mesh.numNodes());
             bool separate = true;
+            bool drivenPoly = false;
+            bool groundedSilicon = false;
             for (const auto& cell : phumobMesh->cells) {
                 const unsigned char region = cell.silicon ? 1 : 2;
                 for (const auto node : cell.nodes) {
@@ -1039,12 +1041,16 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
                         separate &= conductingMaterial[node] == 0;
                     continue;
                 }
-                const bool gate = terminal.name == currentContact;
-                separate &= gate || contactBias(*spec) == 0;
+                // Infer the driven terminal's role from its conducting component.
+                // Passive contacts on the insulator are handled above.
+                const bool driven = terminal.name == currentContact;
+                separate &= !terminal.node_ids.empty() && (driven || contactBias(*spec) == 0);
                 for (const auto node : terminal.node_ids)
-                    separate &= conductingMaterial[node] == (gate ? 2 : 1);
+                    separate &= conductingMaterial[node] == (driven ? 2 : 1);
+                drivenPoly |= driven;
+                groundedSilicon |= !driven;
             }
-            if (!separate)
+            if (!separate || !drivenPoly || !groundedSilicon)
                 conductingMaterial.clear();
         }
         if (phumob) {

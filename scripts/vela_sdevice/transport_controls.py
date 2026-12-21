@@ -2,6 +2,31 @@
 from copy import deepcopy
 
 
+def polysilicon_gate(mesh, electrodes):
+    """Resolve one poly gate and three Si terminals, ignoring passive dielectric boundaries."""
+    names = set(electrodes)
+    if len(electrodes) != 4 or len(names) != 4 or not {"Si", "PolySilicon"} <= set(mesh["materials"]):
+        return None
+    gate = None
+    seen = set()
+    for contact in mesh.get("contacts", ()):
+        name = contact["name"]
+        if name in seen:
+            return None
+        seen.add(name)
+        layers = set(contact.get("adjacent_materials", ()))
+        if name not in names:
+            if not layers or not layers <= {"SiO2", "Nitride"}:
+                return None
+            continue
+        names.remove(name)
+        if layers == {"PolySilicon"} and gate is None:
+            gate = name
+        elif layers != {"Si"}:
+            return None
+    return gate if not names else None
+
+
 def group_stages(stages, *, split_electron_initialization):
     """Fuse a leading Poisson warm start only if no boundary is observable.
 

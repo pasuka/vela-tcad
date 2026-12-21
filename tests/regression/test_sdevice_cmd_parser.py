@@ -364,6 +364,22 @@ Solve { Quasistationary(Goal {Name="drain" Voltage=10}) {
 
 
 class NamingAndMappingTest(unittest.TestCase):
+    def test_contact_velocities_are_only_applied_to_schottky(self):
+        for suffix, expected in (("", ["W117", "W117"]), (" Schottky Barrier=.25", [])):
+            text = deck().replace('Name="a"', 'Name="a" eRecVelocity=1e5 hRecVelocity=5e4' + suffix)
+            ir = parse_cmd_text(text, path_name="ohmic.cmd")
+            self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+            self.assertEqual([w["id"] for w in ir["warnings"] if w["section"] == "Electrode"], expected)
+            self.assertEqual(ir["electrodes"][0]["attributes"]["h_rec_velocity_cm_s"], 5e4)
+
+    def test_top_level_current_plot_diagnoses_every_ignored_request(self):
+        ir = parse_cmd_text(deck(extra="CurrentPlot { eDensity ProbeUnknown Potential((0 0)) "
+                                       "eDensity(Maximum(Semiconductor)) }"), path_name="plot.cmd")
+        self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+        expected = ["W118", "W118", "W105", "W106"]
+        self.assertEqual([e["finding_id"] for e in ir["current_plot"]["entries"]], expected)
+        self.assertEqual([w["id"] for w in ir["warnings"] if w["section"] == "CurrentPlot"], expected)
+
     def test_new_current_file_uses_native_filename_prefix(self):
         alias = 'NewCurrentFile="IDVG(LIN)_"'
         sweep = 'Quasistationary(Goal { Name="a" Voltage=1 }) { Coupled { Poisson Electron Hole } }'

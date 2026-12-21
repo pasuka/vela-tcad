@@ -363,6 +363,8 @@ const std::vector<TdrFieldSpec>& tdrFieldCatalogue()
         {"ElectronAffinity", "ElectronAffinity", "eV", 1},
         {"ConductionBandEnergy", "ConductionBandEnergy", "eV", 1},
         {"ValenceBandEnergy", "ValenceBandEnergy", "eV", 1},
+        {"IntrinsicDensity", "Material.ni", "cm^-3", 1},
+        {"LatticeTemperature", "Isothermal temperature", "K", 1},
         {"EffectiveIntrinsicDensity", "EffectiveIntrinsicDensity", "cm^-3", 1},
         {"eEffectiveStateDensity", "densityOfStatesNc", "cm^-3", 1},
         {"hEffectiveStateDensity", "densityOfStatesNv", "cm^-3", 1},

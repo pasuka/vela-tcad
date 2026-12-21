@@ -689,6 +689,21 @@ The [SLOT DF-ISE fixture](../../reference_tcad/slot_ldmos_sentaurus2022/ci_u2022
 provides the four case inputs with a shared GRD/DAT mesh. Load its CMake
 cache initializer to enable all four existing tests on a fresh build.
 
+For a targeted contact-role regression, run both commands from the repository
+root after building the extended80 launcher and runners with that fixture.
+
+```bash
+python tests/regression/check_slot_contact_roles.py --case idvd --launcher build-slot/sd-sim --inputs build-slot/slot-ldmos-fixture-v1/inputs
+python tests/regression/check_slot_contact_roles.py --case idsat --launcher build-slot/sd-sim --inputs build-slot/slot-ldmos-fixture-v1/inputs
+```
+
+The test makes private copies, shortens each ramp to 0.01 V and compares
+the original and renamed electrodes on the 13,881-node mesh. It checks
+the model, gate prebias, terminal currents, iterations and final fields.
+Pass `--baseline-launcher` with a compatible reference build to check
+both runs against an earlier revision. Full-voltage acceptance still
+uses the CTest cases below.
+
 Configure with `VELA_ENABLE_SLOT_LDMOS_CI=ON` to register
 `slot_ldmos_bvds_sdevice`, `slot_ldmos_idvg_sdevice` and
 `slot_ldmos_idvd_sdevice`. The option defaults to `OFF`. Set

@@ -978,7 +978,9 @@ Solve { Coupled { Poisson Electron Hole } }
               ("Fermi", "Mobility.PhuMob", "Mobility.Enormal", "Mobility.HighFieldSaturation",
                "Recombination.SRH", "Recombination.Auger", "Recombination.Avalanche")]},
               "electrodes": [{"name": name} for name in ("source", "gate", "drain", "substrate")]}
-        mesh = {"materials": ["Si", "PolySilicon", "SiO2"]}
+        mesh = {"materials": ["Si", "PolySilicon", "SiO2"], "contacts": [
+            {"name": e["name"], "adjacent_materials": ["PolySilicon" if e["name"] == "gate" else "Si"]}
+            for e in ir["electrodes"]] + [{"name": "passive", "adjacent_materials": ["SiO2"]}]}
         explicit = deepcopy(ir)
         explicit["physics"]["effective"].append(
             {"key": "EffectiveIntrinsicDensity.NoBandGapNarrowing"})
@@ -992,6 +994,25 @@ Solve { Coupled { Poisson Electron Hole } }
         idsat["stages"] = [{"goal": {"contact": contact, "voltage_V": value}}
                            for contact, value in (("drain", 20), ("gate", 5))]
         self.assertTrue(_is_slot_idvd_profile(idsat, mesh))
+        # A silicon terminal can even be named "gate". Only the poly contact controls the gate.
+        aliases = {"source": "gate", "substrate": "body", "gate": "ctrl", "drain": "output"}
+        renamed_mesh = deepcopy(mesh)
+        for contact in renamed_mesh["contacts"]:
+            contact["name"] = aliases.get(contact["name"], contact["name"])
+        for original in (ir, idsat):
+            renamed = deepcopy(original)
+            for electrode in renamed["electrodes"]:
+                electrode["name"] = aliases[electrode["name"]]
+            for stage in renamed.get("stages", []):
+                stage["goal"]["contact"] = aliases[stage["goal"]["contact"]]
+            self.assertTrue(_is_slot_idvd_profile(renamed, renamed_mesh))
+            self.assertTrue(_apply_slot_idvd_bgn_default(renamed))
+            self.assertFalse(_apply_slot_idvd_bgn_default(renamed))
+            self.assertFalse(_is_slot_idvd_profile(renamed, mesh))
+            for layers in (["PolySilicon"], ["Si", "PolySilicon"], []):
+                ambiguous = deepcopy(renamed_mesh)
+                ambiguous["contacts"][0]["adjacent_materials"] = layers
+                self.assertFalse(_is_slot_idvd_profile(renamed, ambiguous))
         idsat["stages"].reverse()
         self.assertFalse(_is_slot_idvd_profile(idsat, mesh))
         no_fermi_correction = deepcopy(ir)
@@ -1028,6 +1049,7 @@ Solve {
 """, path_name="device_des.cmd")
         self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
         mesh = qualification(ir, ("Si", "PolySilicon", "SiO2"))
+        next(c for c in mesh["contacts"] if c["name"] == "gate")["adjacent_materials"] = ["PolySilicon"]
         mesh["angles"].update(obtuse_element_count=1, obtuse_fraction=0.5, max_deg=110)
         mesh["qualification"]["non_obtuse"] = False
         self.assertTrue(_is_slot_idvd_profile(ir, mesh))

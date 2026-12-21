@@ -323,6 +323,18 @@ class OrchestratorTests(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in self.count.read_text().splitlines()] if self.count.exists() else []
 
+    def test_check_preserves_ignored_input_diagnostics_at_error_log_level(self):
+        self.cmd.write_text("Math { Method=ParDiSo RhsMin=1e-19 }\nCurrentPlot { ProbeUnknown }\n"
+                            + self.cmd.read_text().replace('Name="anode" Voltage=0',
+                                                           'Name="anode" Voltage=0 eRecVelocity=1e5'))
+        self.assert_exit(0, self.call(str(self.cmd), "--check", "--log-level", "error"))
+        manifest = json.loads((self.work / "run_manifest.json").read_text())
+        warnings = manifest["input_warnings"]
+        self.assertEqual({w["id"] for w in warnings}, {"W102", "W115", "W117", "W118"})
+        self.assertTrue(all(w["line"] and w["text"] and w["message"] for w in warnings))
+        self.assertNotIn("final_plot_fields", manifest)
+        self.assertFalse(self.calls())
+
     def test_two_region_physics_inheritance_and_rejections(self):
         cmd = silicon_slab(self.root)
         self.assert_exit(0, self.call(str(cmd), "--check"))
@@ -1290,6 +1302,67 @@ raise SystemExit(code)
                                  ["debug", "debug"] if verbose else ["default", profile])
                 self.assertTrue(all(c["deck"]["runtime_log"]["append"] for c in calls))
                 self.assertEqual(calls[1]["deck"]["runtime_log"]["profile"], profile)
+
+    def test_nonlinear_junction_is_invariant_to_contact_and_region_aliases(self):
+        import csv
+        runner = os.environ.get("VELA_EXAMPLE_RUNNER")
+        if not runner or not Path(runner).is_file():
+            self.skipTest("VELA_EXAMPLE_RUNNER unavailable")
+        results = []
+        for folder, aliases in (("original", {}), ("renamed", {
+                "anode": "port_a", "cathode": "port_b", "left": "zone_a", "right": "zone_b"})):
+            root = self.root / folder
+            root.mkdir()
+            cmd = nonlinear_junction(root)
+            if aliases:
+                cmd = cmd.rename(root / "unrelated.cmd")
+                for path in (cmd, root / "mesh.grd", root / "mesh.dat", root / "models.par"):
+                    data = path.read_text()
+                    for old, new in aliases.items():
+                        data = data.replace(f'"{old}"', f'"{new}"')
+                    path.write_text(data)
+            self.assert_exit(0, self.call(str(cmd), "--keep-intermediate", "--threads", "1",
+                                         env={"VELA_EXAMPLE_RUNNER": runner, "VELA_LINEAR_SOLVER": "sparselu"}))
+            work = root / (cmd.stem + "_vela")
+            curve = []
+            for stage in json.loads((work / "stage_plan.json").read_text())["stages"]:
+                with (work / stage["csv"]).open() as stream:
+                    curve.extend(tuple(float(row[k]) for k in ("bias_V", "current_total_A_per_um", "newton_iterations"))
+                                 for row in csv.DictReader(stream) if row["converged"] == "1")
+            self.assertEqual(curve[-1][0], 0.2)
+            self.assertGreater(curve[-1][1], 0)
+            doc = ET.parse(root / "final_des.vtu").getroot()
+            fields = [read_numeric_array(doc.find(f'.//PointData/DataArray[@Name="{name}"]'), doc)
+                      for name in ("ElectrostaticPotential", "eDensity", "hDensity")]
+            self.assertTrue(all(len(values) == 82 for values in fields))
+            results.append((curve, fields))
+        self.assertEqual(*results)
+
+    def test_final_plot_reports_actual_arrays_and_isothermal_material_fields(self):
+        runner = os.environ.get("VELA_EXAMPLE_RUNNER")
+        if not runner or not Path(runner).is_file():
+            self.skipTest("VELA_EXAMPLE_RUNNER unavailable")
+        self.cmd.write_text("""Physics { Temperature=320 }
+Plot { Temperature IntrinsicDensity EffectiveIntrinsicDensity ElectricField/Vector
+       eTemperature ProbeUnknown }
+""" + self.cmd.read_text().replace("Voltage=1", "Voltage=0.04"))
+        self.assert_exit(0, self.call(env={"VELA_EXAMPLE_RUNNER": runner}))
+        manifest = json.loads((self.work / "run_manifest.json").read_text())
+        fields = manifest["final_plot_fields"]
+        self.assertEqual([f["status"] for f in fields], ["written"] * 4 + ["unavailable", "unknown"])
+        self.assertEqual(fields[0]["data_name"], "LatticeTemperature")
+        root = ET.parse(self.root / "final_des.vtu").getroot()
+
+        def values(name):
+            return list(read_numeric_array(root.find(f'.//PointData/DataArray[@Name="{name}"]'), root))
+
+        self.assertEqual(values("LatticeTemperature"), [320.0] * 4)
+        # With no bandgap narrowing the projected intrinsic concentrations agree.
+        intrinsic = values("IntrinsicDensity")
+        self.assertEqual(intrinsic, values("EffectiveIntrinsicDensity"))
+        self.assertTrue(all(1e9 < n < 1e12 for n in intrinsic))
+        self.assertEqual(len(values("ElectricField")), 12)
+        self.assertIsNone(root.find('.//PointData/DataArray[@Name="eTemperature"]'))
 
     def test_real_runner_stage_log_profile(self):
         runner = os.environ.get("VELA_EXAMPLE_RUNNER")

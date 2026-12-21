@@ -298,6 +298,8 @@ TEST_CASE("TDR field catalogue lists unique names with manual units", "[vtu_writ
         {"eAlphaAvalanche", {"cm^-1", 1}},
         {"eIonIntegral", {"1", 1}},
         {"BandGap", {"eV", 1}},
+        {"IntrinsicDensity", {"cm^-3", 1}},
+        {"LatticeTemperature", {"K", 1}},
         {"ConductionBandEnergy", {"eV", 1}},
         {"eEparallel", {"V/cm", 1}},
         {"eGradQuasiFermi", {"V/cm", 3}},
@@ -309,7 +311,6 @@ TEST_CASE("TDR field catalogue lists unique names with manual units", "[vtu_writ
         REQUIRE(spec->components == unitAndComponents.second);
     }
     REQUIRE(tdrFieldSpec("eTemperature") == nullptr);
-    REQUIRE(tdrFieldSpec("LatticeTemperature") == nullptr);
     REQUIRE(tdrFieldSpec("eQuantumPotential") == nullptr);
 }
 

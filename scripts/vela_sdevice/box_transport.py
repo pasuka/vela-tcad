@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass
 import math
 
 from .physics_selection import model_parameters
-from .transport_controls import coupled_sweeps, group_stages, transport_contacts
+from .transport_controls import coupled_sweeps, group_stages, polysilicon_gate, transport_contacts
 
 
 @dataclass(frozen=True)
@@ -118,14 +118,12 @@ class BoxTransport:
         return data
 
     def validate_mesh(self, mesh):
-        adjacency = {c["name"]: set(c.get("adjacent_materials", ())) for c in mesh["contacts"]}
         materials = set(mesh["materials"])
-        if (set(adjacency) != set(self.contacts) or len(mesh["contacts"]) != 4
+        if ({c["name"] for c in mesh["contacts"]} != set(self.contacts) or len(mesh["contacts"]) != 4
                 or not {"Si", "SiO2", "PolySilicon"} <= materials <= {"Si", "SiO2", "PolySilicon", "Nitride"}):
             raise ValueError("MOS box transport requires a matching Si/SiO2/polysilicon mesh")
-        gates = {name for name, layers in adjacency.items() if layers == {"PolySilicon"}}
-        if (len(gates) != 1 or any(adjacency[n] != {"Si"} for n in set(adjacency) - gates)
-                or self.ramps[0] in gates or (len(self.ramps) == 2 and self.ramps[1] not in gates)):
+        gate = polysilicon_gate(mesh, self.contacts)
+        if gate is None or self.ramps[0] == gate or (len(self.ramps) == 2 and self.ramps[1] != gate):
             raise ValueError("MOS box transport requires three Si contacts and one polysilicon gate, "
                              "with a Si voltage sweep before any gate sweep")
 

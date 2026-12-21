@@ -48,7 +48,8 @@ TDR_FIELDS = (
     "TotalRecombination", "eAlphaAvalanche", "hAlphaAvalanche", "eIonIntegral",
     "hIonIntegral", "MeanIonIntegral", "BandGap", "BandgapNarrowing",
     "EffectiveBandGap", "ElectronAffinity", "ConductionBandEnergy", "ValenceBandEnergy",
-    "EffectiveIntrinsicDensity", "eEffectiveStateDensity", "hEffectiveStateDensity",
+    "IntrinsicDensity", "LatticeTemperature", "EffectiveIntrinsicDensity",
+    "eEffectiveStateDensity", "hEffectiveStateDensity",
     "eEparallel", "hEparallel", "eEnormal", "hEnormal", "eGradQuasiFermi", "hGradQuasiFermi",
 )
 

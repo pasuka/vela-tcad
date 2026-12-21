@@ -297,7 +297,7 @@
       "properties": {
         "entries": {
           "type": "array",
-          "description": "Top-level CurrentPlot{} entries. Coordinate sampling and integrals are ignored with W105/W106.",
+          "description": "Top-level CurrentPlot{} entries. W105 covers coordinates, W106 covers reductions and W118 covers other ignored requests.",
           "items": {
             "type": "object",
             "required": ["text", "line", "finding_id"],

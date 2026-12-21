@@ -162,6 +162,7 @@ def _parse_electrode(tokens: List[Token], line: int, ctx: ParseContext) -> dict:
     name: Optional[str] = None
     voltage: Optional[float] = None
     attributes: dict = {}
+    velocities = []
     while not stream.at_end():
         key = stream.next()
         if key.kind != "word":
@@ -204,8 +205,10 @@ def _parse_electrode(tokens: List[Token], line: int, ctx: ParseContext) -> dict:
             attributes["schottky"] = True
         elif lower == "erecvelocity":
             attributes["e_rec_velocity_cm_s"] = parse_number(value, "eRecVelocity")
+            velocities.append((key.line, text))
         elif lower == "hrecvelocity":
             attributes["h_rec_velocity_cm_s"] = parse_number(value, "hRecVelocity")
+            velocities.append((key.line, text))
         elif lower == "material":
             if group is not None or value is None:
                 ctx.error("E108", key.line, section, text, kw=key.value)
@@ -227,6 +230,10 @@ def _parse_electrode(tokens: List[Token], line: int, ctx: ParseContext) -> dict:
             ctx.error("E111", key.line, section, text, kw=key.value)
     if name is None:
         raise SyntaxIssue("electrode without Name", line, ctx.source.line_text(line))
+    # Schottky may appear after the velocities within the same electrode.
+    if not attributes.get("schottky"):
+        for source_line, assignment in velocities:
+            ctx.warn("W117", source_line, section, assignment)
     return {"name": name, "voltage_V": voltage if voltage is not None else 0.0,
             "attributes": attributes, "line": line}
 
@@ -807,7 +814,7 @@ def parse_current_plot_block(block: Block, ctx: ParseContext) -> dict:
             if head.kind != "word":
                 raise SyntaxIssue(f"unexpected '{head.value}' in CurrentPlot", head.line, head.value)
             last = head
-            kind = None
+            kind = "W118"
             if stream.at_punct("("):
                 opener, inner, closer = stream.take_group()
                 last = closer
@@ -820,8 +827,7 @@ def parse_current_plot_block(block: Block, ctx: ParseContext) -> dict:
                 stream.next()
                 last = stream.take_value()
             text = ctx.source.slice(head.start, last.end)
-            if kind:
-                ctx.warn(kind, head.line, section, text, text=text)
+            ctx.warn(kind, head.line, section, text, text=text)
             entries.append({"text": text, "line": head.line, "finding_id": kind})
     except SyntaxIssue as issue:
         ctx.syntax_error(issue, section)

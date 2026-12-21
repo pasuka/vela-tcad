@@ -32,7 +32,7 @@ from ..resources import resource_root
 from .. import schema_validator as sv
 from .outputs import OutputPublisher, accepted_records
 from .tdr import _mesh_geometry, write_final_tdr
-from ..output_metadata import vtu_metadata
+from ..output_metadata import resolve_plot_fields, vtu_metadata
 from .extended_stage import control_decimal, read_accepted_extended_stage, verify_extended_stage_parent
 from .arithmetic_input import collect_effective_doping, collect_input, collect_slot_input
 from .sti_ialmob import bind_sti_ialmob
@@ -183,7 +183,9 @@ class DeviceRun:
             if self.lock.stale:
                 owner = self.lock.previous
                 self.log("WARNING", f"W701: Stale lock from PID {owner['pid']} on {owner['host']} replaced")
-            for warning in self.ir["warnings"]:
+            # Keep parser findings available even when the log severity hides warnings.
+            self.manifest["input_warnings"] = list(self.ir["warnings"])
+            for warning in self.manifest["input_warnings"]:
                 self.log("WARNING", json.dumps(warning))
             slot_context = slot_report = sti_binding = None
             finite_metal_path = getattr(self.options, "finite_metal", None)
@@ -584,6 +586,13 @@ class DeviceRun:
                         self._write_plan()
                         if strict_extended80:
                             self._require_extended80(runner)
+                fields = resolve_plot_fields(self.publisher.last_vtu, self.ir["plot"]["fields"])
+                if fields:
+                    self.manifest["final_plot_fields"] = fields
+                    for field in fields:
+                        if field["status"] in ("unavailable", "no_snapshot"):
+                            self.log("WARNING", f"W202: {field['name']} ({field['component']}) "
+                                     f"not written to final VTU ({field['status']})")
                 if export_tdr:
                     snapshot = self.publisher.last_vtu
                     target = self.cmd.parent / Path(self.result.stage_plan["outputs"]["final_vtu"]).with_suffix(".tdr")

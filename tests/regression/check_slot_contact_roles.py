@@ -1,0 +1,107 @@
+"""Compare the SLOT IdVd and IdSat fixtures under a permutation of terminal names."""
+import argparse
+import csv
+from decimal import Decimal
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import xml.etree.ElementTree as ET
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from vela_sdevice.vtu import read_numeric_array
+
+
+# Deliberately give a silicon electrode the old poly electrode's name.
+ALIASES = {"gate": "control", "drain": "out", "source": "gate", "substrate": "body"}
+
+
+def prepare(root, source, cmd_name, names):
+    shutil.copytree(source, root)
+    cmd = root / cmd_name
+    for path in (cmd, root / "mesh/slot_msh.grd", root / "mesh/slot_msh.dat"):
+        text = path.read_text()
+        if names:
+            text = re.sub(r'"([^"]+)"', lambda m: '"' + names.get(m[1], m[1]) + '"', text)
+        if path == cmd:
+            # Keep both ramps, the inter-stage save/load and the physical models.
+            text = re.sub(r'(?i)((?:initial|max)step\s*=\s*)[.\dEe+-]+', r'\g<1>0.5', text)
+            text, n = re.subn(r'(?i)(goal\s*\{\s*name\s*=\s*"[^"]+"\s*voltage\s*=\s*)[.\dEe+-]+',
+                              r'\g<1>0.01', text)
+            if n != 2:
+                raise ValueError("Expected two voltage goals in the SLOT fixture")
+        path.write_text(text)
+    return cmd.rename(root / "renamed.cmd") if names else cmd
+
+
+def run(launcher, inputs, case, names):
+    cmd_name = "run.cmd" if case == "idvd" else "idsat.cmd"
+    with TemporaryDirectory(prefix="slot-roles-") as tmp:
+        root = Path(tmp) / "case"
+        cmd = prepare(root, inputs, cmd_name, names)
+        subprocess.run([launcher, "--threads", "1", "--exit-on-failure", "--keep-intermediate",
+                        "--log-level", "debug", "--default-par", "defaults.par", cmd.name],
+                       cwd=root, check=True)
+        work = root / (cmd.stem + "_vela")
+        manifest = json.loads((work / "run_manifest.json").read_bytes())
+        stages = json.loads((work / "stage_plan.json").read_bytes())["stages"]
+        if (manifest.get("bandgap_narrowing_default") != "bennett_wilson" or len(stages) != 4
+                or len(manifest["stages"]) != 4 or not all(s["goal_reached"] for s in manifest["stages"])):
+            raise ValueError("Missing default BGN or incomplete SLOT sweep")
+        seeds = [v for log in root.glob("*.log") for v in re.findall(
+            r'"gate_prebias_equilibrium_seed":\s*(true|false)', log.read_text(errors="replace"))]
+        if not seeds or ("true" in seeds) != (case == "idvd"):
+            raise ValueError(f"Unexpected gate prebias at {case}: {seeds}")
+        profiles, curves = [], []
+        for stage in stages:
+            deck = json.loads((work / stage["deck"]).read_bytes())
+            solver = deck["solver"]
+            if solver.get("extended80_stage_profile") != "slot_population_phumob_fixed_bias_v1":
+                raise ValueError("Unexpected extended stage model")
+            profiles.append(solver)
+            columns = ["bias_V", "iterations"]
+            for terminal in ALIASES:
+                key = names.get(terminal, terminal)
+                columns.extend(f"contact_{key}_{carrier}_A_per_um" for carrier in ("electron", "hole", "total"))
+            with (work / stage["csv"]).open(newline="") as stream:
+                points = [tuple(Decimal(row[k]) for k in columns)
+                          for row in csv.DictReader(stream) if row["converged"] == "1"]
+            if not points or not all(v.is_finite() for point in points for v in point):
+                raise ValueError("Missing or non-finite SLOT observables")
+            curves.append(points)
+        snapshot = json.loads((work / "output_index.json").read_bytes())["final_vtu"]
+        grid = ET.parse(root / snapshot).getroot()
+        fields = {}
+        for name in ("ElectrostaticPotential", "eDensity", "hDensity"):
+            values = read_numeric_array(grid.find(f'.//PointData/DataArray[@Name="{name}"]'), grid)
+            if len(values) != 13881 or not all(map(math.isfinite, values)):
+                raise ValueError(f"Invalid nodal values for {name}")
+            fields[name] = hashlib.sha256(values.tobytes()).hexdigest()
+        print(case, cmd.name, "seeds", seeds, "points", list(map(len, curves)), "fields", fields, flush=True)
+        return {"solvers": profiles, "seeds": seeds, "currents": curves, "fields": fields}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--inputs", type=Path, required=True)
+    parser.add_argument("--launcher", type=Path, required=True)
+    parser.add_argument("--baseline-launcher", type=Path)
+    parser.add_argument("--case", choices=("idsat", "idvd"), required=True)
+    args = parser.parse_args()
+    launcher = args.launcher.resolve()
+    baseline = run((args.baseline_launcher or launcher).resolve(), args.inputs, args.case, {})
+    for names in ([{}, ALIASES] if args.baseline_launcher else [ALIASES]):
+        current = run(launcher, args.inputs, args.case, names)
+        for key in baseline:
+            if baseline[key] != current[key]:
+                raise ValueError(f"{args.case} mismatch in {key}")
+    print(args.case, "contact-role regression passed")
+
+
+if __name__ == "__main__":
+    main()
