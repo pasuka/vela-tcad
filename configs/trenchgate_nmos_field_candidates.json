@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "status": "candidate",
+  "coordinate_tolerance_um": 1e-10,
+  "reference": "DP",
+  "density_floor_cm3": 10000000,
+  "fields": {
+    "ElectrostaticPotential": {
+      "unit": "V",
+      "absolute": 0.0005,
+      "relative": 0.0001
+    },
+    "eDensity": {
+      "unit": "cm^-3",
+      "absolute": 100000,
+      "relative": 0.01
+    },
+    "hDensity": {
+      "unit": "cm^-3",
+      "absolute": 100000,
+      "relative": 0.01
+    },
+    "eQuasiFermiPotential": {
+      "unit": "V",
+      "absolute": 0.001,
+      "relative": 0.0001
+    },
+    "hQuasiFermiPotential": {
+      "unit": "V",
+      "absolute": 0.001,
+      "relative": 0.0001
+    },
+    "ElectricField": {
+      "unit": "V/cm",
+      "absolute": 100,
+      "relative": 0.02
+    },
+    "eMobility": {
+      "unit": "cm^2/(V*s)",
+      "absolute": 0.01,
+      "relative": 0.01
+    },
+    "hMobility": {
+      "unit": "cm^2/(V*s)",
+      "absolute": 0.01,
+      "relative": 0.01
+    },
+    "eCurrentDensity": {
+      "unit": "A/cm^2",
+      "absolute": 0.00001,
+      "relative": 0.02
+    },
+    "hCurrentDensity": {
+      "unit": "A/cm^2",
+      "absolute": 0.00001,
+      "relative": 0.02
+    },
+    "srhRecombination": {
+      "unit": "cm^-3*s^-1",
+      "absolute": 1000000000000,
+      "relative": 0.05
+    },
+    "AugerRecombination": {
+      "unit": "cm^-3*s^-1",
+      "absolute": 1000000000000,
+      "relative": 0.05
+    },
+    "AvalancheGeneration": {
+      "unit": "cm^-3*s^-1",
+      "absolute": 1000000000000,
+      "relative": 0.05
+    }
+  }
+}

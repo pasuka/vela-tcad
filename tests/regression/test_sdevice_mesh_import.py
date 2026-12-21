@@ -52,6 +52,9 @@ class IdealMetalTests(unittest.TestCase):
         }
         reduced, report = project(model, {"work_functions_eV": {"Aluminum": 4.1}}, {"Si"})
         self.assertEqual(report["semiconductor_gate_contacts"], ["control"])
+        self.assertEqual(len(reduced["coords"]), 7)
+        self.assertEqual(reduced["field_geometry"],
+                         {"extra_nodes": [[2, 0]], "extra_triangles": [[7, 4, 5]]})
         self.assertEqual(reduced["contacts"][0]["adjacent_regions"], {1})
 
     def test_parallel_branches_share_terminal_and_keep_blocking_nodes_separate(self):

@@ -175,6 +175,30 @@ DeviceMesh JsonMeshReader::read(const std::string& filename, UnitScalingConfig s
         // ------------------------------------------------------------------
         // Regions
         // ------------------------------------------------------------------
+        if (j.contains("field_geometry")) {
+            const auto& input = j.at("field_geometry");
+            DeviceMesh::FieldGeometry geometry;
+            const auto& extra = input.at("extra_nodes");
+            const auto& triangles = input.at("extra_triangles");
+            if (!extra.is_array() || !triangles.is_array())
+                throw meshError(filename, "field_geometry requires arrays");
+            for (const auto& xy : extra) {
+                if (!xy.is_array() || xy.size() != 2)
+                    throw meshError(filename, "invalid field_geometry point");
+                geometry.extraNodes.emplace_back(scaling.lengthToInternal(xy.at(0).get<Real>()),
+                                                  scaling.lengthToInternal(xy.at(1).get<Real>()));
+            }
+            for (const auto& triangle : triangles) {
+                if (!triangle.is_array() || triangle.size() != 3)
+                    throw meshError(filename, "expected field_geometry Tri3");
+                const auto ids = triangle.get<std::array<Index, 3>>();
+                for (Index id : ids)
+                    if (id >= mesh.numNodes() + geometry.extraNodes.size())
+                        throw meshError(filename, "invalid field_geometry vertex");
+                geometry.extraTriangles.push_back(ids);
+            }
+            mesh.setFieldGeometry(std::move(geometry));
+        }
         for (const auto& jr : j.at("regions")) {
             Region r;
             r.id       = jr.at("id").get<Index>();

@@ -514,6 +514,22 @@ Explicit element-box transport and the restricted PhuMob candidate:
   The SG edge assembly and its terminal current extraction use the resulting
   cell mobilities. The independent avalanche driving force remains the one
   selected by the CMD.
+- For element-box `phumob_field_lombardi` with
+  `element_vertex_partial_layer`, set
+  `solver.mobility.high_field_cutoff_V_per_cm` in format 2 decks
+  (default 1 V/cm). Legacy SI decks use `high_field_cutoff_V_per_m`
+  (default 100 V/m). The cutoff must be finite and positive. Both
+  carriers retain low-field mobility below the cutoff. The Canali
+  correction and its field derivatives apply at and above the cutoff.
+  This option does not set an impact-ionization threshold. Extended80
+  PhuMob decks with an explicit value must preserve its decimal literal
+  in `decimal_stage_controls.solver.slot_source_coefficients` under
+  `mobility.high_field_cutoff_V_per_cm`. The TrenchGate stage generator
+  records this literal automatically.
+  TrenchGate extended80 VTU exports support `ElectricField/Vector`
+  (the Vela area-averaged nodal field in V/cm), `srhRecombination`
+  and `AugerRecombination` (the assembled per-node rates in cm⁻³ s⁻¹
+  before control-volume integration).
 - The CMD electron and hole
   `RefDens_*GradQuasiFermi_EparallelToInterface` settings (with or without
   `_HFS`) are retained in the execution IR. They are inactive with explicit
@@ -812,6 +828,12 @@ Newton numerical and geometry controls added for explicit validation profiles:
     can spend one remaining iteration on a correction. Keep it only when
     it passes the numerical stop and load checks and lowers the mapped norm.
     The reason ends in `_correction_kept` or `_correction_reverted`.
+    The coupled update CSV attaches `rejected_correction_failure`,
+    `rejected_correction_stop`, `rejected_correction_rhs`,
+    `rejected_correction_load_V` and `rejected_correction_update_rms`
+    to the restored final row. These describe the discarded candidate.
+    Its load residual is in volts. Metrics unavailable before a stop
+    evaluation are NaN. Other rows leave these five columns empty.
   - The SDevice launcher flag `--population-rhs-controls` explicitly maps
     these Math controls for compatible DC stages. Check the emitted deck
     and decision log. Parser warnings still describe the default behavior.
@@ -1060,6 +1082,41 @@ Newton numerical and geometry controls added for explicit validation profiles:
   avalanche use the same two incident SG edges from the continuity kernel.
   The maximum-angle selection uses the original mesh tie rule. Nodal vector
   output is a box-weighted diagnostic in A/cm^2.
+
+  The optional `trenchgate_nmos_bv_v2` profile also requires explicit
+  `solver.recombination_volume_policy = "material_local_box"`. It uses
+  silicon-only box areas for SRH and Auger. It blends the two Van
+  Overstraeten coefficients in the open interval 0.95 < E/E0 < 1.05
+  with high-field weight (1 + sin(10 pi (E/E0 - 1))) / 2, including
+  the weight derivative. E0 denotes the carrier's switch field.
+  The minimum-field cutoff is unchanged. Nodal mobility uses inverse
+  geometric triangle areas, independently of current and generation
+  sampling. Current vectors keep box weights at nodes. Only reported vectors
+  use a full-plane fit of supported SG edge currents. A face with endpoint
+  area at most 1e-12 of the triangle box area is omitted from this fit.
+  The continuity fluxes and the incident-edge avalanche stencil retain
+  their own definitions. Use `--profile trenchgate_nmos_bv_v2` with
+  `scripts/diagnostics/run_trenchgate_extended_bv.py` to select v2 for
+  all stages of a fresh sweep. The script defaults to v1.
+
+  For v2 the pp59 script sets the geometry reference length to
+  33.864920021441314 um from the [300 K DC reference scales](validation/bvmethods_native_scaling_audit_2026-11-03.md).
+  The C++ runner uses the reference length explicitly provided in the deck.
+  The optional `--process-xy-cm FILE` takes two round-trip decimal coordinates
+  per line from the original process mesh in cm. It matches projected nodes
+  uniquely within 1e-12 um and replaces their coordinates for the entire
+  mesh before the sweep. It retains connectivity and local vertex order.
+  No solution fields are used. Omit it for meshes already at full precision.
+  Rounded GRD data alone can lose the bits that decide a tie.
+
+  Both profiles evaluate the absolute determinant of adjacent unit edge
+  directions in double precision after coordinate normalization by
+  `sg_vertex_reference_length_um`. Only a strictly larger score replaces
+  the current vertex. Exact ties keep the first candidate in the loaded
+  cell's local order. Reordering a cell or rounding coordinates during
+  import can change the result. This choice is shared by both carriers.
+  The native runtime coordinate scale and ordering still require separate
+  verification for an imported mesh.
 
   Use the extended80 runner with HDF5 and SparseLU. The accepted archive
   preserves normalized potential, both carrier concentrations, bias and
@@ -4194,6 +4251,26 @@ Output and current fields:
   catalogue. Requested names the build cannot provide are not written; they
   are listed per point in `DCSweepPoint::skippedVtkFields` and logged as
   `vtk_fields_skipped`.
+- `vtk_average_box_electric_field` (boolean, default `false`) selects
+  regional weighted least squares for ordinary DD VTU ElectricField and
+  the extended80 TrenchGate and STI ElectricField vector output. The
+  ideal-metal importer preserves removed triangle connectivity in
+  `mesh.json` under `field_geometry.extra_triangles`. Indices beyond the
+  solver node count address `field_geometry.extra_nodes` in mesh units.
+  Reimport older projected meshes before using this output option.
+  No new nodes enter the solver. Single-valued VTU output prefers Si.
+- `vtk_all_accepted` (boolean, default `false`) writes every accepted VTU
+  point in the extended stage when plotting is enabled. Configured
+  `vtk_bias_points` still constrain continuation.
+- vtk_box_transport: optional boolean, default `false`. For drift-diffusion
+  VTU output with Boltzmann statistics and `element_box` or
+  `element_box_phumob`, reconstruct conventional electron and hole current
+  vectors from element Scharfetter-Gummel drops and weight by the vertex
+  share of each element box. Total and conduction current are the sum in
+  A/cm². Mobility uses inverse triangle area. The setting affects output
+  only. Velocity diagnostics, terminal extraction, avalanche sources and
+  solver equations keep their existing definitions. See the
+  [field comparison](validation/trenchgate_nmos_fields.md).
 - vtk_binary: `false` (default, ASCII arrays) or `true` (base64 inline binary
   with a UInt32 header) for `vtk_format: "vtu"`.
 - vtk_field_data: optional object of string or finite numeric values, for

@@ -169,6 +169,17 @@ def project(model, specification, semiconductors):
                    interfaces=interfaces, by_kind=dict(model["by_kind"], triangle=len(active_cells)),
                    doping=[dict(row, node_id=node_map[row["node_id"]]) for row in model["doping"]
                            if row["node_id"] in node_map])
+    # Preserve the eliminated conductor's geometric contribution to the
+    # postprocessor, without assigning potential DOFs or doping to its nodes.
+    omitted = sorted({n for c in model["triangles"] if c["region_id"] in metals
+                      for n in c["node_ids"]} - node_map.keys())
+    full_map = dict(node_map)
+    full_map.update({n: len(node_map) + i for i, n in enumerate(omitted)})
+    reduced["field_geometry"] = {
+        "extra_nodes": [list(model["coords"][n]) for n in omitted],
+        "extra_triangles": [[full_map[n] for n in c["node_ids"]]
+                            for c in model["triangles"] if c["region_id"] in metals],
+    }
     if model.get("coordinate_literals") is not None:
         reduced["coordinate_literals"] = {new: model["coordinate_literals"][old] for old, new in node_map.items()}
     summary = {"model": "equipotential", "removed_cells": len(metal_cells),

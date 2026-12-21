@@ -25,7 +25,11 @@ struct ExtendedContinuityTerms {
 };
 
 struct ExtendedIalPopulationFields {
-    // Node samples formed with the respective transport and avalanche measures.
+    // mobilityArea is the normalization weight (inverse area for the
+    // TrenchGate v2 output). PhuMob vector currents retain box areas.
+    ExtendedVector currentArea;
+    // PhuMob source rates before control-volume integration, in cm^-3 s^-1.
+    ExtendedVector srhRate, augerRate;
     ExtendedVector mobilityArea, avalancheArea;
     std::array<ExtendedVector, 2> mobilityIntegral, avalancheIntegral;
     std::array<std::array<ExtendedVector, 2>, 2> currentIntegral;

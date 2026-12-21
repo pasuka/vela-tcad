@@ -321,6 +321,15 @@ struct CoupledLoadLineResult {
         std::string bootstrapModelFailureReason;
     };
     std::vector<IterationTrace> trace;
+    // A rejected optional trial must not become an accepted iteration.
+    struct RejectedCorrection {
+        std::string failure;
+        std::string stop;
+        Real mappedRhs = std::numeric_limits<Real>::quiet_NaN();
+        Real loadResidual_V = std::numeric_limits<Real>::quiet_NaN();
+        Real updateRms = std::numeric_limits<Real>::quiet_NaN();
+    };
+    std::optional<RejectedCorrection> rejectedCorrection;
     // Explicit caller-owned history; only carry it from an accepted state.
     std::optional<derivative_recovery::DerivativeSwitch> derivativeHistory;
 };

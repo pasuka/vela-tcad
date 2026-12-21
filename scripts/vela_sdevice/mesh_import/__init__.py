@@ -591,6 +591,8 @@ def _write_outputs(model: dict, grid_path: Path, out_dir: Path) -> dict:
                     for r in regions],
         "contacts": contacts_out,
     }
+    if "field_geometry" in model:
+        mesh["field_geometry"] = model["field_geometry"]
     if model.get("coordinate_literals") is not None:
         for node in mesh["nodes"]:
             node["coordinate_literals"] = model["coordinate_literals"][node["id"]]

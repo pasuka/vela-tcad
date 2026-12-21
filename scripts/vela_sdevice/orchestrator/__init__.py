@@ -107,7 +107,9 @@ class DeviceRun:
         source_arithmetic = {}
         self.math_sources = []
         self.ir = parse_cmd_file(self.cmd, arithmetic_input=source_arithmetic, math_sources=self.math_sources,
-            population_rhs_controls=getattr(options, 'population_rhs_controls', False),
+            population_rhs_controls=getattr(options, "population_rhs_controls", False),
+            record_unmapped_rhs=bool(getattr(options, "trenchgate_nmos_dc", False)
+                                     or getattr(options, "trenchgate_nmos_bv", None)),
             native_sti_avalanche=bool(getattr(options, "ideal_metal", None)
                                       or getattr(options, "finite_metal", None)))
         self.source_temperature = source_arithmetic.get("temperature_K")
@@ -482,6 +484,14 @@ class DeviceRun:
                 else:
                     self._check_arithmetic_input(runner, sidecar_path, constants_profile, material_report,
                                                  slot_report, mesh["doping"]["source_fields"])
+            elif getattr(self.options, "trenchgate_nmos_bv", None):
+                from ..trenchgate_bv import run_profile
+                wide = executable("vela_example_runner_extended80", location)
+                if not wide or precision != "double" or constants_profile != "sentaurus_u2022_12":
+                    raise RunError("E202", "TrenchGate BV requires a double input deck and U-2022.12 extended80 runner")
+                if self.options.initial_only or self.options.tdr_format or self.finite_metal_layout:
+                    raise RunError("E407", "TrenchGate BV requires all stages, ideal contacts and VTU output")
+                run_profile(self, wide, self.options.trenchgate_nmos_bv.resolve(strict=True))
             else:
                 if runner is None:
                     self.manifest["arithmetic"]["capability_check"] = "failed"
@@ -777,6 +787,16 @@ class DeviceRun:
         self.log("INFO", f"Extended80 input check completed for {summary}")
 
     def _write_plan(self):
+        if getattr(self.options, "trenchgate_nmos_dc", False):
+            decks = self.result.decks
+            if len(decks) not in (3, 5) or decks[-1]["sweep"].get("mode") != "iv":
+                raise RunError("E407", "Expected the TrenchGate diode or MOS DC stage sequence")
+            if len(decks) == 5:
+                for deck in decks:
+                    if deck["discretization"].get("poisson_charge_volume_policy") != "material_local_box":
+                        raise RunError("E407", "Expected material-local Poisson charge")
+                    deck["solver"]["recombination_volume_policy"] = "material_local_box"
+            decks[-1]["sweep"].update(vtk_box_transport=True, vtk_average_box_electric_field=True)
         if self.finite_metal_layout:
             for deck in self.result.decks:
                 if deck["solver"].get("extended80_stage_profile") not in ("sti_population_bv_v1",):

@@ -269,4 +269,65 @@ TEST_CASE("Optional population RHS correction cannot lose a converged state",
     CHECK(baseline.convergenceReason=="native_approx_update");
     CHECK((reverted.state.x-baseline.state.x).norm()==0.);
     CHECK(reverted.state.lambda==baseline.state.lambda);
+    CHECK_FALSE(kept.rejectedCorrection);
+    CHECK_FALSE(baseline.rejectedCorrection);
+    REQUIRE(reverted.rejectedCorrection);
+    CHECK(reverted.rejectedCorrection->stop.empty());
+    CHECK(reverted.rejectedCorrection->updateRms==2.);
+}
+
+TEST_CASE("A valid update stop cannot retain a correction with growing RHS",
+          "[primary_coordinates][coupled_load_line]") {
+    auto s=linearPopulationSystem();
+    // For t = p/.01 - 1 the cubic Newton orbit is 0 -> 1 -> 0.
+    // Both updates qualify, but the second doubles the residual.
+    const auto residual=s.residual;
+    const auto jacobian=s.jacobian;
+    s.residual=[=](const VectorXd& x,Real v) {
+        auto f=residual(x,v);
+        const Real t=x[2]/.01-1.;
+        f[2]=t*t*t-2.*t+2.;
+        return f;
+    };
+    s.jacobian=[=](const VectorXd& x,Real v) {
+        auto j=jacobian(x,v);
+        const Real t=x[2]/.01-1.;
+        j.coeffRef(2,2)=(3.*t*t-2.)/.01;
+        return j;
+    };
+    const auto port=linearPort();
+    CoupledLoadLineConfig config;
+    config.linearSolver="direct_bordered";
+    config.lineSearchMode="full_step";
+    config.maxIterations=2;
+    config.enforceLoadLineConvergence=false;
+    PopulationRhsConvergence limits;
+    limits.enabled=true;
+    limits.checkAfterUpdate=true;
+    DensityUpdateErrorEvaluator metric=[](const VectorXd&,const VectorXd&,const VectorXd&,Real,Real) {
+        DensityUpdateError e;
+        e.valid=true;
+        e.rms=.5;
+        return e;
+    };
+    ArclengthState seed{VectorXd(3),1.};
+    seed.x<<1.,2e20,.01;
+    // At the first iterate V=1 and R*I=1.24, so voltage limiting stays inactive.
+    int observed=0;
+    auto result=PopulationCoordinateNewton(s,port.value,config,port,metric,refs(),false,true,
+        {1.,1.,1.},std::nullopt,limits).solve(seed,2.24,1e7,
+            [&](int,const ArclengthState&){++observed;});
+    REQUIRE(result.converged);
+    CHECK(result.convergenceReason=="native_approx_update_correction_reverted");
+    CHECK(result.iterations==1);
+    CHECK(observed==1);
+    CHECK(result.state.x[2]==Catch::Approx(.02));
+    CHECK(result.trace.back().mappedRhsNorm==Catch::Approx(1.));
+    REQUIRE(result.rejectedCorrection);
+    const auto& trial=*result.rejectedCorrection;
+    CHECK(trial.failure=="optional_rhs_correction_rejected");
+    CHECK(trial.stop=="native_approx_update");
+    CHECK(trial.mappedRhs==Catch::Approx(2.));
+    CHECK(trial.updateRms==.5);
+    CHECK(std::abs(trial.loadResidual_V)<1e-10);
 }

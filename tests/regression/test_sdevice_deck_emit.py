@@ -687,12 +687,15 @@ class DeckEmitterTests(unittest.TestCase):
               }
             }
         """
-        ir = parse_cmd_text(text, path_name="device.cmd")
+        strict = parse_cmd_text(text, path_name="device.cmd")
+        self.assertIn("E118", strict["verdict"]["fatal_ids"])
+        ir = parse_cmd_text(text, path_name="device.cmd", record_unmapped_rhs=True)
         self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
-        self.assertEqual(len(ir["math"]["ignored"]), 2)
+        self.assertEqual([(item["keyword"], item["value"], item["finding_id"]) for item in ir["math"]["ignored"]],
+                         [("RHSmax", "1e20", "W102"), ("RHSFactor", "1e20", "W102")])
         for malformed in ("RHSmax=-1", "RHSFactor=0", "RHSFactor=1e999"):
             self.assertFalse(parse_cmd_text(text.replace("RHSmax=1e20", malformed),
-                                            path_name="invalid.cmd")["verdict"]["accepted"])
+                                            path_name="invalid.cmd", record_unmapped_rhs=True)["verdict"]["accepted"])
         materials = ("Si", "Gas")
         mesh = qualification(ir, materials)
         plan = emit(ir, mesh_qualification=mesh, materials_report=material_result(ir, materials).report,

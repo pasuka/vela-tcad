@@ -176,7 +176,7 @@ inline ElementEdgeGssLauxLocalSourceIntegrals<S> phumobElementAvalancheSourceInt
             S low=S(surface.mobility)+S(surface.bulkDerivative)*(bulk-S(value))+
                 S(surface.fieldDerivative)*(normal-S(localAdValue(normal)));
             const auto high=evaluateElementCanali(surface.mobility,localAdValue(field),
-                carrier==CarrierType::Electron?mobility.electronField:mobility.holeField,100./mobility.internalFieldToVPerM);
+                carrier==CarrierType::Electron?mobility.electronField:mobility.holeField,mobility.elementHighFieldCutoff());
             // Contact HFS is driven by psi, so retain that chain. Also retain
             // population, low-field and normal-field derivatives everywhere.
             const Real fieldDerivative = diagnosticFreezeMobilityQfChain && !contact && !interfaceParallel

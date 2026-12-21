@@ -1771,6 +1771,36 @@ TEST_CASE("Okuto-Crowell evaluates card units, temperature and field tangent", "
     }
 }
 
+TEST_CASE("Wide PhuMob cutoff changes both carrier fluxes and preserves the active tangent",
+          "[extended80][cutoff]") {
+    constexpr long double length = 1e-6L;
+    const ArithmeticFermiPopulationVertex v{0.L, 1e22L, 1e16L, 1e16L, 1e16L,
+                                           2.85e25L, 3.1e25L, 1e22L, 0.L};
+    const ArithmeticPhuMobTriangle cell{
+        {{{0,0}, {length,0}, {0,length}}}, {.5L,0.L,.5L},
+        {length*length/4,length*length/8,length*length/8},
+        {1.L,1.L,1.L}, {0.L,1.L}, {1/length,0,0,1/length}, 0, false};
+    ArithmeticPhuMobTransportCoefficients p{};
+    p.interfaceParallelHighField = true;
+    p.highField = {{{1.07e5L,1.109L},{8.37e4L,1.213L}}};
+    const auto sample = [&](long double delta) {
+        std::array state{v,v,v};
+        state[1].potential = delta;
+        return evaluateArithmeticPhuMobTriangle(cell, state, p, constants::thermalVoltage(300.L),
+            300.L, false, false, 1.L, CarrierStatisticsModel::Boltzmann, {0.L,false,0.L,false});
+    };
+    constexpr long double drop = 80.L*length, step = 1e-9L;
+    const auto baseline = sample(drop);
+    for (auto& hf : p.highField) hf.cutoff_V_per_m = 50.L;
+    const auto active = sample(drop), plus = sample(drop+step), minus = sample(drop-step);
+    for (int c = 0; c < 2; ++c) {
+        REQUIRE(active.mobility_m2_per_Vs[c] < baseline.mobility_m2_per_Vs[c]);
+        REQUIRE(std::abs(active.edgeFlux[c][0].value) < std::abs(baseline.edgeFlux[c][0].value));
+        const auto numeric = (plus.edgeFlux[c][0].value - minus.edgeFlux[c][0].value)/(2*step);
+        CHECK(std::abs(active.edgeFlux[c][0].derivative[3]/numeric - 1) < 1e-8L);
+    }
+}
+
 TEST_CASE("Wide PhuMob source reproduces the uniform-field Okuto coupon coefficient",
           "[extended80][okuto]") {
     constexpr long double length = 1e-6L, temperature = 300.15L, field = 5e7L;
@@ -1864,6 +1894,68 @@ TEST_CASE("Quantum SG exactly offsets degenerate populations at a shared Fermi l
         constexpr long double h = 1e-7L;
         const auto numerical = (edge({q[0] + h, q[1]}).flux - edge({q[0] - h, q[1]}).flux) / (2 * h);
         CHECK(std::abs(numerical / base.quantum0 - 1) < 3e-11L);
+    }
+}
+
+TEST_CASE("TrenchGate ionization blends both slopes and SG reporting leaves continuity unchanged",
+          "[extended80][phumob]") {
+    constexpr long double length = 1e-6L, crossover = 4e7L;
+    const ArithmeticFermiPopulationVertex left{0.L, 1e23L, 1e17L, 1e16L, 1e16L, 2.85e25L, 3.1e25L, 1e23L, 0.L};
+    ArithmeticPhuMobTriangle cell{
+        {{{0, 0}, {length, 0}, {0, length}}},
+        {.5L, 0.L, .5L}, {length * length / 4, length * length / 8, length * length / 8},
+        {1.L, 1.L, 1.L}, {1.L, 0.L}, {1 / length, 0, 0, 1 / length}, 0, true};
+    ArithmeticPhuMobTransportCoefficients transport{};
+    transport.interfaceParallelHighField = true;
+    transport.highField = {{{1e5L, 1.109L}, {8e4L, 1.213L}}};
+    transport.surface.fill({2e6L, 8.L, 1e23L, 1e20L, .1L, 1.L, 2e14L, 2.L, 0.L, 1e22L, 2e-8L, 1.L, 1.L});
+    transport.ionization.hole = {1.582e8L, 2.036e8L, 6.71e7L, 1.693e8L, crossover};
+    std::array vertices{left, left, left};
+    const auto eval = [&](long double bias) {
+        vertices[1].potential = bias;
+        return evaluateArithmeticPhuMobTriangle(cell, vertices, transport, .02585L, 300.L,
+            true, true, 1.L, CarrierStatisticsModel::Boltzmann, {});
+    };
+    constexpr auto bias = length * crossover;
+    const auto charge = constants::arithmeticConstants<long double>().q;
+    SECTION("Ionization agrees with the outer curves and the centered derivative") {
+        transport.smoothIonizationSwitch = true;
+        for (const auto ratio : {.94L, 1.L, 1.06L}) {
+            const auto result = eval(bias * ratio);
+            const auto& j = result.currentDensity_A_per_m2[1];
+            const auto alpha = result.generation_m3_per_s[1] * charge / std::hypot(j[0], j[1]);
+            const auto low = 1.582e8L * std::exp(-2.036e8L / (crossover * ratio));
+            const auto high = 6.71e7L * std::exp(-1.693e8L / (crossover * ratio));
+            const auto reference = ratio < 1 ? low : ratio > 1 ? high : (low + high) / 2;
+            CHECK(std::abs(alpha / reference - 1) < 1e-12L);
+        }
+        constexpr long double step = 1e-5L;
+        const auto plus = eval(bias + step), minus = eval(bias - step);
+        const auto slope = (plus.avalanche[0].value - minus.avalanche[0].value) / (2 * step);
+        CHECK(std::abs(eval(bias).avalanche[0].derivative[3] / slope - 1) < 1e-8L);
+    }
+    SECTION("Zero dual face is excluded from the output vector only") {
+        cell.sourceVertex = 1;
+        vertices[2].electrons *= 3;
+        vertices[2].holes *= 2;
+        const auto before = eval(bias);
+        transport.projectBoxCurrent = true;
+        const auto after = eval(bias);
+        CHECK(before.currentDensity_A_per_m2 != after.currentDensity_A_per_m2);
+        for (int c = 0; c < 2; ++c) {
+            const auto scale = (c == 0 ? -1 : 1) * charge / (.5L * length);
+            const auto& j = after.currentDensity_A_per_m2[c];
+            CHECK(std::abs(j[0] / (scale * after.edgeFlux[c][0].value) - 1) < 1e-12L);
+            CHECK(std::abs(j[1] / (-scale * after.edgeFlux[c][2].value) - 1) < 1e-12L);
+            for (int k = 0; k < 3; ++k) {
+                CHECK(before.edgeFlux[c][k].value == after.edgeFlux[c][k].value);
+                CHECK(before.edgeFlux[c][k].derivative == after.edgeFlux[c][k].derivative);
+            }
+        }
+        for (int k = 0; k < 3; ++k) {
+            CHECK(before.avalanche[k].value == after.avalanche[k].value);
+            CHECK(before.avalanche[k].derivative == after.avalanche[k].derivative);
+        }
     }
 }
 
@@ -1992,6 +2084,19 @@ TEST_CASE("Wide PhuMob triangle includes surface, high-field and avalanche deriv
     if (model == CarrierStatisticsModel::Boltzmann && !interfaceHfs && !clippedAvalanche && !okuto) {
         auto parallel = coefficients;
         parallel.interfaceParallelHighField = true;
+        parallel.inverseAreaMobilityOutput = true;
+        ExtendedIalPopulationFields fields;
+        assembleExtendedPhuMobPopulationContinuity(support, doping, state, material,
+            parallel, {}, .02585L, 300.L, false, false, recombination, source, drain,
+            nullptr, {}, {}, nullptr, &fields);
+        constexpr auto triangleArea = 8e-9L * 9e-9L / 2;
+        for (int k = 0; k < 3; ++k) {
+            CHECK(std::abs(fields.mobilityArea[k] * triangleArea - 1) < 1e-15L);
+            CHECK(fields.currentArea[k] == geometry.vertexMeasure[k]);
+            CHECK(fields.avalancheArea[k] == geometry.vertexMeasure[k]);
+            CHECK(fields.augerRate[k] == 0.L);
+            CHECK(fields.srhRate[k] * (support.siliconArea_m2[k] * 1e6L) == terms.recombination[k]);
+        }
         auto cell = geometry;
         cell.sourceVertex = 0;
         // Project the same two incident edge fluxes onto the orthogonal sides.

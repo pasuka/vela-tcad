@@ -340,6 +340,9 @@ struct MobilityModelConfig {
     Real internalConcentrationToM3 = 1.0;
     Real internalMobilityToM2PerVS = 1.0;
     Real internalLengthToM = 1.0;
+    // Physical cutoff for the element-box PhuMob Canali branch.
+    Real highFieldCutoffVPerM = 100.0;
+    Real elementHighFieldCutoff() const { return highFieldCutoffVPerM / internalFieldToVPerM; }
 };
 
 class MobilityModel {

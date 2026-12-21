@@ -4447,6 +4447,8 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             DDSolutionVtkOptions vtkOptions;
             vtkOptions.format = sweep.vtkFormat;
             vtkOptions.fields = sweep.vtkFields;
+            vtkOptions.boxTransport = sweep.vtkBoxTransport;
+            vtkOptions.averageBoxElectricField = sweep.vtkAverageBoxElectricField;
             vtkOptions.binary = sweep.vtkBinary;
             vtkOptions.skippedFields = &point.skippedVtkFields;
             vtkOptions.surfaceGeometryCache = &vtuSurfaceGeometry;
@@ -5299,7 +5301,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 coupledUpdateCsv.open(coupledConfig.updateConvergence.diagnosticCsv);
                 if (!coupledUpdateCsv)
                     throw std::runtime_error("Cannot open coupled update convergence diagnostic CSV");
-                coupledUpdateCsv << "outer_V,attempted_step_V,retry,iteration,device_residual_inf,load_residual_V,update_valid,update_rms,poisson_rms,electron_rms,hole_rms,contact_rms,poisson_count,electron_count,hole_count,contact_count,accepted_alpha,convergence_reason,reported_alpha,full_step_merit,raw_state_update_inf,raw_inner_update_V,limited_state_update_inf,proposed_inner_update_V,protected_electrons,protected_holes,population_effective_alpha,derivative_mode,derivative_reason,candidate_update_valid,candidate_update_rms,candidate_device_residual,candidate_load_residual_V,candidate_model_ratio,recovery_rejected,device_jvp_relative_error,device_jvp_worst_row,componentwise_backward_error,bootstrap_linear_retry,physical_linear_absolute,physical_linear_backward,mapped_rhs_inf,extended_linear_refinement_used,extended_linear_refinement_corrections\n";
+                coupledUpdateCsv << "outer_V,attempted_step_V,retry,iteration,device_residual_inf,load_residual_V,update_valid,update_rms,poisson_rms,electron_rms,hole_rms,contact_rms,poisson_count,electron_count,hole_count,contact_count,accepted_alpha,convergence_reason,reported_alpha,full_step_merit,raw_state_update_inf,raw_inner_update_V,limited_state_update_inf,proposed_inner_update_V,protected_electrons,protected_holes,population_effective_alpha,derivative_mode,derivative_reason,candidate_update_valid,candidate_update_rms,candidate_device_residual,candidate_load_residual_V,candidate_model_ratio,recovery_rejected,device_jvp_relative_error,device_jvp_worst_row,componentwise_backward_error,bootstrap_linear_retry,physical_linear_absolute,physical_linear_backward,mapped_rhs_inf,extended_linear_refinement_used,extended_linear_refinement_corrections,rejected_correction_failure,rejected_correction_stop,rejected_correction_rhs,rejected_correction_load_V,rejected_correction_update_rms\n";
                 coupledUpdateCsv << std::setprecision(17);
             }
 
@@ -5408,7 +5410,16 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                                 << ',' << trace.physicalLinearAbsolute << ',' << trace.physicalLinearBackward
                                 << ',' << trace.mappedRhsNorm
                                 << ',' << trace.extendedLinearRefinementUsed
-                                << ',' << trace.extendedLinearRefinementCorrections << '\n';
+                                << ',' << trace.extendedLinearRefinementCorrections;
+                            if (pendingCoupled.rejectedCorrection && &trace == &pendingCoupled.trace.back()) {
+                                const auto& trial = *pendingCoupled.rejectedCorrection;
+                                coupledUpdateCsv << ',' << boundaryCsvToken(trial.failure) << ',' << boundaryCsvToken(trial.stop)
+                                    << ',' << trial.mappedRhs << ',' << trial.loadResidual_V
+                                    << ',' << trial.updateRms;
+                            } else {
+                                coupledUpdateCsv << ",,,,,";
+                            }
+                            coupledUpdateCsv << '\n';
                         }
                         coupledUpdateCsv.flush();
                     }

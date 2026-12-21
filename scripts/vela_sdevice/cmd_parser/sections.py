@@ -998,8 +998,9 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict, sources=None) 
                 math["ignored"].append({"keyword": base, "value": "false" if negated else "true",
                                         "line": key.line, "finding_id": "W102"})
                 ctx.warn("W102", key.line, section, text, kw=name)
-            elif base in ("rhsmax", "rhsfactor") or (ctx.population_rhs_controls and base in (
-                    "rhsmaxq", "rhsminfactor", "updatemax", "updateincrease")):
+            elif ((ctx.record_unmapped_rhs and base in ("rhsmax", "rhsfactor"))
+                  or (ctx.population_rhs_controls and base in (
+                      "rhsmax", "rhsfactor", "rhsmaxq", "rhsminfactor", "updatemax", "updateincrease"))):
                 if (negated or group is not None or value is None
                         or not 0 < parse_number(value, name) < float("inf")):
                     raise SyntaxIssue(f"{name} requires a positive finite number", key.line, text)

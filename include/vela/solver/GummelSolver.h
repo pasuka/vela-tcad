@@ -335,6 +335,8 @@ struct DDSolutionVtkOptions {
     /// Optional cache for sequential writes. The caller must keep the mesh
     /// immutable for the cache lifetime and discard the cache with the mesh.
     VtuSurfaceGeometryCache* surfaceGeometryCache = nullptr;
+    bool boxTransport = false;
+    bool averageBoxElectricField = false;
 };
 
 void writeDDSolutionVTK(const std::string& filename,

@@ -1,4 +1,5 @@
 #include "vela/post/ElectricFieldDiagnostics.h"
+#include "vela/mesh/AverageBox.h"
 
 #include <algorithm>
 #include <cmath>
@@ -420,6 +421,71 @@ std::vector<EdgeField2> computeEdgeElectricField(const DeviceMesh& mesh,
             field.valid = std::isfinite(field.magnitude);
         }
         fields[edgeId] = field;
+    }
+    return fields;
+}
+
+std::vector<NodeField2> computeNodeElectricFieldAverageBox(
+    const DeviceMesh& mesh, const VectorXd& potential_V)
+{
+    validateNodeVector("computeNodeElectricFieldAverageBox", mesh, potential_V);
+
+    // Include the other side of projected metal interfaces only when forming
+    // geometric weights. No voltage or equation is assigned to extra nodes.
+    DeviceMesh geometry;
+    for (const auto& n : mesh.nodes()) geometry.addNode(n);
+    for (const auto& c : mesh.cells()) geometry.addCell(c);
+    for (const auto& p : mesh.fieldGeometry().extraNodes)
+        geometry.addNode(Node{geometry.numNodes(), p.x(), p.y(), 0.0});
+    for (const auto& t : mesh.fieldGeometry().extraTriangles)
+        geometry.addCell(Cell{geometry.numCells(), CellType::Tri3, 0, {t[0], t[1], t[2]}});
+
+    const auto box = buildAverageCellBox(geometry);
+    std::map<std::pair<Index, Index>, Real> weights;
+    for (const auto& cell : geometry.cells()) {
+        std::array<Real, 3> wedge{};
+        Real total = 0;
+        for (int k = 0; k < 3; ++k) {
+            const auto& a = geometry.getNode(cell.node_ids[k]);
+            const auto& b = geometry.getNode(cell.node_ids[(k + 1) % 3]);
+            const Real dx = a.x - b.x, dy = a.y - b.y;
+            // Half the edge length times the one-sided dual face length.
+            wedge[k] = (dx * dx + dy * dy) * box.coefficients[cell.id][k] / 2;
+            total += wedge[k];
+        }
+        for (int k = 0; k < 3; ++k)
+            weights[std::minmax(cell.node_ids[k], cell.node_ids[(k + 1) % 3])] += total + wedge[k];
+    }
+
+    const auto neighbors = buildRegionNodeNeighbors(mesh);
+    std::vector<NodeField2> fields(mesh.numNodes());
+    for (Index i = 0; i < mesh.numNodes(); ++i) {
+        fields[i].nodeId = i;
+        const auto& a = mesh.getNode(i);
+        for (const auto& [region, adjacent] : neighbors[i]) {
+            Real xx = 0, xy = 0, yy = 0, x = 0, y = 0;
+            for (Index j : adjacent) {
+                const auto& b = mesh.getNode(j);
+                const Real dx = b.x - a.x, dy = b.y - a.y;
+                const Real w = weights.at(std::minmax(i, j)) / (dx * dx + dy * dy);
+                const Real dv = potential_V[i] - potential_V[j];
+                xx += w * dx * dx;
+                xy += w * dx * dy;
+                yy += w * dy * dy;
+                x += w * dx * dv;
+                y += w * dy * dv;
+            }
+            const Real det = xx * yy - xy * xy;
+            if (!(det > 0) || !std::isfinite(det))
+                throw std::invalid_argument("Singular regional AverageBox electric field");
+            auto& sample = fields[i].regionSamples[region];
+            sample.vector = Point2{(yy*x - xy*y)/det, (xx*y - xy*x)/det};
+            sample.magnitude = sample.vector.norm();
+            if (!std::isfinite(sample.magnitude))
+                throw std::invalid_argument("Nonfinite AverageBox electric field");
+            sample.valid = true;
+        }
+        setPrimaryFromSamples(fields[i]);
     }
     return fields;
 }

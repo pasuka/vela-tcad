@@ -1,6 +1,5 @@
 """Reproduce the 300 K pp59 TrenchGate BVDS extended80 restart sequence."""
 import argparse
-import copy
 import json
 import os
 from pathlib import Path
@@ -8,90 +7,14 @@ import shutil
 import subprocess
 
 import h5py
+import sys
 
 
-def literals(tree, path=""):
-    for key, value in tree.items():
-        if type(value) in (int, float):
-            yield path + key, str(value)
-        elif isinstance(value, dict):
-            yield from literals(value, path + key + ".")
-
-
-def bind_materials(materials):
-    # pp59_des.par, Silicon Formula 1. Refuse a different material table.
-    sections = {
-        "Bandgap": {"Eg0": 1.16964, "alpha": 4.73e-4, "beta": 636, "Tpar": 0,
-                    "Chi0": 4.05, "dEg0(OldSlotboom)": -0.01595},
-        "eDOSMass": {"Formula": 1, "a": .1905, "ml": .9163, "mm": 0},
-        "hDOSMass": {"Formula": 1, "a": .443587, "b": .003609528, "c": .0001173515,
-                     "d": 1.263218e-6, "e": 3.025581e-9, "f": .004683382,
-                     "g": .0002286895, "h": 7.469271e-7, "i": 1.727481e-9},
-    }
-    for item in materials["materials"]:
-        item["decimal_eps_r"] = str(item["eps_r"])
-        if item["name"] != "Si":
-            continue
-        if (item["temperature_K"], item["bandgap_eV"], item["intrinsic_carrier_density_cm3"]) != (
-                300, 1.1241592307692307, 14638805412.559162):
-            raise ValueError("expected the 300 K pp59_des.par material table")
-        item["decimal_semiconductor"] = {
-            "temperature_K": "300", "fold_old_slotboom": True,
-            "sections": {name: {k: {"literals": [str(v)]} for k, v in params.items()}
-                         for name, params in sections.items()},
-        }
-
-
-def prepare(deck, name, previous, start, stop):
-    cfg = copy.deepcopy(deck)
-    cfg.pop("runtime_log", None)
-    cfg["output_csv"] = name + ".csv"
-    solver, sweep = cfg["solver"], cfg["sweep"]
-    solver.pop("population_rhs_convergence", None)
-    solver.update(arithmetic_precision="extended80", require_end_to_end_precision=True,
-                  extended80_stage_profile="trenchgate_nmos_bv_v1",
-                  population_update={"protection": "local_nonpositive"},
-                  population_derivative_recovery="after_protection")
-    sweep.update(start=start, stop=stop, write_vtk=False, vtk_bias_points=[],
-                 write_state_file=name + ".h5")
-    if name == "zero":
-        sweep.update(step=-abs(sweep["step"]), write_vtk=True, vtk_prefix=name, vtk_binary=False,
-                     vtk_fields=["eDensity", "hDensity", "eCurrentDensity/Vector",
-                                 "hCurrentDensity/Vector", "TotalCurrentDensity/Vector",
-                                 "AvalancheGeneration", "eMobility", "hMobility"])
-    circuit = sweep["external_circuit"]
-    controls = dict(literals(sweep))
-    controls["resistance_ohm_um"] = str(circuit["resistance_ohm_um"])
-    cfg["decimal_stage_controls"] = {
-        "contacts": {c["name"]: str(c["bias"]) for c in cfg["contacts"]},
-        "metal_work_function_offsets_eV": {c["name"]: str(c["work_function_eV"])
-                                           for c in cfg["contacts"] if c["type"] == "metal_gate"},
-        "solver": {"temperature_K": str(solver["temperature_K"]),
-                   "slot_source_coefficients": dict(literals(solver))},
-        "sweep": controls,
-    }
-    if previous is None:
-        sweep.pop("initial_state_file", None)
-        sweep.pop("external_circuit")
-        sweep["initialization"] = {"mode": "poisson_block", "poisson_max_iter": 100}
-        solver["max_iter"] = 60
-    else:
-        sweep["initial_state_file"] = previous + ".h5"
-        circuit.update(coupled_state_predictor="linear", residual_tolerance_V=1e-6)
-        circuit["coupled_update_convergence"].update(potential_reference_V=.025852,
-                                                      contact_reference_V=.025852)
-    return cfg
-
-
-def verify_archive(out, runner, summary):
-    request = dict(summary, schema="vela.verify-extended80-stage-state.v1",
-                   supply_voltage_V=summary["outer_voltage_V"],
-                   device_voltage_V=summary["voltages_V"]["drain"],
-                   current_A_per_um=summary["currents_A_per_um"]["drain"])
-    check = subprocess.run([runner, "--verify-extended80-stage-state"], cwd=out,
-                           input=json.dumps(request), text=True, stdout=subprocess.PIPE, check=True)
-    if not json.loads(check.stdout)["verified"]:
-        raise RuntimeError("archive verification failed")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from vela_sdevice.trenchgate_bv import (
+    bind_materials, literals, pp59_reference_length_um, prepare, restore_process_coordinates,
+    verify_archive,
+)
 
 
 def main():
@@ -100,7 +23,13 @@ def main():
     parser.add_argument("runner", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--low-only", action="store_true", help="finish at 1 V")
+    parser.add_argument("--profile", choices=("trenchgate_nmos_bv_v1", "trenchgate_nmos_bv_v2"),
+                        default="trenchgate_nmos_bv_v1")
+    parser.add_argument("--process-xy-cm", type=Path,
+                        help="full-precision XY pairs (cm) from the process mesh, one per line")
     args = parser.parse_args()
+    if args.process_xy_cm and args.profile != "trenchgate_nmos_bv_v2":
+        parser.error("--process-xy-cm requires the v2 profile")
     runner = args.runner.resolve(strict=True)
     deck = json.loads(args.input.read_text())
     out = args.out
@@ -108,7 +37,11 @@ def main():
     for key in ("mesh_file", "node_doping_file", "materials_file"):
         src = args.input.parent / deck[key]
         deck[key] = src.name
-        if key == "materials_file":
+        if key == "mesh_file" and args.process_xy_cm:
+            mesh = json.loads(src.read_text())
+            restore_process_coordinates(mesh, args.process_xy_cm)
+            (out / src.name).write_text(json.dumps(mesh))
+        elif key == "materials_file":
             materials = json.loads(src.read_text())
             bind_materials(materials)
             (out / src.name).write_text(json.dumps(materials, indent=2))
@@ -123,7 +56,7 @@ def main():
     elif stages[-1][3] <= 1:
         raise ValueError("the input deck must specify the full BVDS stop voltage")
     for name, previous, start, stop in stages:
-        cfg = prepare(deck, name, previous, start, stop)
+        cfg = prepare(deck, name, previous, start, stop, args.profile)
         path = out / (name + ".json")
         path.write_text(json.dumps(cfg, indent=2))
         print("starting", name, flush=True)

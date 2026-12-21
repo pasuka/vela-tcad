@@ -162,6 +162,7 @@ public:
             return pass;
         };
         std::optional<CoupledLoadLineResult> fallback;
+        CoupledLoadLineResult::RejectedCorrection candidate;
         Real lastRhs=std::numeric_limits<Real>::quiet_NaN(),lastError=lastRhs;
         if(approximateNativeStop_)hooks.stoppingRule=[&](const ArclengthState& state,
             const VectorXd& f,CoupledLoadLineResult& result) {
@@ -202,6 +203,10 @@ public:
             lastError=error;
             result.failureReason=decision.failure;
             if(fallback) {
+                candidate.stop=decision.reason;
+                candidate.mappedRhs=mapped;
+                candidate.loadResidual_V=L;
+                candidate.updateRms=error;
                 // Limit the optional correction to one step and retain a qualified state.
                 if(decision.reason.empty() || !(mapped<fallback->trace.back().mappedRhsNorm) ||
                    (config.enforceLoadLineConvergence && std::abs(result.loadLineResidual_V)>config.loadLineTolerance_V))
@@ -232,7 +237,9 @@ public:
             resistance*references.current/references.voltage,history,acceptedPhysical,trialPhysical);
         if(fallback) {
             if(!result.converged) {
+                candidate.failure=std::move(result.failureReason);
                 result=std::move(*fallback);
+                result.rejectedCorrection=std::move(candidate);
                 result.convergenceReason+="_correction_reverted";
             } else {
                 if(accepted)accepted(result.iterations,coordinates.physical(result.state));

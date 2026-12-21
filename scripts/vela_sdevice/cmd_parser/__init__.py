@@ -35,7 +35,7 @@ __all__ = ["parse_cmd_file", "parse_cmd_text", "SCHEMA_ID", "SYNTAX_VERSION"]
 
 def parse_cmd_file(path: Union[str, "os.PathLike[str]"], *, arithmetic_input: Optional[dict] = None,
                    native_sti_avalanche: bool = False, math_sources: Optional[list] = None,
-                   population_rhs_controls: bool = False) -> dict:
+                   population_rhs_controls: bool = False, record_unmapped_rhs: bool = False) -> dict:
     path = Path(path)
     data = path.read_bytes()
     if arithmetic_input is not None:
@@ -46,16 +46,17 @@ def parse_cmd_file(path: Union[str, "os.PathLike[str]"], *, arithmetic_input: Op
         return _undecodable_ir(path.name)
     return parse_cmd_text(text, path_name=path.name, arithmetic_input=arithmetic_input,
                           native_sti_avalanche=native_sti_avalanche, math_sources=math_sources,
-                          population_rhs_controls=population_rhs_controls)
+                          population_rhs_controls=population_rhs_controls, record_unmapped_rhs=record_unmapped_rhs)
 
 
 def parse_cmd_text(text: str, *, path_name: str, arithmetic_input: Optional[dict] = None,
                    native_sti_avalanche: bool = False, math_sources: Optional[list] = None,
-                   population_rhs_controls: bool = False) -> dict:
+                   population_rhs_controls: bool = False, record_unmapped_rhs: bool = False) -> dict:
     source = Source(normalise_text(text), path_name)
     if not source.text.strip():
         return _undecodable_ir(path_name, source)
-    ctx = ParseContext(source, native_sti_avalanche=native_sti_avalanche, population_rhs_controls=population_rhs_controls)
+    ctx = ParseContext(source, native_sti_avalanche=native_sti_avalanche,
+                       population_rhs_controls=population_rhs_controls, record_unmapped_rhs=record_unmapped_rhs)
     files = None
     electrodes: List[dict] = []
     physics_scopes: List[PhysicsScope] = []

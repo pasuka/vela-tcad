@@ -278,3 +278,59 @@ TEST_CASE("region-wise recovery does not cross material interfaces", "[electric_
     requireFieldApprox(spr[0].regionSamples.at(0).vector, -2.0, -0.0);
     requireFieldApprox(spr[0].regionSamples.at(1).vector, 30.0, 10.0);
 }
+
+TEST_CASE("Single-valued electric field output can prefer the second material at an interface",
+          "[electric_field]")
+{
+    DeviceMesh mesh;
+    mesh.addNode(Node{0, 0., 0., 0.});
+    mesh.addNode(Node{1, 1., 0., 0.});
+    mesh.addNode(Node{2, 0., 1., 0.});
+    mesh.addNode(Node{3, 0., -1., 0.});
+    mesh.addCell(Cell{0, CellType::Tri3, 0, {0, 1, 2}});
+    mesh.addCell(Cell{1, CellType::Tri3, 1, {1, 0, 3}});
+    mesh.addRegion(Region{0, "oxide", "SiO2", {0}});
+    mesh.addRegion(Region{1, "poly", "Si", {1}});
+    mesh.buildEdges();
+    VectorXd potential(4);
+    potential << 0., 2., 30., -1.;
+    const auto sample = computeNodeElectricFieldAreaAverage(mesh, potential);
+    requireFieldApprox(fieldForMaterialOrPrimary(mesh, sample[0], "Si"), -2., -1.);
+    requireFieldApprox(fieldForMaterialOrPrimary(mesh, sample[2], "Si"), -2., -30.);
+    requireFieldApprox(sample[0].vector, -2., -30.);
+}
+
+TEST_CASE("AverageBox field uses projected geometry without adding voltage unknowns",
+          "[electric_field][average_box]")
+{
+    DeviceMesh mesh;
+    mesh.addNode(Node{0, 0., 0., 0.});
+    mesh.addNode(Node{1, 1., 0., 0.});
+    mesh.addNode(Node{2, 1., 1., 0.});
+    mesh.addNode(Node{3, 0., 1., 0.});
+    mesh.addCell(Cell{0, CellType::Tri3, 0, {0, 1, 2}});
+    mesh.addCell(Cell{1, CellType::Tri3, 0, {0, 2, 3}});
+    mesh.addRegion(Region{0, "bulk", "Si", {0, 1}});
+    mesh.buildEdges();
+    VectorXd p(4);
+    p << 0., 0., 1., 0.;
+    const auto before = computeNodeElectricFieldAverageBox(mesh, p);
+    // The two square sides carry weights 3/4, and the diagonal carries 1.
+    REQUIRE(before[0].vector.x() == Catch::Approx(-2./7.));
+    REQUIRE(before[0].vector.y() == Catch::Approx(-2./7.));
+    DeviceMesh::FieldGeometry metal;
+    metal.extraNodes.emplace_back(2., .5);
+    metal.extraTriangles.push_back({1, 4, 2});
+    mesh.setFieldGeometry(metal);
+    const auto after = computeNodeElectricFieldAverageBox(mesh, p);
+    REQUIRE(mesh.numNodes() == 4);
+    REQUIRE(mesh.numCells() == 2);
+    REQUIRE((before[0].vector - after[0].vector).norm() < 1.e-12);
+    REQUIRE((before[2].vector - after[2].vector).norm() > 1.e-3);
+    p << 7., 9., 6., 4.;
+    for (const auto& field : computeNodeElectricFieldAverageBox(mesh, p)) {
+        REQUIRE(field.valid);
+        REQUIRE(field.vector.x() == Catch::Approx(-2.));
+        REQUIRE(field.vector.y() == Catch::Approx(3.));
+    }
+}

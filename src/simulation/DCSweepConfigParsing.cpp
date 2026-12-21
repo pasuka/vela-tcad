@@ -641,6 +641,8 @@ DCSweepConfig dcSweepConfigFromJson(const nlohmann::json& cfg,
         }
     }
     sweep.vtkBinary = j.value("vtk_binary", sweep.vtkBinary);
+    sweep.vtkBoxTransport = j.value("vtk_box_transport", false);
+    sweep.vtkAverageBoxElectricField = j.value("vtk_average_box_electric_field", false);
     if (j.contains("vtk_field_data")) {
         const auto& metadata = j.at("vtk_field_data");
         if (!metadata.is_object())

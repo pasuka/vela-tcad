@@ -247,7 +247,7 @@ inline Real elementBoxCellMobility(const DeviceMesh& mesh,const DopingModel& dop
             const auto* density = electron ? populations->electrons : populations->holes;
             const auto drive=elementHighFieldDrive(*config,mesh,cid,*psi,
                 electron?populations->phin:populations->phip,(*density)(node),config->interfaceHfsRefDensity(carrier));
-            mu=evaluateElementCanali(mu,drive.field,carrier==CarrierType::Electron?config->electronField:config->holeField,100./config->internalFieldToVPerM).mobility;
+            mu=evaluateElementCanali(mu,drive.field,carrier==CarrierType::Electron?config->electronField:config->holeField,config->elementHighFieldCutoff()).mobility;
         }
         return mu;
     }));
@@ -355,7 +355,7 @@ inline std::vector<ElementBoxPhuMobDerivative> elementBoxPhuMobDerivatives(
                     const bool electron = carrier == CarrierType::Electron;
                     const auto drive=elementHighFieldDrive(config,mesh,cid,*psi,electron?phin:phip,
                         electron?n(node):p(node),config.interfaceHfsRefDensity(carrier));
-                    hfs=evaluateElementCanali(correction.mobility,drive.field,carrier==CarrierType::Electron?config.electronField:config.holeField,100./config.internalFieldToVPerM);
+                    hfs=evaluateElementCanali(correction.mobility,drive.field,carrier==CarrierType::Electron?config.electronField:config.holeField,config.elementHighFieldCutoff());
                     for(int z=0;z<3;++z) {
                         const Real d=static_cast<Real>(weight*hfs.fieldDerivative*drive.derivative[z]);
                         const Real electric = static_cast<Real>(weight*hfs.fieldDerivative*drive.electricDerivative[z]);

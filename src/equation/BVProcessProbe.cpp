@@ -306,6 +306,8 @@ std::string bvProcessConfigurationFingerprint(
                       << (*field == GradQfContactField::ElectricField ? "electric_field" : "quasi_fermi_gradient");
     };
     recordContactField("mobility", mobility.gradQfContactField);
+    if (mobility.highFieldCutoffVPerM != 100.)
+        canonical << ";mobility.high_field_cutoff_V_per_m=" << mobility.highFieldCutoffVPerM;
     recordContactField("impact", impact.gradQfContactField);
     if (impact.sgVertexReferenceLengthUm)
         canonical << ";impact.sg_vertex_reference_length_um=" << *impact.sgVertexReferenceLengthUm;

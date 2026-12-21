@@ -260,7 +260,7 @@ inline ElementHighFieldDrive elementHighFieldDrive(const MobilityModelConfig& co
         const auto gradient = blendInterfaceHfsGradient(q,e,density,reference);
         ElementHighFieldDrive out;
         out.field = std::hypot(gradient[0],gradient[1]);
-        if (out.field >= 100. / config.internalFieldToVPerM) {
+        if (out.field >= config.elementHighFieldCutoff()) {
             const Real electricWeight = reference / (density + reference);
             const Real qfWeight = density / (density + reference);
             const auto projected = [&](const auto& stencil,std::size_t k) {
@@ -281,7 +281,7 @@ inline ElementHighFieldDrive elementHighFieldDrive(const MobilityModelConfig& co
     const auto [gx, gy] = tri3Gradient(std::array<Real, 3>{z(i), z(j), z(k)}, s);
     ElementHighFieldDrive out;out.electric=useElectric;out.field=std::hypot(gx,gy);
     const bool differentiable = usesMasettiElementHighField(config)
-        ? out.field > 0.0 : out.field >= 100. / config.internalFieldToVPerM;
+        ? out.field > 0.0 : out.field >= config.elementHighFieldCutoff();
     if (differentiable) {
         out.derivative[1]=(gx*s[0]+gy*s[1])/out.field;
         out.derivative[2]=(gx*s[2]+gy*s[3])/out.field;

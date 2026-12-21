@@ -2591,6 +2591,36 @@ if(_slot_cases)
         vela_set_windows_msys2_test_path(${_slot_test})
     endforeach()
 endif()
+option(VELA_ENABLE_TRENCHGATE_NMOS_CI "Register TrenchGate NMOS 2D field and IV regressions" OFF)
+set(VELA_TRENCHGATE_NMOS_DATA "" CACHE PATH "Qualified TrenchGate NMOS input and native reference directory")
+if(VELA_ENABLE_TRENCHGATE_NMOS_CI)
+    if(NOT TARGET PkgConfig::UMFPACK OR NOT TARGET vela_example_runner_extended80
+       OR NOT VELA_ENABLE_HDF5_STATE OR NOT VELA_HDF5_TARGET
+       OR NOT VELA_PHYSICAL_CONSTANTS_PROFILE STREQUAL "sentaurus_u2022_12")
+        message(FATAL_ERROR "TrenchGate NMOS requires UMFPACK, extended80, HDF5 state and sentaurus_u2022_12")
+    endif()
+    add_dependencies(sd-sim vela_example_runner vela_example_runner_extended80)
+    foreach(_case IN ITEMS idvg idvd diode bvds)
+        if(NOT EXISTS "${VELA_TRENCHGATE_NMOS_DATA}/${_case}/reference.json"
+           OR NOT EXISTS "${VELA_TRENCHGATE_NMOS_DATA}/${_case}/command.json")
+            message(FATAL_ERROR "Missing TrenchGate NMOS reference pack for ${_case}")
+        endif()
+        set(_name "${_case}")
+        if(_case STREQUAL "diode")
+            set(_name "diode_iv")
+        endif()
+        set(_test trenchgate_nmos_2d_${_name}_sdevice)
+        add_test(NAME ${_test} COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_trenchgate_nmos_ci.py"
+            --case ${_case} --launcher $<TARGET_FILE:sd-sim>
+            --data "${VELA_TRENCHGATE_NMOS_DATA}"
+            --report "${CMAKE_CURRENT_BINARY_DIR}/trenchgate-nmos-reports")
+        set_tests_properties(${_test} PROPERTIES LABELS "trenchgate-nmos;sdevice;reference"
+            TIMEOUT 14400 COST 1200)
+        vela_set_windows_msys2_test_path(${_test})
+    endforeach()
+endif()
+
 option(VELA_ENABLE_TRENCHGATE_IGBT_CI "Register TrenchGateIGBT BVoff and IV sd-sim regressions" OFF)
 option(VELA_ENABLE_TRENCHGATE_IGBT_IV_CI "Register only the TrenchGateIGBT IV sd-sim regression" OFF)
 if(VELA_ENABLE_TRENCHGATE_IGBT_CI OR VELA_ENABLE_TRENCHGATE_IGBT_IV_CI)

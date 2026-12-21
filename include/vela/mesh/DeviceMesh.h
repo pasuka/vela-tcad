@@ -3,6 +3,7 @@
 #include "vela/mesh/MeshEntity.h"
 #include "vela/core/ArithmeticPrecision.h"
 #include <optional>
+#include <utility>
 #include "vela/mesh/BoxGeometryBuilder.h"
 #include <vector>
 #include <unordered_map>
@@ -21,6 +22,15 @@ namespace vela {
 class DeviceMesh {
 public:
     DeviceMesh() = default;
+
+    // Geometry omitted by ideal-conductor projection. Vertex indices extend
+    // the active node array. This data never contributes solver unknowns.
+    struct FieldGeometry {
+        std::vector<Point2> extraNodes;
+        std::vector<std::array<Index, 3>> extraTriangles;
+    };
+    const FieldGeometry& fieldGeometry() const { return fieldGeometry_; }
+    void setFieldGeometry(FieldGeometry geometry) { fieldGeometry_ = std::move(geometry); }
 
     // ------------------------------------------------------------------
     // Population helpers
@@ -90,6 +100,7 @@ public:
 
 private:
     friend class BoxGeometryBuilder;
+    FieldGeometry fieldGeometry_;
 
     void buildEdgesOnly();
 

@@ -552,7 +552,7 @@ std::shared_ptr<SplitDDRuntime> CoupledDDAssembler::buildSplitRuntime() const {
             throw std::invalid_argument("Split element Lombardi requires alpha=0");
         detail::updateSurfaceMobilityCellGeometry(mobilityConfig_,mesh_,edgeCells_,VectorXd::Zero(N),mobilityConfig_.surface.coordinateFieldFactor,&cellMaterials_);
         if(usesElementHighField(mobilityConfig_)) {
-            j["hfs"]={{"cutoff",100./mobilityConfig_.internalFieldToVPerM},
+            j["hfs"]={{"cutoff",mobilityConfig_.elementHighFieldCutoff()},
                 {"parameters",{{mobilityConfig_.electronField.saturationVelocity,mobilityConfig_.electronField.beta},{mobilityConfig_.holeField.saturationVelocity,mobilityConfig_.holeField.beta}}}};
         }
         auto& s=j["enormal"];s["cells"]=nlohmann::json::array();s["parameters"]=nlohmann::json::array();

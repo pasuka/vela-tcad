@@ -9,7 +9,7 @@ bool isExtendedSlotStage(const nlohmann::json& deck)
     const auto statistics = solver.value("carrier_statistics", nlohmann::json::object()).value("model", "");
     const auto mobility = solver.value("mobility", nlohmann::json::object()).value("model", "");
     const bool sti = profile == extendedStiBvProfile;
-    const bool trench = profile == extendedTrenchBvProfile;
+    const bool trench = isExtendedTrenchProfile(profile);
     const bool stiIal = sti && mobility == "ialmob";
     const bool phumob = trench || (sti && !stiIal) || profile == extendedSlotPhuMobProfile;
     const bool supportedStatistics = statistics == ((sti || trench) ? "boltzmann" : "fermi_dirac_joyce_dixon");
@@ -74,7 +74,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
     const bool circuitStage = mode == "newton" && sweep.contains("external_circuit");
     const auto profile = input.value("extended80_stage_profile", "");
     const bool sti = profile == extendedStiBvProfile;
-    const bool trench = profile == extendedTrenchBvProfile;
+    const bool trench = isExtendedTrenchProfile(profile);
     const bool stiIal = sti && input.value("mobility", nlohmann::json::object()).value("model", "") == "ialmob";
     const bool phumob = trench || (sti && !stiIal) || profile == extendedSlotPhuMobProfile;
     const bool fixedProfile = sti || phumob || profile == extendedSlotFixedBiasProfile;
@@ -145,7 +145,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
         (phumob ? !phumobAvalanche && impact.model != "none"
                 : impact.model != (fixedProfile && !stiIal ? "none" : "van_overstraeten")) ||
         config.electronQuantumPotential.enabled || config.splitDDState ||
-        config.recombinationVolumePolicy != ((sti || trench) ? "legacy_node" : "material_local_box") ||
+        config.recombinationVolumePolicy != ((sti || profile == extendedTrenchBvProfile) ? "legacy_node" : "material_local_box") ||
         (!sti && (config.carrierRowConvergence.mode == "enforce" ||
                   config.globalContinuityClosure.mode == "enforce")) ||
         config.contactMajorityQfBranchDropLimit_V > 0)
@@ -571,6 +571,9 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
     std::array<long double, 2> polyMobility{};
     std::vector<unsigned char> omitAvalanche;
     if (phumob) {
+        const auto cutoff = 100.L * sourceNumber("mobility.high_field_cutoff_V_per_cm", 1.L);
+        if (!(cutoff > 0) || !std::isfinite(cutoff))
+            throw std::invalid_argument("Extended PhuMob high-field cutoff must be finite and positive");
         if ((temperature != 300) ||
             (phumobAvalanche && (impact.drivingForce != "quasi_fermi_gradient" ||
              impact.generation != "current_density" || impact.parameterSet != "default" ||
@@ -592,6 +595,9 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
                 config.mobility.edgeAveraging != "element_box_phumob")
                 throw std::invalid_argument("Unsupported TrenchGate SG transport inputs");
             phumobCoefficients.interfaceParallelHighField = true;
+            phumobCoefficients.smoothIonizationSwitch = profile == extendedTrenchBvV2;
+            phumobCoefficients.projectBoxCurrent = profile == extendedTrenchBvV2;
+            phumobCoefficients.inverseAreaMobilityOutput = profile == extendedTrenchBvV2;
             std::size_t next = 0;
             for (const auto& cell : problem.mesh.cells()) {
                 const auto& name = problem.mesh.getRegion(cell.region_id).material;
@@ -615,9 +621,9 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
         }
         if (sti)
             phumobMesh->siliconArea_m2 = areas;
-        if (trench) {
-            // The pp59 deck uses global barycentric SRH/Auger volumes and
-            // material-local AverageBox charge volumes at Si/oxide nodes.
+        // V2 retains the silicon-local box measures from prepareExtendedPhuMobMesh.
+        if (profile == extendedTrenchBvProfile) {
+            // V1 keeps global barycentric SRH/Auger volumes at Si/oxide nodes.
             const auto global = buildExtendedAveragePoissonGeometry(
                 problem.mesh, problem.matdb, temperature, permittivities, PoissonChargeVolumePolicy::Global);
             for (Index i = 0; i < problem.mesh.numNodes(); ++i)
@@ -682,7 +688,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
             }
             phumobCoefficients.highField[c] = {
                 sourceNumber("mobility." + name + "_saturation_velocity_cm_s", c == 0 ? 1.07e7L : 8.37e6L) * .01L,
-                sourceNumber("mobility." + name + "_field_beta", c == 0 ? 1.109L : 1.213L)};
+                sourceNumber("mobility." + name + "_field_beta", c == 0 ? 1.109L : 1.213L), cutoff};
             const auto ionization = [&](const char* key, long double fallback) {
                 return 100 * sourceNumber("impact_ionization." + name + "_" + key, fallback);
             };
@@ -725,7 +731,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
     };
     if (phumob)
         out["high_field_tangent"] = {
-            {"cutoff_V_per_cm", extendedPhuMobHfsCutoff_V_per_m / 100.L},
+            {"cutoff_V_per_cm", phumobCoefficients.highField[0].cutoff_V_per_m / 100.L},
             {"active_branch_differentiated", true},
             {"freeze_drive_during_recovery", true}};
     const auto continuity = [&](const ExtendedPopulationState& point, ExtendedContactCurrents* allContacts = nullptr,
@@ -909,7 +915,8 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
     const auto writePlot = [&] {
         if (!publish || !sweep.value("write_vtk", false))
             return;
-        if (!checkpoints.empty() && state.supplyBias_V != stop &&
+        // Preserve mandatory continuation stops even when exporting every accepted state.
+        if (!sweep.value("vtk_all_accepted", false) && !checkpoints.empty() && state.supplyBias_V != stop &&
             std::ranges::find(checkpoints, state.supplyBias_V) == checkpoints.end())
             return;
         VtuWriter plot(problem.mesh, sweep.value("vtk_binary", false) ? VtuWriter::Encoding::Binary
@@ -967,7 +974,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
                     continue;
                 std::vector<Point3> display(nodes, Point3{0., 0., 0.});
                 for (Index i = 0; i < nodes; ++i) {
-                    const auto area = ialFields.mobilityArea[i];
+                    const auto area = phumob ? ialFields.currentArea[i] : ialFields.mobilityArea[i];
                     if (!(area > 0))
                         continue;
                     for (int axis = 0; axis < 2; ++axis) {
@@ -980,13 +987,23 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
                 plot.addPointVector(name, "A/cm^2", display);
             }
         }
-        if ((stiIal) && fields.wantsVector("ElectricField")) {
+        if (trench && sampleIalFields) {
+            add("srhRecombination", "cm^-3*s^-1", [&](Index i) { return ialFields.srhRate[i]; });
+            add("AugerRecombination", "cm^-3*s^-1", [&](Index i) { return ialFields.augerRate[i]; });
+        }
+        if ((stiIal || trench) && fields.wantsVector("ElectricField")) {
             const VectorXd potential = (vt * state.coordinates.head(nodes)).cast<Real>();
-            const auto electric = computeNodeElectricFieldAreaAverage(problem.mesh, potential);
+            const bool averageBox = sweep.value("vtk_average_box_electric_field", false);
+            const auto electric = averageBox
+                ? computeNodeElectricFieldAverageBox(problem.mesh, potential)
+                : computeNodeElectricFieldAreaAverage(problem.mesh, potential);
             const auto perCm = 0.01 / static_cast<Real>(length);
             std::vector<Point3> display(nodes);
-            for (Index i = 0; i < nodes; ++i)
-                display[i] = Point3{perCm * electric[i].vector.x(), perCm * electric[i].vector.y(), 0.0};
+            for (Index i = 0; i < nodes; ++i) {
+                const auto field = (trench || averageBox) ? fieldForMaterialOrPrimary(problem.mesh, electric[i], "Si")
+                                          : electric[i].vector;
+                display[i] = Point3{perCm * field.x(), perCm * field.y(), 0.0};
+            }
             plot.addPointVector("ElectricField", "V/cm", display);
         }
         const auto arrays = plot.pointArrayNames();

@@ -1,4 +1,6 @@
 #include "vela/solver/GummelSolver.h"
+#include "vela/post/BoxCurrentProjection.h"
+#include "vela/discretization/ScharfetterGummel.h"
 #include "vela/boundary/BoundaryCondition.h"
 #include "vela/core/PhysicalConstants.h"
 #include "vela/core/RuntimeLog.h"
@@ -1122,6 +1124,50 @@ void writeRecoveredElectricFields(DDVtkSink& writer,
 // writeDDSolutionVTK
 // ---------------------------------------------------------------------------
 
+// Oriented conventional SG current times edge length. The logarithmic
+// density difference includes the intrinsic-density drift via quasi-Fermi
+// differences. Use expm1 near balance and bounded Bernoulli factors elsewhere.
+static Real boxCurrentDrop(Real a, Real b, Real deltaF, Real chargeSign,
+                           Real thermalVoltage, Real mobility)
+{
+    if (!(a > 0. && b > 0.))
+        throw std::domain_error("Box current output requires positive populations");
+    const Real y = chargeSign * deltaF / thermalVoltage;
+    const Real eta = (std::log(b) - std::log(a)) - y;
+    const auto w = sgEdgeWeights(eta, 1.);
+    const Real term = std::abs(y) < .5 ? w.b_plus * b * std::expm1(-y)
+                                       : w.b_minus * a - w.b_plus * b;
+    return chargeSign * constants::q * thermalVoltage * mobility * term;
+}
+
+static Point3 boxCurrentVector(const DeviceMesh& mesh, Index cid,
+                               const PhysicalUnitSystem& units, Real thermalVoltage,
+                               Real mobility, Real chargeSign, const VectorXd& density,
+                               const VectorXd& qf)
+{
+    const auto& ids = mesh.getCell(cid).node_ids;
+    std::array<std::array<Real, 2>, 3> xy{};
+    std::array<Real, 3> drop{}, coupling{};
+    const auto& faces = mesh.poissonCellEdgeCoefficients(cid);
+    for (int k = 0; k < 3; ++k) {
+        const Index i = ids[k], j = ids[(k + 1) % 3];
+        const auto& p = mesh.getNode(i);
+        xy[k] = {units.internalLengthToMeters(p.x), units.internalLengthToMeters(p.y)};
+        coupling[k] = faces[k];
+        drop[k] = boxCurrentDrop(units.internalConcentrationToM3(density[i]),
+                                 units.internalConcentrationToM3(density[j]),
+                                 qf[j] - qf[i], chargeSign, thermalVoltage, mobility);
+    }
+    const auto x1 = xy[1][0] - xy[0][0], x2 = xy[2][0] - xy[0][0];
+    const auto y1 = xy[1][1] - xy[0][1], y2 = xy[2][1] - xy[0][1];
+    const Real det = x1 * y2 - y1 * x2;
+    if (!std::isfinite(det) || det == 0.)
+        throw std::domain_error("Box current output requires nondegenerate triangles");
+    const std::array gradient{y2 / det, -x2 / det, -y1 / det, x1 / det};
+    const auto current = detail::projectBoxCurrent(xy, coupling, std::abs(det) * .5, gradient, drop);
+    return Point3{current[0] * 1.e-4, current[1] * 1.e-4, 0.}; // A/cm^2
+}
+
 void writeDDSolutionVTK(const std::string& filename,
                         const DeviceMesh&  mesh,
                         const DopingModel& doping,
@@ -2144,18 +2190,42 @@ void writeDDSolutionVTK(const std::string& filename,
     scalar("DonorConcentration", concentration(donors_internal));
     scalar("AcceptorConcentration", concentration(acceptors_internal));
     scalar("SpaceCharge", spaceCharge_cm3);
-    vector("ElectricField", electricFieldVector_V_cm);
-    vector("eCurrentDensity", sentaurusElectronCurrentDensity_A_cm2);
-    vector("hCurrentDensity", sentaurusHoleCurrentDensity_A_cm2);
-    vector("TotalCurrentDensity", sentaurusTotalCurrentDensity_A_cm2);
-    vector("ConductionCurrentDensity", sentaurusTotalCurrentDensity_A_cm2);
+    if (vtkOptions->averageBoxElectricField &&
+        (selection.wantsVector("ElectricField") || selection.wantsScalar("ElectricField"))) {
+        const auto recovered = computeNodeElectricFieldAverageBox(mesh, sol.psi);
+        std::vector<Point3> display(N);
+        for (Index i = 0; i < N; ++i) {
+            const auto field = fieldForMaterialOrPrimary(mesh, recovered[i], "Si");
+            const Real scale = fieldFactor * scaleToVcm;
+            display[i] = Point3{field.x() * scale, field.y() * scale, 0.0};
+        }
+        vector("ElectricField", display);
+    } else {
+        vector("ElectricField", electricFieldVector_V_cm);
+    }
     // Export the element transport mobility separately from the historical
     // nodal fields used by the current and velocity diagnostics above.
-    if (resolvedMobilityConfig.edgeAveraging == "element_box_phumob" &&
-        (selection.wantsScalar("eMobility") || selection.wantsScalar("hMobility"))) {
+    const bool box = vtkOptions->boxTransport;
+    if (box) {
+        const auto& averaging = resolvedMobilityConfig.edgeAveraging;
+        if ((averaging != "element_box_phumob" && averaging != "element_box") ||
+            carrierStatistics.model != "boltzmann")
+            throw std::invalid_argument("Box VTU output requires element box transport and Boltzmann statistics");
+        if (usesMasettiElementHighField(resolvedMobilityConfig))
+            detail::updateElementHighFieldGeometry(resolvedMobilityConfig, mesh, edgeCells, cellMaterials);
+    }
+    const bool currents = box && (selection.wantsVector("eCurrentDensity") ||
+        selection.wantsVector("hCurrentDensity") || selection.wantsVector("TotalCurrentDensity") ||
+        selection.wantsVector("ConductionCurrentDensity") || selection.wantsScalar("eCurrentDensity") ||
+        selection.wantsScalar("hCurrentDensity") || selection.wantsScalar("TotalCurrentDensity") ||
+        selection.wantsScalar("ConductionCurrentDensity"));
+    if (currents || ((box || resolvedMobilityConfig.edgeAveraging == "element_box_phumob") &&
+        (selection.wantsScalar("eMobility") || selection.wantsScalar("hMobility")))) {
         const detail::EdgeMobilityCarrierState state{
             0., 0., 0., 0., &sol.n, &sol.p, &sol.phin, &sol.phip};
         std::vector<Real> weights(N), electrons(N), holes(N);
+        std::vector<Real> volume(currents ? N : 0);
+        std::vector<Point3> jn(volume.size(), Point3::Zero()), jp(volume.size(), Point3::Zero());
         for (Index cid = 0; cid < mesh.numCells(); ++cid) {
             const Material& material = cellMaterials[cid];
             if (!detail::isTransportMaterial(material)) continue;
@@ -2171,6 +2241,17 @@ void writeDDSolutionVTK(const std::string& filename,
                 return units.internalMobilityToM2PerVS(mu) * 1.e4;
             };
             const Real mn = value(CarrierType::Electron), mp = value(CarrierType::Hole);
+            if (currents) {
+                const auto n = boxCurrentVector(mesh, cid, units, Vt, mn * 1.e-4, -1., sol.n, electronQfForDifferences);
+                const auto p = boxCurrentVector(mesh, cid, units, Vt, mp * 1.e-4, 1., sol.p, holeQfForDifferences);
+                const auto measure = detail::cellBoxNodeMeasures(mesh, cid);
+                for (int k = 0; k < 3; ++k) {
+                    const auto i = cell.node_ids[k];
+                    volume[i] += measure[k];
+                    jn[i] += measure[k] * n;
+                    jp[i] += measure[k] * p;
+                }
+            }
             for (Index i : cell.node_ids) {
                 weights[i] += w;
                 electrons[i] += w * mn;
@@ -2178,11 +2259,24 @@ void writeDDSolutionVTK(const std::string& filename,
             }
         }
         for (Index i = 0; i < N; ++i) {
+            if (currents) {
+                if (volume[i] > 0.) {
+                    jn[i] /= volume[i];
+                    jp[i] /= volume[i];
+                }
+                sentaurusElectronCurrentDensity_A_cm2[i] = jn[i];
+                sentaurusHoleCurrentDensity_A_cm2[i] = jp[i];
+                sentaurusTotalCurrentDensity_A_cm2[i] = jn[i] + jp[i];
+            }
             if (weights[i] == 0.) continue;
             electronMobility_cm2_V_s[i] = electrons[i] / weights[i];
             holeMobility_cm2_V_s[i] = holes[i] / weights[i];
         }
     }
+    vector("eCurrentDensity", sentaurusElectronCurrentDensity_A_cm2);
+    vector("hCurrentDensity", sentaurusHoleCurrentDensity_A_cm2);
+    vector("TotalCurrentDensity", sentaurusTotalCurrentDensity_A_cm2);
+    vector("ConductionCurrentDensity", sentaurusTotalCurrentDensity_A_cm2);
     scalar("eMobility", electronMobility_cm2_V_s);
     scalar("hMobility", holeMobility_cm2_V_s);
     scalar("eVelocity", electronVelocity_cm_s);

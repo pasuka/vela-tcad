@@ -264,7 +264,7 @@ public:
      const auto rep=a.geometry.representative;
      const auto node=a.nodes[rep];
      const double scale=units.internalMobilityToM2PerVS(1.)*1e4;
-     const double cutoff=100./cfg_.internalFieldToVPerM;
+     const double cutoff=cfg_.elementHighFieldCutoff();
      auto mobility=[&](bool e,double drive) {
       const auto& lp=e?cfg_.electronLombardi:cfg_.holeLombardi;
       const auto& hf=e?cfg_.electronField:cfg_.holeField;
@@ -330,7 +330,7 @@ public:
    auto mobility=[&](bool e,const AvJet& drive){
     const double low=e?a.bulkN[rep]:a.bulkP[rep];const auto& lp=e?cfg_.electronLombardi:cfg_.holeLombardi;const auto& hf=e?cfg_.electronField:cfg_.holeField;
     const auto surface=evaluatePreparedElementLombardi(low,normal.value,e?lombardiN_[node]:lombardiP_[node],lp,cfg_);
-    const double cutoff=100./cfg_.internalFieldToVPerM;
+    const double cutoff=cfg_.elementHighFieldCutoff();
     const double scale=units.internalMobilityToM2PerVS(1.)*1e4;
     if(!derivatives && canali.avalancheValueOnly) {
      const auto value=static_cast<Real>(elementCanali(static_cast<vela::ArithmeticReal>(surface.mobility),
@@ -428,7 +428,7 @@ public:
     const auto surface=evaluatePreparedElementLombardi(
         low,normal.value,e?lombardiN_[node]:lombardiP_[node],lp,cfg_,
         powers ? &*powers : nullptr,e);
-    const auto high=canali.full(surface.mobility,drive.value,hf,100./cfg_.internalFieldToVPerM);
+    const auto high=canali.full(surface.mobility,drive.value,hf,cfg_.elementHighFieldCutoff());
     AvJet mu(high.mobility*scale);
     for(int k=0;k<9;++k)mu.derivative[k]=(high.lowDerivative*surface.fieldDerivative*normal.derivative[k]+high.fieldDerivative*drive.derivative[k])*scale;
     return mu;
@@ -544,7 +544,7 @@ public:
       continue;
      }
      const auto surface=evaluatePreparedElementLombardi(bulk[k],normal,prepared[i],lp,cfg_,powers?&*powers:nullptr,electron);
-     const double cutoff=100./cfg_.internalFieldToVPerM;
+     const double cutoff=cfg_.elementHighFieldCutoff();
      const auto valueOnly=[&] {
       return static_cast<Real>(elementCanali(static_cast<vela::ArithmeticReal>(surface.mobility),
           static_cast<vela::ArithmeticReal>(drive),hf,cutoff));

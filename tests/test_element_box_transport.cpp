@@ -1,3 +1,4 @@
+#include "vela/core/PhysicalConstants.h"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -408,6 +409,38 @@ TEST_CASE("Element HFS applies the cutoff and differentiates the active Canali b
     REQUIRE(elementCanali(.08,99.9999,p,100.)>elementCanali(.08,100.0001,p,100.));
 }
 
+TEST_CASE("Element PhuMob HFS cutoff is a positive physical field in SI and TCAD decks",
+          "[element_hfs][cutoff]")
+{
+    nlohmann::json input{
+        {"model","phumob_field_lombardi"}, {"edge_averaging","element_box_phumob"},
+        {"high_field_driving_force","electric_field_parallel_to_interface"},
+        {"high_field_gradient_discretization","element_vertex_partial_layer"},
+        {"doping_concentration_basis","total_impurity"},
+        {"surface",{{"discretization","element_distance_gradient"}}}};
+    REQUIRE(mobilityModelConfigFromJson(input).elementHighFieldCutoff() == 100.);
+    input["high_field_cutoff_V_per_m"] = 50.;
+    REQUIRE(mobilityModelConfigFromJson(input).elementHighFieldCutoff() == 50.);
+    input.erase("high_field_cutoff_V_per_m");
+    input["high_field_cutoff_V_per_cm"] = .5;
+    REQUIRE_THROWS(mobilityModelConfigFromJson(input));
+    UnitScalingConfig units(UnitScalingMode::UnitScaling);
+    units.deckFormatVersion = 2;
+    const auto parse = [&] {
+        const auto deck = canonicalizeDeck({{"format_version",2},{"solver",{{"mobility",input}}}});
+        return mobilityModelConfigFromJson(deck.at("solver").at("mobility"),units);
+    };
+    const auto cfg = parse();
+    REQUIRE(cfg.highFieldCutoffVPerM == 50.);
+    REQUIRE(cfg.elementHighFieldCutoff() == Catch::Approx(.5));
+    for (const auto& invalid : nlohmann::json::array({0., -1., "0.1", false, nullptr})) {
+        input["high_field_cutoff_V_per_cm"] = invalid;
+        REQUIRE_THROWS(parse());
+    }
+    input = {{"model","constant"}, {"high_field_cutoff_V_per_cm",1.}};
+    REQUIRE_THROWS(parse());
+}
+
 TEST_CASE("Interface-parallel HFS projects the electric field and its Jacobian",
           "[element_hfs][interface_parallel]")
 {
@@ -434,6 +467,14 @@ TEST_CASE("Interface-parallel HFS projects the electric field and its Jacobian",
     const auto drive = detail::elementHighFieldDrive(cfg, mesh, 0, potential, &qf);
     REQUIRE(drive.electric);
     REQUIRE(drive.field == Catch::Approx(tangentField));
+    auto gated = cfg;
+    gated.highFieldCutoffVPerM = 2. * tangentField;
+    const auto inactive = detail::elementHighFieldDrive(gated, mesh, 0, potential, nullptr);
+    REQUIRE(inactive.field == drive.field);
+    for (const auto slope : inactive.derivative)
+        REQUIRE(slope == 0.);
+    gated.highFieldCutoffVPerM = drive.field;
+    REQUIRE(detail::elementHighFieldDrive(gated, mesh, 0, potential, nullptr).derivative == drive.derivative);
 
     const double endDistance = std::sqrt(0.89);
     const Point2 cornerNormal{0.8 - endDistance, (0.8 + endDistance) / 1.6};
@@ -1577,6 +1618,31 @@ TEST_CASE("SG source keeps the first local vertex for an exact maximum-angle tie
     CHECK(rotated.node_ids[vertex] == 0);
 }
 
+TEST_CASE("SG maximum-angle ties follow the cyclic cell order only on equal scores",
+          "[phumob_avalanche][sg_source]") {
+    // The two base vertices are tied; the apex is never a candidate.
+    for (const double shift : {0., 1e-14, -1e-14}) {
+        DeviceMesh mesh;
+        for (Index i = 0; i < 3; ++i) {
+            Node n;
+            n.id = i;
+            n.x = i == 2 ? .5 + shift : double(i);
+            n.y = i == 2 ? 1. : 0.;
+            mesh.addNode(n);
+        }
+        for (Index start = 0; start < 3; ++start) {
+            Cell cell;
+            cell.type = CellType::Tri3;
+            for (Index j = 0; j < 3; ++j)
+                cell.node_ids.push_back((start + j) % 3);
+            const auto k = detail::phumobFirstMaximumAngleVertex(mesh, cell, 1., 1.);
+            const Index expected = shift == 0. ? (start == 1 ? 1 : 0) : (shift > 0. ? 1 : 0);
+            CAPTURE(shift, start);
+            CHECK(cell.node_ids[k] == expected);
+        }
+    }
+}
+
 TEST_CASE("SG source applies partial layer projection to current and force", "[phumob_avalanche][sg_source]") {
     auto mesh=surfaceMesh();MaterialDatabase db;DopingModel doping(5);
     auto cfg=elementLombardiConfig();cfg.model="phumob_field_lombardi";
@@ -1818,5 +1884,57 @@ TEST_CASE("VTU SG avalanche integrates to the transport source at an oxide inter
             CHECK(value == 0.);
         else
             CHECK(value * 1e6 * areas[i] == Catch::Approx(sources[i]).epsilon(1e-10));
+    }
+}
+
+TEST_CASE("Box VTU current preserves the affine conventional current of both carriers",
+          "[element_box][vtu]")
+{
+    auto mesh = pairMesh();
+    mesh.buildBoxGeometry(options());
+    MaterialDatabase db;
+    DopingModel doping(4);
+    DDSolution state;
+    state.psi = state.phin = state.phip = VectorXd::Zero(4);
+    state.n = VectorXd::Constant(4, 1.e22);
+    state.p = VectorXd::Constant(4, 1.e16);
+    for (Index i = 0; i < 4; ++i) {
+        doping.setNodeDoping(i, 1.e22, 0.);
+        const auto& point = mesh.getNode(i);
+        state.psi[i] = state.phin[i] = state.phip[i] = 3.e4 * point.x - 5.e4 * point.y;
+    }
+    const auto cfg = mobilityModelConfigFromJson(nlohmann::json{{"model","phumob"},
+        {"edge_averaging","element_box_phumob"},{"doping_concentration_basis","total_impurity"}});
+    DDSolutionVtkOptions out;
+    out.format = "vtu";
+    out.boxTransport = true;
+    out.fields = {"eCurrentDensity/Vector", "hCurrentDensity/Vector", "TotalCurrentDensity/Vector"};
+    const auto file = std::filesystem::temp_directory_path() / "vela_affine_box_current.vtu";
+    writeDDSolutionVTK(file.string(), mesh, db, doping, state, cfg,
+                       {}, {}, {}, 300., {}, {}, nullptr, false, &out);
+    std::ifstream input(file);
+    const std::string xml{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    input.close();
+    std::filesystem::remove(file);
+    const auto conductivity = [&](CarrierType c, Real density) {
+        return constants::q * density * evaluatePhuMobScalar(
+            c, {1.e22, 0., 1.e22, 1.e16, 300.}, cfg.phuMob).mobility;
+    };
+    const Real n = conductivity(CarrierType::Electron, 1.e22);
+    const Real p = conductivity(CarrierType::Hole, 1.e16);
+    for (const auto& [name, sigma] : std::array{
+             std::pair{"eCurrentDensity", n}, std::pair{"hCurrentDensity", p},
+             std::pair{"TotalCurrentDensity", n + p}}) {
+        CAPTURE(name);
+        const auto start = xml.find(std::string("Name=\"") + name + "\"");
+        REQUIRE(start != std::string::npos);
+        std::istringstream stream(xml.substr(xml.find('>', start) + 1));
+        for (int k = 0; k < 4; ++k) {
+            double x, y, z;
+            REQUIRE(bool(stream >> x >> y >> z));
+            CHECK(x == Catch::Approx(-3. * sigma).epsilon(1.e-10));
+            CHECK(y == Catch::Approx(5. * sigma).epsilon(1.e-10));
+            CHECK(z == 0.);
+        }
     }
 }

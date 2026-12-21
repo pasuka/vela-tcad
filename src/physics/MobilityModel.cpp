@@ -959,6 +959,18 @@ MobilityModelConfig mobilityModelConfigFromJson(
                            config.carrierCurrentDiscretization != "scharfetter_gummel_edge")))
         throw std::invalid_argument("element_box_vertex requires Masetti field mobility, element_box, SG edge currents and full GradQF derivatives.");
     const bool hfs=config.highFieldGradientDiscretization=="element_vertex_partial_layer";
+    if (value.contains("high_field_cutoff_V_per_cm"))
+        throw std::invalid_argument("high_field_cutoff_V_per_cm requires a canonicalized format_version 2 deck");
+    if (value.contains("high_field_cutoff_V_per_m")) {
+        const auto& cutoff = value.at("high_field_cutoff_V_per_m");
+        if (!hfs || !cutoff.is_number())
+            throw std::invalid_argument("High-field cutoff requires a numeric value and element-box PhuMob HFS");
+        // Canonicalization renames the v2 key without rescaling its V/cm value.
+        config.highFieldCutoffVPerM = cutoff.get<Real>() * (scaling.isDeckFormatVersion2() ? 100. : 1.);
+        const auto internal = config.elementHighFieldCutoff();
+        if (!(internal > 0.) || !std::isfinite(internal))
+            throw std::invalid_argument("PhuMob high-field cutoff must be finite and positive");
+    }
     const auto interfaceRefDensity = [&](const char* authoredKey, const char* canonicalKey) {
         // Version 2 canonicalization renames the key and preserves its TCAD value.
         const Real density = scaling.isDeckFormatVersion2()

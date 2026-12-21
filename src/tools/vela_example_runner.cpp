@@ -96,6 +96,12 @@ constexpr std::string_view extendedSlotStageProfile = "slot_population_bvds_v1";
 constexpr std::string_view extendedSlotFixedBiasProfile = "slot_population_fixed_bias_v1";
 constexpr std::string_view extendedSlotPhuMobProfile = "slot_population_phumob_fixed_bias_v1";
 constexpr std::string_view extendedTrenchBvProfile = "trenchgate_nmos_bv_v1";
+constexpr std::string_view extendedTrenchBvV2 = "trenchgate_nmos_bv_v2";
+
+constexpr bool isExtendedTrenchProfile(std::string_view profile)
+{
+    return profile == extendedTrenchBvProfile || profile == extendedTrenchBvV2;
+}
 constexpr std::string_view extendedStiBvProfile = "sti_population_bv_v1";
 
 nlohmann::json arithmeticCapabilities()
@@ -120,6 +126,8 @@ nlohmann::json arithmeticCapabilities()
         {"linear_backends", {"sparse_lu"}},
         {"input_consumers", {"mesh", "doping", "materials", "temperature", "contacts", "sweep",
                              "phumob", "interface_parallel_hfs", "linked_metal_contacts", "state_archive"}}};
+    result["scoped_extended80_profiles"][extendedTrenchBvV2] =
+        result["scoped_extended80_profiles"][extendedTrenchBvProfile];
     result["scoped_extended80_profiles"][extendedStiBvProfile] = {
         {"linear_backends", {"sparse_lu"}},
         {"input_consumers", {"mesh", "doping", "materials", "temperature", "contacts", "sweep",
@@ -4888,7 +4896,7 @@ int main(int argc, char** argv)
             (solver->value("extended80_stage_profile", "") == extendedSlotStageProfile ||
              solver->value("extended80_stage_profile", "") == extendedSlotFixedBiasProfile ||
              solver->value("extended80_stage_profile", "") == extendedSlotPhuMobProfile ||
-             solver->value("extended80_stage_profile", "") == extendedTrenchBvProfile ||
+             isExtendedTrenchProfile(solver->value("extended80_stage_profile", "")) ||
              solver->value("extended80_stage_profile", "") == extendedStiBvProfile)) {
             auto runtime = vela::RuntimeLogSession::fromConfig(cfg, configFile, "dc_sweep");
             const char* profileFlag = std::getenv("VELA_PROFILE_EXTENDED_SLOT");

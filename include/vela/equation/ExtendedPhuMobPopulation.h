@@ -19,6 +19,7 @@ struct ArithmeticPhuMobTransportCoefficients {
     };
     struct HighField {
         ArithmeticReal saturationVelocity, beta;
+        ArithmeticReal cutoff_V_per_m = extendedPhuMobHfsCutoff_V_per_m;
     };
     std::array<Lombardi, 2> surface;
     std::array<HighField, 2> highField;
@@ -26,6 +27,9 @@ struct ArithmeticPhuMobTransportCoefficients {
     std::array<ArithmeticReal, 2> interfaceHfsRefDensity_m3{};
     std::optional<std::array<OkutoCrowellParameters<ArithmeticReal>, 2>> okutoCrowell;
     bool interfaceParallelHighField = false;
+    bool smoothIonizationSwitch = false;
+    bool projectBoxCurrent = false;
+    bool inverseAreaMobilityOutput = false;
 };
 
 struct ArithmeticPhuMobTriangle {

@@ -122,6 +122,11 @@ def main(argv=None):
                           help="Explicit numerical overrides for development (v1 schema)")
     controls.add_argument("--bipolar-population", action="store_true",
                           help="Select the three-terminal Boltzmann population controls from the voltage/current goals")
+    nmos = device.add_mutually_exclusive_group()
+    nmos.add_argument("--trenchgate-nmos-dc", action="store_true",
+                      help="Use material-local recombination and box VTU fields in the TrenchGate DC profile")
+    nmos.add_argument("--trenchgate-nmos-bv", type=Path, metavar="SCHEDULE",
+                      help="Run the TrenchGate extended80 resistor sweep with a process-coordinate schedule")
     controls.add_argument("--mos-box-transport", action="store_true",
                           help="Choose four-terminal MOS box transport from the CMD equations and voltage goals")
     controls.add_argument("--coupled-operator", choices=("tri3_qf",),

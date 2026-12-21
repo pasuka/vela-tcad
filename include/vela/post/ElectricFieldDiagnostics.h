@@ -4,6 +4,7 @@
 #include "vela/mesh/DeviceMesh.h"
 
 #include <map>
+#include <string>
 #include <vector>
 
 namespace vela {
@@ -42,6 +43,17 @@ struct NodeField2 {
     std::map<Index, RecoveredField2> regionSamples;
 };
 
+// A single VTU point can represent only one side of a material interface.
+// Keep the original region samples intact for region-aware consumers.
+inline Point2 fieldForMaterialOrPrimary(const DeviceMesh& mesh, const NodeField2& field,
+                                        const std::string& material)
+{
+    for (const auto& [region, sample] : field.regionSamples)
+        if (sample.valid && mesh.getRegion(region).material == material)
+            return sample.vector;
+    return field.vector;
+}
+
 enum class ElectricFieldLeastSquaresWeight {
     InverseDistance,
     InverseDistanceSquared,
@@ -73,6 +85,11 @@ std::vector<CellField2> computeCellGradHoleQuasiFermi(const DeviceMesh& mesh,
 
 std::vector<EdgeField2> computeEdgeElectricField(const DeviceMesh& mesh,
                                                  const VectorXd& potential_V);
+
+// Output only. AverageBox weights use all materials, potential differences
+// are taken on the edges of each reporting region independently.
+std::vector<NodeField2> computeNodeElectricFieldAverageBox(
+    const DeviceMesh& mesh, const VectorXd& potential_V);
 
 std::vector<NodeField2> computeNodeElectricFieldAreaAverage(const DeviceMesh& mesh,
                                                             const VectorXd& potential_V);

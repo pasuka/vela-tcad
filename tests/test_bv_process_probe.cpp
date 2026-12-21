@@ -320,6 +320,13 @@ TEST_CASE("BV process configuration fingerprint is deterministic and branch sens
         triangleImpact("self_consistent");
     ImpactIonizationModelConfig post = self;
     post.couplingMode = "postprocess_only";
+    auto element = mobilityModelConfig("phumob_field_lombardi");
+    element.edgeAveraging = "element_box_phumob";
+    element.highFieldGradientDiscretization = "element_vertex_partial_layer";
+    element.surface.discretization = "element_distance_gradient";
+    const auto before = bvProcessConfigurationFingerprint(element, self);
+    element.highFieldCutoffVPerM = 50.;
+    REQUIRE(before != bvProcessConfigurationFingerprint(element, self));
     REQUIRE(bvProcessConfigurationFingerprint(mobility, self) ==
             bvProcessConfigurationFingerprint(mobility, self));
     REQUIRE(bvProcessConfigurationFingerprint(mobility, self) !=

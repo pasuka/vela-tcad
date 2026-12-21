@@ -1,3 +1,4 @@
+#include "vela/post/BoxCurrentProjection.h"
 #include "vela/equation/ExtendedPhuMobPopulation.h"
 #include "vela/physics/ExtendedPhuMobEvaluation.h"
 
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <set>
 #include <stdexcept>
 
@@ -63,7 +65,7 @@ Dual surfaceMobility(const Dual& bulk, const Dual& field, Scalar distance, Scala
 Dual saturatedMobility(const Dual& low, const Dual& field,
                        const ArithmeticPhuMobTransportCoefficients::HighField& p)
 {
-    constexpr Scalar cutoff = extendedPhuMobHfsCutoff_V_per_m;
+    const Scalar cutoff = p.cutoff_V_per_m;
     const auto mu = elementCanali(low.value, field.value, p, cutoff);
     if (field.value < cutoff || low.value <= 0)
         return low;
@@ -74,11 +76,23 @@ Dual saturatedMobility(const Dual& low, const Dual& field,
     return Dual(mu) + (low - low.value) * slope + (field - field.value) * fieldSlope;
 }
 
-Dual ionization(const Dual& field, const ArithmeticElementIonizationCurve& p, Scalar minimum)
+Dual ionization(const Dual& field, const ArithmeticElementIonizationCurve& p, Scalar minimum, bool smooth)
 {
     if (field.value <= 0 || field.value < minimum)
         return {};
-    const bool high = field.value >= p.switchField_V_per_m;
+    const auto crossover = p.switchField_V_per_m;
+    if (smooth && crossover > 0 && field.value > .95L * crossover && field.value < 1.05L * crossover &&
+        (p.lowA_per_m != p.highA_per_m || p.lowB_V_per_m != p.highB_V_per_m)) {
+        // Match both values and slopes at the ends of the transition.
+        constexpr Scalar frequency = 10 * std::numbers::pi_v<Scalar>;
+        const auto angle = frequency * (field.value / crossover - 1);
+        const auto weight = Dual((1 + std::sin(angle)) / 2) +
+            (field - field.value) * (frequency * std::cos(angle) / (2 * crossover));
+        const auto low = Dual(p.lowA_per_m) * detail::dualExp(-Dual(p.lowB_V_per_m) / field);
+        const auto high = Dual(p.highA_per_m) * detail::dualExp(-Dual(p.highB_V_per_m) / field);
+        return low + (high - low) * weight;
+    }
+    const bool high = field.value >= crossover;
     const auto a = high ? p.highA_per_m : p.lowA_per_m;
     const auto b = high ? p.highB_V_per_m : p.lowB_V_per_m;
     return Dual(a) * detail::dualExp(-Dual(b) / field);
@@ -242,8 +256,12 @@ ArithmeticPhuMobTriangleResult evaluateArithmeticPhuMobTriangle(
         const auto j = gradient(stencil, fromSource[1] - fromSource[0], fromSource[2] - fromSource[0]);
         if (tangent.quantumTransport || coefficients.interfaceParallelHighField) {
             const auto currentScale = -sign * constants::arithmeticConstants<long double>().q * mean.value;
+            const auto report = coefficients.projectBoxCurrent
+                ? detail::projectBoxCurrent(geometry.coordinates, geometry.edgeCouple, cellMeasure,
+                    fullGradient, std::array{edge[0].value, edge[1].value, edge[2].value})
+                : std::array{j[0].value, j[1].value};
             for (int axis = 0; axis < 2; ++axis)
-                out.currentDensity_A_per_m2[carrier][axis] = currentScale * j[axis].value;
+                out.currentDensity_A_per_m2[carrier][axis] = currentScale * report[axis];
         }
         if (tangent.avalancheStrength == 0)
             continue;
@@ -256,7 +274,7 @@ ArithmeticPhuMobTriangleResult evaluateArithmeticPhuMobTriangle(
             }
             return ionization(ionizationField,
                 electron ? coefficients.ionization.electron : coefficients.ionization.hole,
-                coefficients.ionization.minimumField_V_per_m);
+                coefficients.ionization.minimumField_V_per_m, coefficients.smoothIonizationSwitch);
         }();
         auto current = magnitude(j);
         // The current direction can be determined by the subtraction of two
@@ -474,6 +492,9 @@ ExtendedIalPopulationContinuity assembleExtendedPhuMobPopulationContinuity(
         *terms = {ExtendedVector::Zero(2 * size), ExtendedVector::Zero(2 * size),
                   ExtendedVector::Zero(2 * size), ExtendedVector::Zero(2 * size)};
     if (fields) {
+        fields->currentArea.setZero(size);
+        fields->srhRate.setZero(size);
+        fields->augerRate.setZero(size);
         fields->mobilityArea.setZero(size);
         fields->avalancheArea.setZero(size);
         for (int carrier = 0; carrier < 2; ++carrier) {
@@ -525,13 +546,23 @@ ExtendedIalPopulationContinuity assembleExtendedPhuMobPopulationContinuity(
                 static_cast<Scalar>(state.potentialScale_V), material.statistics, tangent);
             if (fields) {
                 const auto& transport = cell.geometry.vertexMeasure;
+                // This uses geometric area, even if box weights were clipped.
+                Scalar inverseArea = 0;
+                if (coefficients.inverseAreaMobilityOutput) {
+                    const auto& p = cell.geometry.coordinates;
+                    const auto twiceArea = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) -
+                                           (p[1][1] - p[0][1]) * (p[2][0] - p[0][0]);
+                    inverseArea = 2 / std::abs(twiceArea);
+                }
                 const auto& avalanche = cell.geometry.avalancheMeasure ? *cell.geometry.avalancheMeasure : transport;
                 for (int k = 0; k < 3; ++k) {
                     const auto node = cell.nodes[k];
-                    fields->mobilityArea[node] += transport[k];
+                    const auto weight = coefficients.inverseAreaMobilityOutput ? inverseArea : transport[k];
+                    fields->currentArea[node] += transport[k];
+                    fields->mobilityArea[node] += weight;
                     fields->avalancheArea[node] += avalanche[k];
                     for (int carrier = 0; carrier < 2; ++carrier) {
-                        fields->mobilityIntegral[carrier][node] += transport[k] * local.mobility_m2_per_Vs[carrier];
+                        fields->mobilityIntegral[carrier][node] += weight * local.mobility_m2_per_Vs[carrier];
                         fields->avalancheIntegral[carrier][node] += avalanche[k] * local.generation_m3_per_s[carrier];
                         for (int axis = 0; axis < 2; ++axis)
                             fields->currentIntegral[carrier][axis][node] += transport[k] * local.currentDensity_A_per_m2[carrier][axis];
@@ -606,6 +637,10 @@ ExtendedIalPopulationContinuity assembleExtendedPhuMobPopulationContinuity(
             ? recombination.boltzmannPopulationLinearization(n, p, material.intrinsic[i], impurity[0], impurity[1], source)
             : recombination.fermiPopulationLinearization(n, p, material.intrinsic[i],
                 material.electronDOS[i], material.holeDOS[i], impurity[0], impurity[1], source, material.statistics);
+        if (fields) {
+            fields->srhRate[i] = rates.srh;
+            fields->augerRate[i] = rates.auger;
+        }
         for (const auto row : {i, size + i}) {
             const auto integrated = area * tcadToSI * (rates.srh + rates.auger);
             out.residual[row] += integrated;
