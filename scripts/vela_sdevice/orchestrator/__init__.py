@@ -21,7 +21,7 @@ from ..cmd_parser.syntax import SourceNumber
 from .configuration import resolve_configuration, select_transport
 from .newton_report import attempt_summary, history_stamp
 from ..deck_emit import DeckEmitError, EmitOptions, bind_current_start, emit_stage_plan, rebase_stage, write_stage_plan
-from ..physics_selection import active_models_from_ir, bind_physics
+from ..physics_selection import active_models_from_ir, apply_intrinsic_density_default, bind_physics
 from ..materials import MaterialsError, default_models_par_path, emit_materials, write_materials
 from ..deck_emit.math_controls import mixed_population_policy
 from ..log_levels import WORKBENCH_COMMAND_ENV, log_enabled
@@ -35,8 +35,8 @@ from .tdr import _mesh_geometry, write_final_tdr
 from ..output_metadata import resolve_plot_fields, vtu_metadata
 from .extended_stage import control_decimal, read_accepted_extended_stage, verify_extended_stage_parent
 from .arithmetic_input import collect_effective_doping, collect_input, collect_slot_input
-from .sti_ialmob import bind_sti_ialmob
-from ..slot_transport import _apply_slot_idvd_bgn_default, _is_slot_idvd_profile
+from .sti_ialmob import bind_sti_ialmob, validate_sti_terminals
+from ..slot_transport import _is_slot_idvd_profile
 from .slot_ialmob import (_slot_idvd_ohmic_polarity, bind_slot_stage_inputs, check_slot_effective_doping,
                           stage_slot_decimal_material)
 from .pn2d_obtuse import allow_obtuse_reference, classify as classify_pn2d_obtuse
@@ -105,6 +105,7 @@ class DeviceRun:
     def __init__(self, cmd, options):
         self.cmd, self.options = Path(cmd).resolve(), options
         source_arithmetic = {}
+        self.physics_defaults = {}
         self.math_sources = []
         self.ir = parse_cmd_file(self.cmd, arithmetic_input=source_arithmetic, math_sources=self.math_sources,
             population_rhs_controls=getattr(options, "population_rhs_controls", False),
@@ -171,7 +172,9 @@ class DeviceRun:
         try:
             self.work.mkdir(parents=True, exist_ok=True)
             self.lock.acquire()
-            (self.work / "math_resolution.json").unlink(missing_ok=True)
+            for record in ("physics_resolution.json", "math_resolution.json", "solve_resolution.json",
+                           "sti_ialmob_binding.json", "slot_ialmob_binding.json"):
+                (self.work / record).unlink(missing_ok=True)
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             self.stream = self.log_path.open("a", encoding="utf-8")
             self._signals()
@@ -194,7 +197,7 @@ class DeviceRun:
             finite_metal_path = getattr(self.options, "finite_metal", None)
             try:
                 transport = select_transport(self.options, self.ir)
-                sidecar, configuration, sidecar_path = resolve_configuration(self.options, transport=transport)
+                sidecar, configuration, sidecar_path = resolve_configuration(self.options, transport=transport, ir=self.ir)
                 if configuration is not None:
                     self.manifest["configuration"] = configuration
                 if isinstance(sidecar, dict) and "slot_ialmob" in sidecar:
@@ -351,6 +354,8 @@ class DeviceRun:
                                        self.source_temperature or self.ir["physics"]["temperature_K"] or 300)
                 write_json(self.work / self.finite_metal_layout, layout)
                 self.manifest["finite_metal"]["layout"] = self.finite_metal_layout
+            if sti_binding:
+                validate_sti_terminals(sti_binding, mesh)
             constants_profile = getattr(self.options, "physical_constants_profile", None) or "sentaurus_u2022_12"
             try:
                 bindings = bind_physics(self.ir["physics"], mesh["regions"])
@@ -398,7 +403,8 @@ class DeviceRun:
                 if default_par is not None and not default_par.is_file():
                     raise RunError("E303", f"Material defaults file '{default_par}' is unavailable")
                 slot_idvd = _is_slot_idvd_profile(self.ir, mesh)
-                if slot_idvd and _apply_slot_idvd_bgn_default(self.ir):
+                self.physics_defaults = apply_intrinsic_density_default(self.ir, slot_phumob=slot_idvd)
+                if self.physics_defaults:
                     write_json(self.work / "execution_ir.json", self.ir)
                     self.manifest["bandgap_narrowing_default"] = "bennett_wilson"
                     self.log("PHYSICS", "Bennett–Wilson selected by the SLOT Fermi/PhuMob profile")
@@ -681,8 +687,9 @@ class DeviceRun:
         if self.stage is not None and self.result is not None:
             entry = self.result.stage_plan["stages"][self.stage]
             report["deck"] = entry["deck"]
-            if "math_resolution" in self.manifest:
-                report["math_resolution"] = self.manifest["math_resolution"]
+            for key in ("physics_resolution", "math_resolution", "solve_resolution"):
+                if key in self.manifest:
+                    report[key] = self.manifest[key]
             if error.message_id in ("E501", "E502", "E503"):
                 summary = attempt_summary(self.work, entry, self.result.decks[self.stage], self.history_before)
                 if summary:
@@ -858,7 +865,9 @@ class DeviceRun:
             inputs = self.result.stage_plan["inputs"]
             inputs.pop("sidecar", None)
             inputs["configuration"] = configuration
-        write_stage_plan(self.work, self.result, math_sources=self.math_sources)
+        write_stage_plan(self.work, self.result, math_sources=self.math_sources,
+                         physics_defaults=self.physics_defaults)
+        self.manifest["physics_resolution"] = "physics_resolution.json"
         self.manifest["math_resolution"] = "math_resolution.json"
         self.manifest["solve_resolution"] = "solve_resolution.json"
         self.manifest["decisions"] = self.result.decisions

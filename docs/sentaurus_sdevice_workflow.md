@@ -718,7 +718,8 @@ Vela 替换：器件 plot `.tdr` → `.vtu`；`.sav` → `.h5`；另生成 `<plo
   <Plot stem>.pvd
   name_des_vela/                       # 中间产物：execution_ir.json mesh.json doping.csv materials.json
                                        # mesh_qualification.json stage_plan.json simulation_stageNN.json
-                                       # solve_resolution.json output_index.json
+                                       # physics_resolution.json math_resolution.json solve_resolution.json
+                                       # output_index.json
                                        # stageNN_state.h5 stageNN.csv run_manifest.json fail_report.json .lock
 ```
 
@@ -775,6 +776,36 @@ SLOT Fermi/PhuMob 路径从四个启用电极的相邻材料识别唯一的多�
 `unknown`（未识别名称）和 `no_snapshot`（无快照）。该记录只核对末态文件，不代表数值精度或
 所有中间帧。`--check` 不运行求解器，无法证明字段已写出。
 顶层 `CurrentPlot` 请求按 W105、W106 或 W118 报告，Solve 内的 `CurrentPlot(Time=...)` 保持原有采样行为。
+
+### 3.5 核对物理模型与端口绑定
+
+`sd-sim --check` 和正式仿真生成阶段计划时，`run_manifest.json` 的
+`physics_resolution` 指向 `physics_resolution.json`。可按以下顺序检查模型来源。
+
+1. `models` 保留有效 Physics 项的状态、参数和来源。满足 SLOT Fermi/PhuMob 条件并且
+   未指定带隙收窄模型时，补入的 Bennett–Wilson 标为 `slot_phumob_default`。
+   显式选择（包括禁用）优先，单独的 NoFermi 只控制统计修正。
+2. `bindings` 记录材料及区域绑定，`parameters` 记录材料投影提供的 PAR 操作数及单位。
+   预绑定的 SLOT 参考配置请同时核对 `slot_ialmob_binding.json`。
+3. `stages` 列出各阶段的方程组、方法、扫描端、配置路径、实际写入的物理参数以及
+   覆盖项。区域独立组装时，`regions` 包含各区域继承后的有效值与 PAR 来源。
+   只在输入中出现某个系数不能证明对应方程已启用。`--check` 不执行求解，
+   实际求解状态和迭代信息请查看运行清单及求解日志。
+
+BJT 和 MOS 内置数值预设的端口平衡诊断按 CMD 电极绑定。外部 sidecar 中显式提供的
+接触名称仍由用户指定。四端 MOS 仅根据材料邻接推断栅极，硅端的用途由脚本确定。
+
+STI IALMob 使用已核验的五端配置。若 CMD 与 TDR 一起改名，在原有
+`sti_ialmob` 对象中增加完整的 `terminal_roles` 映射，例如
+
+```json
+{"drain":"out","source":"low","gate":"ctl","substrate":"bulk","Psub":"pad"}
+```
+
+省略映射时沿用同名电极。每个角色只能绑定一个独立端口，投影后的栅极必须邻接
+SiO2，另四端必须邻接 Si。漏端仍要求 1e12 Ω·µm 串阻及单一正电压目标。
+改名后的 TDR 需重新核验几何和输入摘要，旧摘要会被拒绝。原有金属、材料、
+精度和雪崩体积要求继续生效。
 
 ## 4. 消息目录（C8）
 

@@ -683,6 +683,33 @@ absolute residual, especially for tiny row scales. Different backends can
 have different directions on ill-conditioned systems. Validate terminal
 currents and spatial fields separately with the device regression.
 
+## Terminal and input renaming
+
+The enabled BJT M0, BJT current boundary, TransportModels IdVd and TrenchGate
+IGBT IV/BV reference suites register matching `sdevice_rename_*` tests. Run
+`ctest --test-dir build -R '^sdevice_rename_' --no-tests=error --output-on-failure`
+to compare original and renamed plans. Each run checks its own normalized CMD
+digest before comparing contact names, solver controls and sweep settings.
+
+For numerical pairs, omit `--check` and use the matching reference backend.
+On Linux with oneMKL configured, examples from the checkout root are
+
+```bash
+VELA_LINEAR_SOLVER=pardiso_mkl python tests/regression/check_sdevice_renaming.py --launcher build/sd-sim --case bjtcurrentbc
+VELA_LINEAR_SOLVER=umfpack python tests/regression/check_sdevice_renaming.py --launcher build/sd-sim --case igbt_iv
+```
+
+Other choices are `bjt_m0`, `transportmodels_idvd` and `igbt_bv`. The numerical
+check compares accepted biases, iterations, per-terminal electron, hole and
+total currents, endpoints, and final nodal arrays. The IGBT pair also renames
+the active silicon region. Use the orchestrator nonlinear junction test for
+the regional PN case.
+
+For STI with the prepared finite-metal input directory and h5py, run
+`python tests/regression/check_sti_contact_roles.py --launcher build/sd-sim --inputs <inputs>`.
+It changes only a private copy, tests stale grid rejection and checks the
+rebound finite-metal deck without a breakdown sweep.
+
 ## SLOT LDMOS device regressions
 
 The [SLOT DF-ISE fixture](../../reference_tcad/slot_ldmos_sentaurus2022/ci_u2022_12/README.md)
@@ -701,8 +728,9 @@ The test makes private copies, shortens each ramp to 0.01 V and compares
 the original and renamed electrodes on the 13,881-node mesh. It checks
 the model, gate prebias, terminal currents, iterations and final fields.
 Pass `--baseline-launcher` with a compatible reference build to check
-both runs against an earlier revision. Full-voltage acceptance still
-uses the CTest cases below.
+both runs against an earlier revision. Pass `--full` to preserve both original ramps
+and check the final gate and drain voltages in each run. The independent
+reference gates remain in the CTest cases below.
 
 Configure with `VELA_ENABLE_SLOT_LDMOS_CI=ON` to register
 `slot_ldmos_bvds_sdevice`, `slot_ldmos_idvg_sdevice` and

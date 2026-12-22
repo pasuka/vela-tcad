@@ -100,6 +100,15 @@ class RecordingTests(unittest.TestCase):
             (root / "sample").mkdir(parents=True)
             capture(self.work, root / "sample", "umfpack")
 
+    def test_capture_preserves_optional_model_sources(self):
+        names = ("physics_resolution.json", "sti_ialmob_binding.json")
+        for name in names:
+            (self.work / name).write_text(json.dumps({"source": name}))
+        capture(self.work, self.root, "umfpack")
+        folder, = self.root.glob("sample_vela-*")
+        for name in names:
+            self.assertEqual((folder / name).read_bytes(), (self.work / name).read_bytes())
+
     def test_counts_each_invocation_and_requires_every_registered_case(self):
         self.assertEqual(compare(self.left, self.right, self.inventory)["sample"]["status"], "identical")
         capture(self.work, self.right / "sample", "umfpack")

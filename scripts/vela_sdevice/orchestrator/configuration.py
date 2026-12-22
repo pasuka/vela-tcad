@@ -6,6 +6,7 @@ import math
 from ..bipolar_transport import BipolarTransport
 from ..box_transport import BoxTransport, DGInterface
 from ..cmd_parser.syntax import SourceNumber
+from ..transport_controls import terminal_names
 from ..numerical_profiles import PROFILES, tri3_qf_controls
 
 
@@ -35,7 +36,7 @@ def select_transport(options, ir):
     return None
 
 
-def resolve_configuration(options, *, transport=None):
+def resolve_configuration(options, *, transport=None, ir=None):
     profile = getattr(options, "numerics_profile", None)
     path = getattr(options, "vela_config", None)
     operator = getattr(options, "coupled_operator", None)
@@ -65,6 +66,13 @@ def resolve_configuration(options, *, transport=None):
     elif profile is not None:
         source["profile"] = profile
         overrides = json.loads(PROFILES[profile], parse_float=SourceNumber)
+        # Legacy BJT/MOS profiles list canonical diagnostic names. Bind to the
+        # command before fingerprinting, without rewriting user sidecars.
+        balance = overrides.get("sweep", {}).get("diagnostics", {}).get("terminal_balance")
+        if balance and ir is not None and ir["verdict"]["accepted"]:
+            names = terminal_names(ir, len(balance["contacts"]))
+            if set(names) != set(balance["contacts"]):
+                balance["contacts"] = list(names)
     else:
         overrides = {}
 

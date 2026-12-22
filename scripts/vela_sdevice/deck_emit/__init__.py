@@ -22,6 +22,7 @@ from .bvmethods import apply_bvmethods_profile
 from .strategies import THERMIONIC, select_voltage_strategies
 from .common import DeckEmitError, StageControls, _decimal, _decision, _finite
 from .math_resolution import math_resolution
+from .physics_resolution import physics_resolution
 from .math_controls import (apply_population_linear_defect, apply_precision, apply_stage_math,
                             emit_decimal_controls, apply_population_rhs_controls, mixed_population_policy,
                             record_math_decisions, stage_controls)
@@ -1145,13 +1146,14 @@ def bind_current_start(result: StagePlanResult, stage_index: int,
     return _emit(**context)
 
 
-def write_stage_plan(out_dir: Path, result: StagePlanResult, *, math_sources=None) -> list[Path]:
+def write_stage_plan(out_dir: Path, result: StagePlanResult, *, math_sources=None, physics_defaults=None) -> list[Path]:
     """Validate before writing stage_plan, decks and mapping decisions."""
     _validate_result(result)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     documents = {"stage_plan.json": result.stage_plan, "decisions.json": result.decisions}
     if result.solve_groups:
+        documents["physics_resolution.json"] = physics_resolution(result, physics_defaults)
         documents["math_resolution.json"] = math_resolution(result, math_sources)
         documents["solve_resolution.json"] = solve_resolution(result)
     documents.update({s["deck"]: d for s, d in zip(result.stage_plan["stages"], result.decks)})

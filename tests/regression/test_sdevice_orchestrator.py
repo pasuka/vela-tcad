@@ -342,6 +342,14 @@ class OrchestratorTests(unittest.TestCase):
         solver = json.loads((self.work / "simulation_stage01.json").read_text())["solver"]
         self.assertEqual(solver["method"], "newton")
         left, right = solver["region_physics"]
+        manifest = json.loads((self.work / "run_manifest.json").read_bytes())
+        trace = json.loads((self.work / manifest["physics_resolution"]).read_bytes())
+        self.assertEqual(trace["schema"], "vela.physics_resolution.v1")
+        self.assertEqual(trace["stages"][1]["solver"]["mobility"], solver["mobility"])
+        regions = trace["stages"][1]["regions"]
+        self.assertEqual([r["name"] for r in regions], ["left", "right"])
+        self.assertEqual([r["effective"]["recombination"] for r in regions], [["srh"], ["auger"]])
+        self.assertTrue(any(row["par_inputs"] for row in regions))
         self.assertEqual([left["name"], right["name"]], ["left", "right"])
         self.assertEqual([left["recombination"], right["recombination"]], [["srh"], ["auger"]])
         self.assertEqual([left["mun_cm2_V_s"], right["mun_cm2_V_s"]], [1000, 500])
@@ -1111,8 +1119,17 @@ raise SystemExit(code)
         self.assert_exit(5, self.call(mode="fail"))
         report = json.loads((self.work / "fail_report.json").read_text())
         self.assertEqual(report["math_resolution"], run["math_resolution"])
+        self.assertEqual(report["physics_resolution"], run["physics_resolution"])
         self.assertEqual(report["deck"], trace["stages"][0]["deck"])
         self.assertNotIn("newton_attempt", report)
+
+        bindings = ("sti_ialmob_binding.json", "slot_ialmob_binding.json")
+        for name in bindings:
+            (self.work / name).write_text("{}")
+        self.cmd.write_text("Invalid {")
+        self.assertNotEqual(self.call(str(self.cmd), "--check").returncode, 0)
+        for name in (run["physics_resolution"], *bindings):
+            self.assertFalse((self.work / name).exists())
 
     def test_newton_failure_context_uses_current_matching_rows_only(self):
         from vela_sdevice.orchestrator.newton_report import attempt_summary, history_stamp

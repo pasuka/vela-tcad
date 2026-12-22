@@ -7,6 +7,8 @@ import json
 
 from sentaurus_parameter_ir import parse_parameter_ir
 
+from ..transport_controls import bind_terminal_roles
+from .support import RunError
 from .slot_ialmob import _blocks, _require, ialmob_family_coefficients
 
 _MODELS = {
@@ -22,6 +24,34 @@ _NATIVE_MODELS = {
     "EffectiveIntrinsicDensity": [{"name": "OldSlotboom"}],
     "Recombination": [{"name": "SRH", "args": [{"name": "DopingDependence"}]}, {"name": "Avalanche"}],
 }
+
+
+def sti_terminal_roles(ir, profile):
+    required = ("drain", "source", "gate", "substrate", "Psub")
+    mapping = profile.get("terminal_roles", {key: key for key in required})
+    try:
+        roles = bind_terminal_roles(ir, required, mapping)
+    except ValueError as error:
+        raise RunError("E407", str(error)) from error
+    drain = roles["drain"]
+    contacts = {e["name"]: e for e in ir["electrodes"]}
+    _require(all(e["voltage_V"] == 0 for e in contacts.values()) and
+             contacts[drain]["attributes"] == {"resist_ohm_um": 1e12} and
+             all(not e["attributes"] for name, e in contacts.items() if name != drain),
+             "STI BV requires the audited electrodes and drain series resistance")
+    stages = [stage for stage in ir["stages"] if stage["kind"] == "sweep"]
+    _require(len(stages) == 1 and stages[0].get("goal", {}).get("contact") == drain and
+             not stages[0].get("additional_goals") and
+             stages[0]["goal"].get("voltage_V", 0) > 0, "STI BV requires one positive drain voltage sweep")
+    return roles
+
+
+def validate_sti_terminals(binding, mesh):
+    """Verify the role map on the projected device, after metal reduction."""
+    adjacency = {contact["name"]: set(contact["adjacent_materials"]) for contact in mesh["contacts"]}
+    for role, name in binding["terminal_roles"].items():
+        expected = {"SiO2"} if role == "gate" else {"Si"}
+        _require(adjacency.get(name) == expected, f"STI {role} does not match projected terminal {name}")
 
 
 def bind_sti_ialmob(ir, cmd, profile):
@@ -40,15 +70,7 @@ def bind_sti_ialmob(ir, cmd, profile):
     _require(math.get("arithmetic_precision") == "extended80" and
              math.get("avalanche_density_grad_qf") is True and math.get("element_volume_avalanche") is True and math["aval_derivatives"],
              "STI IALMob requires ExtendedPrecision, AvalDensGradQF and ElementVolumeAvalanche")
-    contacts = {e["name"]: e for e in ir["electrodes"]}
-    _require(set(contacts) == {"drain", "source", "gate", "substrate", "Psub"} and
-             all(e["voltage_V"] == 0 for e in contacts.values()) and
-             contacts["drain"]["attributes"] == {"resist_ohm_um": 1e12} and
-             all(not e["attributes"] for name, e in contacts.items() if name != "drain"),
-             "STI BV requires the audited electrodes and drain series resistance")
-    stages = [stage for stage in ir["stages"] if stage["kind"] == "sweep"]
-    _require(len(stages) == 1 and stages[0].get("goal", {}).get("contact") == "drain" and
-             stages[0]["goal"].get("voltage_V", 0) > 0, "STI BV requires one positive drain voltage sweep")
+    roles = sti_terminal_roles(ir, profile)
     paths = {key: (cmd.parent / ir["files"][key]["resolved"]).resolve(strict=True)
              for key in ("grid", "parameter")}
     for key, path in paths.items():
@@ -76,7 +98,7 @@ def bind_sti_ialmob(ir, cmd, profile):
         high[f"{carrier}_saturation_velocity_cm_s"] = hfs["vsat0"][i]
     ial = {
         "geometry_file": str(paths["geometry"]), "avalanche_geometry_file": str(paths["avalanche"]),
-        "effective_electrodes": ["drain", "source", "Psub", "substrate"],
+        "effective_electrodes": [roles[key] for key in ("drain", "source", "Psub", "substrate")],
         "crystal_x": profile["crystal_x"], "crystal_y": profile["crystal_y"],
         "reference_density_cm3": 0, "high_field": True,
         "decimal_coefficients": {"high_field": high},
@@ -93,6 +115,7 @@ def bind_sti_ialmob(ir, cmd, profile):
     qualified["errors"] = []
     qualified["verdict"] = {"accepted": True, "exit_code": 0, "fatal_ids": []}
     return qualified, {
+        "terminal_roles": roles,
         "mobility": {"model": "ialmob", "high_field_driving_force": "quasi_fermi_gradient",
                      "doping_concentration_basis": "total_impurity", "ialmob": ial, **{key: float(value) for key, value in high.items()}},
         "counts": [transport["node_count"], transport["cell_count"]],

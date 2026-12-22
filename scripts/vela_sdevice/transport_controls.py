@@ -2,6 +2,22 @@
 from copy import deepcopy
 
 
+def terminal_names(ir, count):
+    """Preserve declaration order, rejecting missing or ambiguous terminal bindings."""
+    names = tuple(e["name"] for e in ir["electrodes"])
+    if len(names) != count or len(set(names)) != count or not all(names):
+        raise ValueError(f"Expected {count} distinct electrodes")
+    return names
+
+
+def bind_terminal_roles(ir, roles, mapping):
+    """Bind an audited role set explicitly. Never guess among equivalent Si ports."""
+    names = terminal_names(ir, len(roles))
+    if set(mapping) != set(roles) or set(mapping.values()) != set(names):
+        raise ValueError("Terminal roles must map one-to-one onto the declared electrodes")
+    return {role: mapping[role] for role in roles}
+
+
 def polysilicon_gate(mesh, electrodes):
     """Resolve one poly gate and three Si terminals, ignoring passive dielectric boundaries."""
     names = set(electrodes)
@@ -53,8 +69,8 @@ def transport_contacts(ir, count):
     if not ir or not ir["verdict"]["accepted"]:
         raise ValueError("Transport selection requires an accepted CMD")
     electrodes = ir["electrodes"]
-    names = tuple(e["name"] for e in electrodes)
-    if len(names) != count or len(set(names)) != count or any(e["attributes"] for e in electrodes):
+    names = terminal_names(ir, count)
+    if any(e["attributes"] for e in electrodes):
         raise ValueError(f"Expected {count} distinct ideal contacts without contact overrides")
     math = ir["math"]
     if (math.get("arithmetic_precision", "double") != "double" or not math["rel_err_control"]

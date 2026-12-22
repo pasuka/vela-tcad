@@ -79,3 +79,22 @@ def bind_physics(physics, regions):
     if missing:
         raise ValueError("Nonuniform bulk Physics, uncovered silicon regions: " + ", ".join(sorted(missing)))
     return bindings
+
+
+def apply_intrinsic_density_default(ir, *, slot_phumob):
+    """Resolve before material projection. NoFermi alone only modifies the correction."""
+    if not slot_phumob:
+        return {}
+    effective = ir["physics"]["effective"]
+    selectors = {entry["key"] for entry in effective
+                 if entry["key"].startswith("EffectiveIntrinsicDensity.")}
+    if selectors - {"EffectiveIntrinsicDensity.NoFermi"}:
+        return {}
+    effective.append({
+        "key": "EffectiveIntrinsicDensity.BennettWilson",
+        "parameters": {},
+        "status": "supported",
+        "vela": "solver.bandgap_narrowing=bennett_wilson",
+    })
+    effective.sort(key=lambda entry: entry["key"])
+    return {"EffectiveIntrinsicDensity.BennettWilson": "slot_phumob_default"}

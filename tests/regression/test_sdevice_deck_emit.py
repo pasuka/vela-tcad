@@ -24,8 +24,9 @@ from vela_sdevice import schema_validator as sv
 from vela_sdevice.orchestrator.configuration import PROFILES, resolve_configuration
 from vela_sdevice.orchestrator.pn2d_obtuse import allow_obtuse_reference
 from vela_sdevice.deck_emit.strategies import select_voltage_strategies
+from vela_sdevice.physics_selection import apply_intrinsic_density_default
 from vela_sdevice.orchestrator import (
-    _apply_slot_idvd_bgn_default, _is_slot_idvd_profile, _slot_idvd_ohmic_polarity,
+    _is_slot_idvd_profile, _slot_idvd_ohmic_polarity,
 )
 from vela_sdevice.orchestrator.slot_ialmob import ialmob_family_coefficients
 from vela_sdevice.orchestrator.support import RunError
@@ -190,6 +191,43 @@ class InterfaceTests(unittest.TestCase):
 
 
 class SectionBoundaryTests(unittest.TestCase):
+    def test_sti_binding_is_bijective_and_preserves_the_audited_load(self):
+        from vela_sdevice.orchestrator.sti_ialmob import sti_terminal_roles, validate_sti_terminals
+
+        roles = {"source": "s", "gate": "g", "drain": "out", "substrate": "b", "Psub": "pb"}
+        ir = {"electrodes": [{"name": name, "voltage_V": 0,
+                              "attributes": {"resist_ohm_um": 1e12} if name == "out" else {}}
+                             for name in reversed(list(roles.values()))],
+              "stages": [{"kind": "sweep", "goal": {"contact": "out", "voltage_V": 150}}]}
+        profile = {"terminal_roles": roles}
+        self.assertEqual(sti_terminal_roles(ir, profile), roles)
+        mesh = {"contacts": [{"name": n, "adjacent_materials": ["SiO2" if n == "g" else "Si"]}
+                             for n in roles.values()]}
+        validate_sti_terminals(profile, mesh)
+        with self.assertRaisesRegex(RunError, "projected terminal"):
+            validate_sti_terminals({"terminal_roles": dict(roles, gate="s", source="g")}, mesh)
+        for bad in ({}, {"terminal_roles": dict(roles, gate="s")},
+                    {"terminal_roles": dict(roles, source="out", drain="s")}):
+            with self.assertRaisesRegex(RunError, "E407"):
+                sti_terminal_roles(ir, bad)
+        ir["stages"][0]["additional_goals"] = [{"contact": "s", "voltage_V": 1}]
+        with self.assertRaisesRegex(RunError, "E407"):
+            sti_terminal_roles(ir, profile)
+
+    def test_legacy_balance_profiles_bind_actual_contacts_before_fingerprinting(self):
+        for profile, names in (("bjt-m0-v1", ["low", "drive", "probe"]),
+                               ("transport-idvd-v1", ["g", "s", "b", "d"])):
+            options = SimpleNamespace(numerics_profile=profile)
+            ir = {"verdict": {"accepted": True}, "electrodes": [{"name": n} for n in names]}
+            _, original, _ = resolve_configuration(options)
+            data, updated, _ = resolve_configuration(options, ir=ir)
+            self.assertEqual(data["sweep"]["diagnostics"]["terminal_balance"]["contacts"], names)
+            self.assertNotEqual(updated["effective_sha256"], original["effective_sha256"])
+            self.assertEqual(resolve_configuration(options)[1], original)
+            ir["electrodes"][-1]["name"] = names[0]
+            with self.assertRaisesRegex(ValueError, "distinct"):
+                resolve_configuration(options, ir=ir)
+
     def test_material_and_region_models_use_the_same_si_operator(self):
         source = (REPO / "reference_tcad/singledevice_sentaurus2018/ci_u2022_12/singledevice_idvg.cmd").read_text()
         from vela_sdevice.box_transport import BoxTransport, DGInterface
@@ -1059,7 +1097,8 @@ Solve { Coupled { Poisson Electron Hole } }
         explicit = deepcopy(ir)
         explicit["physics"]["effective"].append(
             {"key": "EffectiveIntrinsicDensity.NoBandGapNarrowing"})
-        self.assertFalse(_apply_slot_idvd_bgn_default(explicit))
+        self.assertFalse(apply_intrinsic_density_default(explicit, slot_phumob=True))
+        self.assertFalse(apply_intrinsic_density_default(ir, slot_phumob=False))
         self.assertFalse(_is_slot_idvd_profile(ir, {"materials": ["Si"]}))
         self.assertTrue(_is_slot_idvd_profile(ir, mesh))
         idsat = deepcopy(ir)
@@ -1081,8 +1120,8 @@ Solve { Coupled { Poisson Electron Hole } }
             for stage in renamed.get("stages", []):
                 stage["goal"]["contact"] = aliases[stage["goal"]["contact"]]
             self.assertTrue(_is_slot_idvd_profile(renamed, renamed_mesh))
-            self.assertTrue(_apply_slot_idvd_bgn_default(renamed))
-            self.assertFalse(_apply_slot_idvd_bgn_default(renamed))
+            self.assertTrue(apply_intrinsic_density_default(renamed, slot_phumob=True))
+            self.assertFalse(apply_intrinsic_density_default(renamed, slot_phumob=True))
             self.assertFalse(_is_slot_idvd_profile(renamed, mesh))
             for layers in (["PolySilicon"], ["Si", "PolySilicon"], []):
                 ambiguous = deepcopy(renamed_mesh)
@@ -1092,11 +1131,11 @@ Solve { Coupled { Poisson Electron Hole } }
         self.assertFalse(_is_slot_idvd_profile(idsat, mesh))
         no_fermi_correction = deepcopy(ir)
         no_fermi_correction["physics"]["effective"].append({"key": "EffectiveIntrinsicDensity.NoFermi"})
-        self.assertTrue(_apply_slot_idvd_bgn_default(no_fermi_correction))
+        self.assertTrue(apply_intrinsic_density_default(no_fermi_correction, slot_phumob=True))
         self.assertIn("NoFermi", active_models_from_ir(no_fermi_correction))
-        self.assertTrue(_apply_slot_idvd_bgn_default(ir))
+        self.assertTrue(apply_intrinsic_density_default(ir, slot_phumob=True))
         self.assertIn("BennettWilson", active_models_from_ir(ir))
-        self.assertFalse(_apply_slot_idvd_bgn_default(ir))
+        self.assertFalse(apply_intrinsic_density_default(ir, slot_phumob=True))
 
     def test_slot_extended80_idvd_uses_concentration_stages(self):
         ir = parse_cmd_text("""
@@ -1128,7 +1167,7 @@ Solve {
         mesh["angles"].update(obtuse_element_count=1, obtuse_fraction=0.5, max_deg=110)
         mesh["qualification"]["non_obtuse"] = False
         self.assertTrue(_is_slot_idvd_profile(ir, mesh))
-        self.assertTrue(_apply_slot_idvd_bgn_default(ir))
+        defaults = apply_intrinsic_density_default(ir, slot_phumob=True)
         # The stage contract is independent of material-library coverage in this fixture.
         report = {"schema": "vela.sdevice_materials_report.v1", "temperature_K": 300,
                   "solver_parameters": [{
@@ -1138,6 +1177,13 @@ Solve {
                   }], "slot_idvd_population_coordinates": True}
         result = emit(ir, mesh_qualification=mesh, materials_report=report)
         self.assertEqual(len(result.decks), 4)
+        from vela_sdevice.deck_emit.physics_resolution import physics_resolution
+        trace = physics_resolution(result, defaults)
+        origins = {item["key"]: item["origin"] for item in trace["models"]}
+        self.assertEqual(origins["EffectiveIntrinsicDensity.BennettWilson"], "slot_phumob_default")
+        self.assertEqual(origins["Mobility.PhuMob"], "cmd")
+        self.assertEqual(trace["terminal_roles"], {"gate": "gate"})
+        self.assertEqual([row["projection"] for row in trace["stages"]], ["slot_phumob"] * 4)
         for deck in result.decks:
             solver = deck["solver"]
             self.assertEqual(solver["state_variables"], "potential_density")

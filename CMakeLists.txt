@@ -2398,6 +2398,16 @@ unset(_vela_transportmodels_idvg_default)
 option(VELA_ENABLE_TRANSPORTMODELS_DG_IDVD_CI "Register the TransportModels DG Id-Vd sd-sim qualification test" OFF)
 option(VELA_ENABLE_TRANSPORTMODELS_DG_IDVG_CI "Register the TransportModels DG Id-Vg sd-sim qualification test" OFF)
 option(VELA_ENABLE_SINGLEDEVICE_IDVG_CI "Register the SingleDevice linear and saturation DG Id-Vg sd-sim qualification test" OFF)
+# Check both spellings without repeating the long numerical sweeps in CI.
+function(vela_add_sdevice_rename_check case_name)
+    set(_test "sdevice_rename_${case_name}")
+    add_test(NAME ${_test}
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/regression/check_sdevice_renaming.py"
+            --launcher $<TARGET_FILE:sd-sim> --case ${case_name} --check)
+    set_tests_properties(${_test} PROPERTIES LABELS "sdevice;contact-roles" TIMEOUT 300)
+    vela_set_windows_msys2_test_path(${_test})
+endfunction()
+
 set(_reference_u2022_cases)
 if(VELA_ENABLE_REFERENCE_U2022_CI)
     list(APPEND _reference_u2022_cases gate_contacts schottky_iv schottky_bank_rose schottky_bgn_partition bjt_m0 bjt_m1)
@@ -2431,6 +2441,9 @@ if(_reference_u2022_cases)
     # Published VTUs for these measured cases saved less than 20% in binary.
     set(_reference_u2022_ascii_cases gate_contacts schottky_iv schottky_bank_rose schottky_bgn_partition bjt_m1)
     foreach(_case IN LISTS _reference_u2022_cases)
+        if(_case MATCHES "^(bjt_m0|bjtcurrentbc|transportmodels_idvd)$")
+            vela_add_sdevice_rename_check(${_case})
+        endif()
         set(_reference_u2022_solver pardiso_mkl)
         if(_case STREQUAL "gate_contacts" OR _case MATCHES "^schottky_")
             set(_reference_u2022_solver ${_reference_u2022_schottky_solver})
@@ -2635,6 +2648,7 @@ if(VELA_ENABLE_TRENCHGATE_IGBT_CI OR VELA_ENABLE_TRENCHGATE_IGBT_IV_CI)
         list(PREPEND _igbt_cases bv)
     endif()
     foreach(_igbt_case IN LISTS _igbt_cases)
+        vela_add_sdevice_rename_check(igbt_${_igbt_case})
         set(_igbt_test trenchgate_igbt_${_igbt_case}_sdevice)
         add_test(NAME ${_igbt_test}
             COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_trenchgate_igbt_ci.py"

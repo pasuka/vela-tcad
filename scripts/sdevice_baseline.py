@@ -34,7 +34,8 @@ def capture(work, destination, backend, *, environment=None):
     for name in ("run_manifest.json", "stage_plan.json", "decisions.json", "mesh_qualification.json"):
         shutil.copyfile(work / name, target / name)
     for name in ("mesh.json", "materials.json", "doping.csv", "execution_ir.json",
-                 "math_resolution.json", "slot_ialmob_binding.json"):
+                 "physics_resolution.json", "math_resolution.json", "slot_ialmob_binding.json",
+                 "sti_ialmob_binding.json"):
         if (work / name).is_file():
             shutil.copyfile(work / name, target / name)
     result = {

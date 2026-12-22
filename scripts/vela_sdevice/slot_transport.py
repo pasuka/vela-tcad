@@ -102,20 +102,3 @@ def _is_slot_idvd_profile(ir, mesh):
              and goals[1]["contact"] == gate
              and all("voltage_V" in goal for goal in goals))
     return "Recombination.Avalanche" in keys or idsat
-
-
-def _apply_slot_idvd_bgn_default(ir):
-    """Resolve the native SLOT IdVd default before PAR projection and deck emission."""
-    effective = ir["physics"]["effective"]
-    selectors = {entry["key"] for entry in effective
-                 if entry["key"].startswith("EffectiveIntrinsicDensity.")}
-    if selectors - {"EffectiveIntrinsicDensity.NoFermi"}:
-        return False
-    effective.append({
-        "key": "EffectiveIntrinsicDensity.BennettWilson",
-        "parameters": {},
-        "status": "supported",
-        "vela": "solver.bandgap_narrowing=bennett_wilson",
-    })
-    effective.sort(key=lambda entry: entry["key"])
-    return True

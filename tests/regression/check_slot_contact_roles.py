@@ -21,14 +21,14 @@ from vela_sdevice.vtu import read_numeric_array
 ALIASES = {"gate": "control", "drain": "out", "source": "gate", "substrate": "body"}
 
 
-def prepare(root, source, cmd_name, names):
+def prepare(root, source, cmd_name, names, *, full=False):
     shutil.copytree(source, root)
     cmd = root / cmd_name
     for path in (cmd, root / "mesh/slot_msh.grd", root / "mesh/slot_msh.dat"):
         text = path.read_text()
         if names:
             text = re.sub(r'"([^"]+)"', lambda m: '"' + names.get(m[1], m[1]) + '"', text)
-        if path == cmd:
+        if path == cmd and not full:
             # Keep both ramps, the inter-stage save/load and the physical models.
             text = re.sub(r'(?i)((?:initial|max)step\s*=\s*)[.\dEe+-]+', r'\g<1>0.5', text)
             text, n = re.subn(r'(?i)(goal\s*\{\s*name\s*=\s*"[^"]+"\s*voltage\s*=\s*)[.\dEe+-]+',
@@ -39,11 +39,11 @@ def prepare(root, source, cmd_name, names):
     return cmd.rename(root / "renamed.cmd") if names else cmd
 
 
-def run(launcher, inputs, case, names):
+def run(launcher, inputs, case, names, *, full=False):
     cmd_name = "run.cmd" if case == "idvd" else "idsat.cmd"
     with TemporaryDirectory(prefix="slot-roles-") as tmp:
         root = Path(tmp) / "case"
-        cmd = prepare(root, inputs, cmd_name, names)
+        cmd = prepare(root, inputs, cmd_name, names, full=full)
         subprocess.run([launcher, "--threads", "1", "--exit-on-failure", "--keep-intermediate",
                         "--log-level", "debug", "--default-par", "defaults.par", cmd.name],
                        cwd=root, check=True)
@@ -53,6 +53,11 @@ def run(launcher, inputs, case, names):
         if (manifest.get("bandgap_narrowing_default") != "bennett_wilson" or len(stages) != 4
                 or len(manifest["stages"]) != 4 or not all(s["goal_reached"] for s in manifest["stages"])):
             raise ValueError("Missing default BGN or incomplete SLOT sweep")
+        if full:
+            final = manifest["stages"][-1]["reached_voltages_V"]
+            for name, expected in (("gate", 5), ("drain", 60 if case == "idvd" else 20)):
+                if final[names.get(name, name)] != expected:
+                    raise ValueError(f"Unexpected full sweep endpoint for {name}: {final}")
         seeds = [v for log in root.glob("*.log") for v in re.findall(
             r'"gate_prebias_equilibrium_seed":\s*(true|false)', log.read_text(errors="replace"))]
         if not seeds or ("true" in seeds) != (case == "idvd"):
@@ -92,11 +97,12 @@ def main():
     parser.add_argument("--launcher", type=Path, required=True)
     parser.add_argument("--baseline-launcher", type=Path)
     parser.add_argument("--case", choices=("idsat", "idvd"), required=True)
+    parser.add_argument("--full", action="store_true", help="Keep original bias targets and step controls")
     args = parser.parse_args()
     launcher = args.launcher.resolve()
-    baseline = run((args.baseline_launcher or launcher).resolve(), args.inputs, args.case, {})
+    baseline = run((args.baseline_launcher or launcher).resolve(), args.inputs, args.case, {}, full=args.full)
     for names in ([{}, ALIASES] if args.baseline_launcher else [ALIASES]):
-        current = run(launcher, args.inputs, args.case, names)
+        current = run(launcher, args.inputs, args.case, names, full=args.full)
         for key in baseline:
             if baseline[key] != current[key]:
                 raise ValueError(f"{args.case} mismatch in {key}")

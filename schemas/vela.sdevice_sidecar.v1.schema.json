@@ -41,6 +41,17 @@
       "required": ["grid_sha256", "parameter_sha256", "geometry", "avalanche", "couples",
                    "couple_count", "crystal_x", "crystal_y"],
       "properties": {
+        "terminal_roles": {
+          "type": "object", "additionalProperties": false,
+          "required": ["drain", "source", "gate", "substrate", "Psub"],
+          "properties": {
+            "drain": {"type": "string", "minLength": 1},
+            "source": {"type": "string", "minLength": 1},
+            "gate": {"type": "string", "minLength": 1},
+            "substrate": {"type": "string", "minLength": 1},
+            "Psub": {"type": "string", "minLength": 1}
+          }
+        },
         "grid_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
         "parameter_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
         "geometry": {"type": "string", "minLength": 1},
