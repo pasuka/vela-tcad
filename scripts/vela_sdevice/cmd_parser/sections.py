@@ -796,7 +796,11 @@ def parse_plot_block(block: Block, ctx: ParseContext) -> dict:
         name, component = token.value, "scalar"
         if "/" in token.value:
             name, suffix = token.value.split("/", 1)
-            component = {"vector": "vector", "element": "element"}.get(suffix.lower(), "scalar")
+            if not name or suffix.lower() not in ("vector", "element"):
+                ctx.warn("W104", token.line, section, token.value, name=token.value)
+                fields.append({"name": token.value, "data_name": None, "component": "scalar", "line": token.line})
+                continue
+            component = suffix.lower()
         data_name = plot_data_name(name)
         if data_name is None:
             ctx.warn("W104", token.line, section, token.value, name=name)
@@ -837,7 +841,7 @@ def parse_current_plot_block(block: Block, ctx: ParseContext) -> dict:
 # --- Math ----------------------------------------------------------------------------
 
 _MATH_RECORDED = {
-    "method", "submethod", "cnormprint", "wallclock", "numberofsolverthreads",
+    "method", "submethod", "cnormprint",
     "autocnpminstepfactor", "autonpminstepfactor", "newtonplot",
 }
 
@@ -870,10 +874,10 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict, sources=None) 
                 sources.append({"line": key.line, "keyword": name,
                                 "text": ctx.source.slice(key.start, last.end)})
             if base in {"iterations", "digits", "notdamped", "linesearchdamping", "rhsmin",
-                        "numberofthreads", "number_of_threads"}:
+                        "numberofthreads", "number_of_threads", "numberofsolverthreads", "number_of_solver_threads"}:
                 if value is None or group is not None or negated:
                     raise SyntaxIssue(f"{name} requires one numeric assignment", key.line, text)
-            if base in {"relerrcontrol", "derivatives", "avalderivatives", "exitonfailure"}:
+            if base in {"relerrcontrol", "derivatives", "avalderivatives", "exitonfailure", "wallclock"}:
                 if value is not None or group is not None:
                     raise SyntaxIssue(f"{name} does not take arguments", key.line, text)
             if base == "iterations":
@@ -987,6 +991,19 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict, sources=None) 
                 _parse_break_criteria(group or [], ctx, math, key.line)
             elif base == "exitonfailure":
                 math["exit_on_failure"] = not negated
+            elif base == "wallclock":
+                math["wall_clock"] = not negated
+            elif base in ("numberofsolverthreads", "number_of_solver_threads"):
+                count = parse_int(value, "NumberOfSolverThreads")
+                if count < 1:
+                    raise SyntaxIssue("NumberOfSolverThreads must be positive", key.line, text)
+                if count in (1, 2, 4):
+                    math["number_of_solver_threads"] = count
+                else:
+                    math.pop("number_of_solver_threads", None)
+                    math["ignored"].append({"keyword": name, "value": value.value,
+                                            "line": key.line, "finding_id": "W102"})
+                    ctx.warn("W102", key.line, section, text, kw=name)
             elif base in ("numberofthreads", "number_of_threads"):
                 count = parse_int(value, "NumberOfThreads")
                 if count < 1:

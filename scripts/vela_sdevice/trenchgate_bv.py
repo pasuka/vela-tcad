@@ -4,6 +4,7 @@ import json
 import math
 import os
 import subprocess
+import time
 from hashlib import sha256
 
 
@@ -209,6 +210,7 @@ def run_profile(run, runner, schedule):
         run.stage = i
         log = path.with_suffix(".stdout")
         run.log("STAGE", f"Starting extended80 {path.name}")
+        started = time.perf_counter()
         with log.open("w") as handle:
             run.proc = subprocess.Popen([*runner, "--config", path.name], cwd=work, stdout=handle,
                                         stderr=subprocess.STDOUT,
@@ -221,6 +223,7 @@ def run_profile(run, runner, schedule):
                     run.proc.wait(timeout=1)
                 except subprocess.TimeoutExpired:
                     continue
+        elapsed = time.perf_counter() - started
         if run.proc.returncode:
             raise ValueError(f"{path.name} failed: {log.read_text()[-800:]}")
         result = json.loads(log.read_text().splitlines()[-1])
@@ -236,5 +239,8 @@ def run_profile(run, runner, schedule):
         run.manifest["stages"].append(dict(index=i, deck=path.name, runner_exit_code=0,
             accepted_points=result["accepted_points"], reported_arithmetic_precision="extended80",
             accepted_extended80_state=state))
+        if run.ir["math"].get("wall_clock"):
+            run.manifest["stages"][-1]["wall_time_s"] = elapsed
+            run.log("STAGE", f"Stage {i} wall_time_s={elapsed}")
     if abs(float(state["currents_A_per_um"]["drain"])) < sweep["breakdown"]["current_abs_A_per_um"]:
         raise ValueError("Drain current criterion not reached")

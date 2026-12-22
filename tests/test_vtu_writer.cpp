@@ -283,6 +283,7 @@ TEST_CASE("TDR field catalogue lists unique names with manual units", "[vtu_writ
 
     const std::map<std::string, std::pair<std::string, int>> expected = {
         {"ElectrostaticPotential", {"V", 1}},
+        {"eQuantumPotential", {"V", 1}},
         {"eQuasiFermiPotential", {"V", 1}},
         {"eDensity", {"cm^-3", 1}},
         {"DopingConcentration", {"cm^-3", 1}},
@@ -311,7 +312,10 @@ TEST_CASE("TDR field catalogue lists unique names with manual units", "[vtu_writ
         REQUIRE(spec->components == unitAndComponents.second);
     }
     REQUIRE(tdrFieldSpec("eTemperature") == nullptr);
-    REQUIRE(tdrFieldSpec("eQuantumPotential") == nullptr);
+    REQUIRE(tdrFieldSpec("hQuantumPotential") == nullptr);
+    const TdrFieldSelection cells({"ElectricField/Element"});
+    REQUIRE_FALSE(cells.wants("ElectricField"));
+    REQUIRE(cells.unavailable() == std::vector<std::string>{"ElectricField/Element"});
 }
 
 TEST_CASE("TDR field selection resolves Plot requests, vector suffixes and unavailable names",

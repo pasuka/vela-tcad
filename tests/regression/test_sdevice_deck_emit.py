@@ -2474,6 +2474,15 @@ Material="Silicon" {
         mesh["contacts"] = mesh["contacts"][1:]
         self.assert_error("E401", emit, ir, mesh_qualification=mesh, materials_report=report)
 
+    def test_explicit_plot_does_not_expand_an_empty_selection_to_all_fields(self):
+        ir = deepcopy(self.ir)
+        ir["plot"] = {"explicit": True, "fields": []}
+        self.assert_error("E407", emit, ir)
+        ir["plot"]["fields"].append(
+            {"name": "Potential", "data_name": "ElectrostaticPotential", "component": "element", "line": 1})
+        for deck in emit(ir).decks:
+            self.assertEqual(deck["sweep"]["vtk_fields"], ["ElectrostaticPotential/Element"])
+
     def test_options_default_controls_and_explicit_plot_fields(self):
         ir = deepcopy(self.ir)
         ir["plot"]["explicit"] = True

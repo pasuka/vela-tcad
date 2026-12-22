@@ -2422,6 +2422,12 @@ if(VELA_ENABLE_TRANSPORTMODELS_IDVG_CI)
     list(APPEND _reference_u2022_cases transportmodels_idvg)
 endif()
 if(VELA_ENABLE_TRANSPORTMODELS_DG_IDVD_CI)
+    add_test(NAME sdevice_quantum_plot
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/regression/check_sdevice_quantum_plot.py"
+            --launcher $<TARGET_FILE:sd-sim>)
+    set_tests_properties(sdevice_quantum_plot PROPERTIES
+        LABELS "sdevice;reference-u2022" TIMEOUT 3600 SKIP_RETURN_CODE 77)
+    vela_set_windows_msys2_test_path(sdevice_quantum_plot)
     list(APPEND _reference_u2022_cases transportmodels_dg_idvd)
 endif()
 if(VELA_ENABLE_TRANSPORTMODELS_DG_IDVG_CI)

@@ -404,6 +404,8 @@
         },
         "exit_on_failure": {"type": "boolean", "default": false},
         "number_of_threads": {"type": "integer", "minimum": 1, "default": 1},
+        "number_of_solver_threads": {"type": "integer", "enum": [1, 2, 4]},
+        "wall_clock": {"type": "boolean"},
         "ignored": {
           "type": "array",
           "description": "Recorded-and-ignored keywords (W102) and unknown keywords (W101).",

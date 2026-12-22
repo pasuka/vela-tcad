@@ -329,6 +329,7 @@ const std::vector<TdrFieldSpec>& tdrFieldCatalogue()
     // derived from (converted to the listed unit by the exporter).
     static const std::vector<TdrFieldSpec> catalogue = {
         {"ElectrostaticPotential", "Potential", "V", 1},
+        {"eQuantumPotential", "DDSolution::electronQuantumPotential", "V", 1},
         {"eQuasiFermiPotential", "ElectronQuasiFermi", "V", 1},
         {"hQuasiFermiPotential", "HoleQuasiFermi", "V", 1},
         {"eDensity", "Electrons", "cm^-3", 1},
@@ -396,11 +397,14 @@ TdrFieldSelection::TdrFieldSelection(const std::vector<std::string>& requests)
 {
     for (const std::string& request : requests) {
         const std::size_t slash = request.find('/');
-        const std::string name = request.substr(0, slash);
+        std::string name = request.substr(0, slash);
         bool vector = false;
         if (slash != std::string::npos) {
             const std::string suffix = request.substr(slash + 1);
             vector = suffix == "Vector" || suffix == "vector";
+            // Keep non-nodal requests distinct so unavailable() can report them.
+            if (!vector)
+                name = request;
         }
         if (name.empty())
             continue;

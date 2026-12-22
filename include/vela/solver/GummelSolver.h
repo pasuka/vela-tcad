@@ -337,6 +337,8 @@ struct DDSolutionVtkOptions {
     VtuSurfaceGeometryCache* surfaceGeometryCache = nullptr;
     bool boxTransport = false;
     bool averageBoxElectricField = false;
+    // Restarts can carry a quantum vector through a classical stage.
+    bool electronQuantumPotentialEnabled = false;
 };
 
 void writeDDSolutionVTK(const std::string& filename,

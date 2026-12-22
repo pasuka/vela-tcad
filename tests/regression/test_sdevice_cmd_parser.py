@@ -208,9 +208,21 @@ Solve { Quasistationary(Goal {Name="drain" Voltage=10}) {
         ir = self.findings(deck() + "Math { AvalDensGradQF() }\n")
         self.assert_fatal(ir, "E118", 17, "AvalDensGradQF()")
 
+    def test_direct_solver_threads_and_timing_are_distinct_from_assembly(self):
+        ir = self.findings(deck() + "Math { Number_Of_Solver_Threads=4 WallClock -WallClock }")
+        self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+        self.assertEqual([], sv.collect_errors(SCHEMA, ir))
+        self.assertEqual(ir["math"]["number_of_solver_threads"], 4)
+        self.assertFalse(ir["math"]["wall_clock"])
+        self.assertNotIn("W102", [w["id"] for w in ir["warnings"] if "Solver_Threads" in w["text"]])
+        unsupported = self.findings(deck() + "Math { NumberOfSolverThreads=8 }")
+        self.assertNotIn("number_of_solver_threads", unsupported["math"])
+        self.assertIn("W102", [w["id"] for w in unsupported["warnings"]])
+
     def test_math_operands_reject_invalid_values_without_exceptions(self):
         for field in ("Digits", "Digits=2.5", "Digits=-1", "Digits=16", "Digits=1e400",
                       "-Digits=5", "Iterations=0", "NumberOfThreads=-1", "RhsMin=1e400",
+                      "NumberOfSolverThreads=0", "NumberOfSolverThreads=1.5", "WallClock=1",
                       "ErrRef(Poisson)=0", "ErrRef(Electron)=-1", "ErrRef(Hole)=1e400",
                       "ErrRef(Electron Hole)=1", "ErrRef(Hole)", "RelErrControl=0",
                       "AvalDerivatives=0", "Extrapolate=0", "LineSearchDamping", "NotDamped=-2"):

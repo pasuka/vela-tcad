@@ -2182,6 +2182,10 @@ void writeDDSolutionVTK(const std::string& filename,
     }
 
     scalar("ElectrostaticPotential", toVec(sol.psi));
+    if (vtkOptions->electronQuantumPotentialEnabled && selection.wantsScalar("eQuantumPotential") &&
+        sol.electronQuantumPotential.size() == static_cast<Eigen::Index>(N) &&
+        sol.electronQuantumPotential.allFinite())
+        scalar("eQuantumPotential", toVec(sol.electronQuantumPotential));
     scalar("eQuasiFermiPotential", toVec(sol.phin));
     scalar("hQuasiFermiPotential", toVec(sol.phip));
     scalar("eDensity", concentration(toVec(sol.n)));

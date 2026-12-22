@@ -4447,6 +4447,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             DDSolutionVtkOptions vtkOptions;
             vtkOptions.format = sweep.vtkFormat;
             vtkOptions.fields = sweep.vtkFields;
+            vtkOptions.electronQuantumPotentialEnabled = sweepQuantumPotential.enabled;
             vtkOptions.boxTransport = sweep.vtkBoxTransport;
             vtkOptions.averageBoxElectricField = sweep.vtkAverageBoxElectricField;
             vtkOptions.binary = sweep.vtkBinary;

@@ -41,7 +41,7 @@ SCHEMA_ID = "vela.stage_plan.v1"
 IMPLICIT_FIELDS = ("ElectrostaticPotential", "eDensity", "hDensity", "DopingConcentration")
 # src/io/VtuWriter.cpp owns the C++ catalogue (the header declares its API).
 TDR_FIELDS = (
-    "ElectrostaticPotential", "eQuasiFermiPotential", "hQuasiFermiPotential",
+    "ElectrostaticPotential", "eQuantumPotential", "eQuasiFermiPotential", "hQuasiFermiPotential",
     "eDensity", "hDensity", "DopingConcentration", "DonorConcentration",
     "AcceptorConcentration", "SpaceCharge", "ElectricField", "eCurrentDensity",
     "hCurrentDensity", "TotalCurrentDensity", "ConductionCurrentDensity",
@@ -377,7 +377,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     if mesh["angles"]["obtuse_element_count"]:
         _decision(decisions, "mesh.angles", mesh["angles"], "mesh_geometry.node_volume_policy",
                   "barycentric", "Imported obtuse elements retained with barycentric volumes")
-    fields = [f["data_name"] + ("/Vector" if f["component"] == "vector" else "")
+    suffix = {"vector": "/Vector", "element": "/Element", "scalar": ""}
+    fields = [f["data_name"] + suffix[f["component"]]
               for f in ir["plot"]["fields"] if f["data_name"] is not None]
     if not ir["plot"]["explicit"]:
         added = [name for name in IMPLICIT_FIELDS if name not in fields]
@@ -1044,6 +1045,9 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             if mesh["angles"]["obtuse_element_count"] or not mesh["qualification"]["non_obtuse"]:
                 raise DeckEmitError("E408", policy="mixed_voronoi", n=mesh["angles"]["obtuse_element_count"])
             geometry["require_non_obtuse"] = True
+        # An empty field list means "export all" to native runners.
+        if ir["plot"]["explicit"] and not deck["sweep"]["vtk_fields"]:
+            raise DeckEmitError("E407", detail="PlotExplicit requires at least one recognized Plot field")
         expected_method = "frozen_state" if kind == "load" else None
         if source["equations"] == ["Poisson"]:
             expected_method = "poisson_only"

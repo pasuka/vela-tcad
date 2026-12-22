@@ -777,7 +777,23 @@ SLOT Fermi/PhuMob 路径从四个启用电极的相邻材料识别唯一的多�
 所有中间帧。`--check` 不运行求解器，无法证明字段已写出。
 顶层 `CurrentPlot` 请求按 W105、W106 或 W118 报告，Solve 内的 `CurrentPlot(Time=...)` 保持原有采样行为。
 
-### 3.5 核对物理模型与端口绑定
+### 3.5 求解线程、阶段计时和显式字段
+
+- `Math { NumberOfSolverThreads=2 }` 对读取 `VELA_LINEAR_THREADS` 的直接法后端传递线程请求。
+  支持 1、2、4，其他正整数按 W102 记录，非正或非整数拒绝。也接受
+  `Number_Of_Solver_Threads`。已设置的非空环境变量优先。若显式 `--threads` 小于
+  CMD 请求，取不超过该上限的最大支持值。通用 `NumberOfThreads` 保持原有行为。
+  `run_manifest.json` 中的 `solver_threads` 记录请求及来源，实际并行度须查看后端。
+  TrenchGate NMOS BV 专用入口固定使用 SparseLU。
+- `Math { WallClock }` 将每个执行阶段的耗时（秒）记入运行清单的
+  `stages[].wall_time_s` 和阶段日志。包含等待求解进程和该阶段的在线输出处理。
+  `-WallClock` 关闭计时报告。`--check` 不生成求解耗时。
+- `Plot { eQuantumPotential }` 从启用了电子密度梯度模型的 DD 解读取有符号修正量（V）。
+  经典阶段或缺少有效量子态时报告字段未写出，不从重启文件补值。
+  `/Element` 请求未提供时按 W202 跳过，未知后缀按 W104 记录。
+  若 `PlotExplicit` 在覆盖处理后没有任何可识别的字段，E407 阻止空列表被解释为导出所有字段。
+
+### 3.6 核对物理模型与端口绑定
 
 `sd-sim --check` 和正式仿真生成阶段计划时，`run_manifest.json` 的
 `physics_resolution` 指向 `physics_resolution.json`。可按以下顺序检查模型来源。
@@ -817,7 +833,7 @@ SiO2，另四端必须邻接 Si。漏端仍要求 1e12 Ω·µm 串阻及单一�
 
 | 编号 | 级别 | 退出码 | 模板 | 触发 |
 | --- | --- | --- | --- | --- |
-| W102 | warning | — | `Math keyword '{kw}' is recorded and ignored (no Vela equivalent)` | `Transient=BE`、`Method`、`SubMethod`、线程数提示及诊断选项 |
+| W102 | warning | — | `Math keyword '{kw}' is recorded and ignored (no Vela equivalent)` | `Transient=BE`、`Method`、`SubMethod`、不支持的求解线程数及诊断选项 |
 | W103 | warning | — | `Coupled option '{kw}' is recorded and ignored` | `Method`、`SubMethod`、`CNormPrint` |
 | W104 | warning | — | `Plot field '{name}' is not a known data name or alias; skipped` | `Plot{}` 未识别名字 |
 | W105 | warning | — | `CurrentPlot coordinate sample '{text}' is ignored` | `CurrentPlot{ <Field>((x y)) }` |

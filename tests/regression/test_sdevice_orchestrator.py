@@ -1101,6 +1101,25 @@ raise SystemExit(code)
         self.assertEqual(len(self.calls()), 1)
         self.assertTrue((self.root / "final_des.vtu").exists())
 
+    def test_solver_threads_precedence_and_opt_in_stage_timing(self):
+        self.cmd.write_text("Math { NumberOfThreads=3 NumberOfSolverThreads=4 WallClock }\n"
+                            + self.cmd.read_text())
+        for args, override, expected, origin in (([], "", "4", "cmd"),
+                (["--threads", "3"], "", "2", "cli_cap"), ([], "1", "1", "environment")):
+            with self.subTest(origin=origin):
+                self.count.unlink(missing_ok=True)
+                self.assert_exit(0, self.call(str(self.cmd), *args, env={"VELA_LINEAR_THREADS": override}))
+                self.assertTrue(self.calls())
+                for call in self.calls():
+                    self.assertEqual((call["threads"], call["solver_threads"]), ("3", expected))
+                manifest = json.loads((self.work / "run_manifest.json").read_bytes())
+                self.assertEqual(manifest["solver_threads"]["source"], origin)
+                self.assertTrue(all(row["wall_time_s"] > 0 for row in manifest["stages"]))
+        self.cmd.write_text(self.cmd.read_text().replace("WallClock", "-WallClock"))
+        self.assert_exit(0, self.call())
+        manifest = json.loads((self.work / "run_manifest.json").read_bytes())
+        self.assertTrue(all("wall_time_s" not in row for row in manifest["stages"]))
+
     def test_final_math_report_and_failure_link(self):
         self.cmd.write_text(self.cmd.read_text() +
                             "\nMath { NumberOfThreads=3 Digits=6 RHSMin=1e-12 Extrapolate }")
@@ -1374,6 +1393,21 @@ raise SystemExit(code)
             path.write_bytes(invalid)
             with self.assertRaisesRegex(OSError, "Invalid final VTU"):
                 resolve_plot_fields(path, requests)
+
+    def test_explicit_plot_skips_cell_unknown_and_inactive_quantum_fields(self):
+        runner = os.environ.get("VELA_EXAMPLE_RUNNER")
+        if not runner or not Path(runner).is_file():
+            self.skipTest("VELA_EXAMPLE_RUNNER unavailable")
+        self.cmd.write_text("""Math { PlotExplicit }
+Plot { Potential eDensity/Element hDensity/Typo eQuantumPotential }
+""" + self.cmd.read_text().replace("Voltage=1", "Voltage=0.04"))
+        self.assert_exit(0, self.call(env={"VELA_EXAMPLE_RUNNER": runner}))
+        manifest = json.loads((self.work / "run_manifest.json").read_bytes())
+        self.assertEqual([f["status"] for f in manifest["final_plot_fields"]],
+                         ["written", "unavailable", "unknown", "unavailable"])
+        grid = ET.parse(self.root / "final_des.vtu")
+        self.assertEqual([a.get("Name") for a in grid.findall(".//PointData/DataArray")],
+                         ["ElectrostaticPotential"])
 
     def test_final_plot_reports_actual_arrays_and_isothermal_material_fields(self):
         runner = os.environ.get("VELA_EXAMPLE_RUNNER")

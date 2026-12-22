@@ -683,6 +683,15 @@ absolute residual, especially for tiny row scales. Different backends can
 have different directions on ill-conditioned systems. Validate terminal
 currents and spatial fields separately with the device regression.
 
+## Density-gradient field output
+
+With `VELA_ENABLE_TRANSPORTMODELS_DG_IDVD_CI=ON`, run
+`ctest --test-dir build -R '^sdevice_quantum_plot$' --no-tests=error --output-on-failure`.
+This uses the pinned TransportModels pp13 inputs in a private directory, PARDISO MKL
+and monolithic density-gradient coupling. It checks the explicit VTU fields,
+quantum correction unit and signed values against the accepted HDF5 state.
+Without h5py the comparison is skipped (77).
+
 ## Terminal and input renaming
 
 The enabled BJT M0, BJT current boundary, TransportModels IdVd and TrenchGate

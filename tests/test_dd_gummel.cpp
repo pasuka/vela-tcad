@@ -15,6 +15,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
@@ -372,6 +373,51 @@ TEST_CASE("GummelSolver: VTK output is written successfully", "[gummel][vtk]")
     REQUIRE(content.find("VECTORS J_p_diffusion double") != std::string::npos);
     REQUIRE(content.find("VECTORS J_p_total double") != std::string::npos);
     REQUIRE(content.find("VECTORS TotalCurrentDensityVector double") != std::string::npos);
+}
+
+TEST_CASE("VTU exposes the signed electron quantum correction only in active stages",
+          "[gummel][vtk][vtu][quantum]")
+{
+    const auto mesh = makePNMesh();
+    const auto doping = makePNDoping(mesh);
+    const MaterialDatabase materials;
+    const int count = static_cast<int>(mesh.numNodes());
+    DDSolution sol;
+    sol.psi = sol.phin = sol.phip = VectorXd::Zero(count);
+    sol.n = sol.p = VectorXd::Constant(count, 1.0e16);
+    sol.electronQuantumPotential = VectorXd::LinSpaced(count, -0.125, 0.25);
+    const GummelOutput output("quantum.vtu");
+    DDSolutionVtkOptions options;
+    options.format = "vtu";
+    options.fields = {"eQuantumPotential"};
+    std::vector<std::string> skipped;
+    options.skippedFields = &skipped;
+    const auto write = [&] {
+        skipped.clear();
+        writeDDSolutionVTK(output.path.string(), mesh, materials, doping, sol,
+                           mobilityModelConfig("constant"), {}, {}, {}, constants::T0,
+                           {}, {}, nullptr, false, &options);
+        std::ifstream stream(output.path, std::ios::binary);
+        REQUIRE(stream.is_open());
+        return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+    };
+    const std::string key = "Name=\"eQuantumPotential\"";
+    REQUIRE(write().find(key) == std::string::npos);
+    REQUIRE(skipped == options.fields);
+    options.electronQuantumPotentialEnabled = true;
+    const auto xml = write();
+    REQUIRE(skipped.empty());
+    const auto pos = xml.find(key);
+    REQUIRE(pos != std::string::npos);
+    std::istringstream values(xml.substr(xml.find('>', pos) + 1));
+    for (int i = 0; i < count; ++i) {
+        double value = 0;
+        REQUIRE(static_cast<bool>(values >> value));
+        REQUIRE(value == Catch::Approx(sol.electronQuantumPotential(i)).margin(1e-14));
+    }
+    sol.electronQuantumPotential.resize(0);
+    REQUIRE(write().find(key) == std::string::npos);
+    REQUIRE(skipped == options.fields);
 }
 
 TEST_CASE("GummelSolver: VTU geometry reuse updates fields and respects region selectors",

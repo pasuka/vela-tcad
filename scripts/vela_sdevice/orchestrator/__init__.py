@@ -533,7 +533,9 @@ class DeviceRun:
                         stage = self.result.stage_plan["stages"][index]
                         self.log("INFO", f"Current Time mapping bound to {current} A/um at stage {index}")
                     self.log("STAGE", f"Begin stage {index}: {stage['kind']}")
+                    started = time.perf_counter()
                     status, records, stderr, reported_precision = self._execute(index, runner)
+                    elapsed = time.perf_counter() - started
                     reached, voltages = self._reached(index, records)
                     stopped = self._break_reached(index, records)
                     runtime = {"index": index, "runner_exit_code": status, "goal_reached": reached,
@@ -542,6 +544,8 @@ class DeviceRun:
                                "input_stage": self.result.input_stages.get(index),
                                "requested_arithmetic_precision": precision,
                                "reported_arithmetic_precision": reported_precision}
+                    if self.ir["math"].get("wall_clock"):
+                        runtime["wall_time_s"] = elapsed
                     if records:
                         last = records[-1]
                         terminal = self.result.decks[index]["sweep"]["contact"]
@@ -793,7 +797,27 @@ class DeviceRun:
             "report": "arithmetic_input_report.json", "simulation_started": False}
         self.log("INFO", f"Extended80 input check completed for {summary}")
 
+    def _record_solver_threads(self):
+        requested = self.ir["math"].get("number_of_solver_threads")
+        if requested is None:
+            return
+        # The native direct backends accept only 1, 2 and 4. Preserve explicit
+        # environment settings, and cap a CMD request by an explicit CLI limit.
+        override = os.environ.get("VELA_LINEAR_THREADS")
+        cap = self.options.threads
+        if getattr(self.options, "trenchgate_nmos_bv", None):
+            source, value = "fixed_sparse_lu", None
+        elif override:
+            source, value = "environment", override
+        elif cap is not None and cap < requested:
+            source, value = "cli_cap", str(max(n for n in (1, 2, 4) if n <= cap))
+        else:
+            source, value = "cmd", str(requested)
+        self.manifest["solver_threads"] = {
+            "requested": requested, "source": source, "VELA_LINEAR_THREADS": value}
+
     def _write_plan(self):
+        self._record_solver_threads()
         if getattr(self.options, "trenchgate_nmos_dc", False):
             decks = self.result.decks
             if len(decks) not in (3, 5) or decks[-1]["sweep"].get("mode") != "iv":
@@ -898,6 +922,8 @@ class DeviceRun:
         env = dict(os.environ)
         for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "EIGEN_NUM_THREADS"):
             env[key] = str(self.result.stage_plan["threads"])
+        if binding := self.manifest.get("solver_threads"):
+            env["VELA_LINEAR_THREADS"] = binding["VELA_LINEAR_THREADS"]
         env["HDF5_USE_FILE_LOCKING"] = "FALSE"
         profile = "debug" if self.options.verbose else self.result.decks[index].get("runtime_log", {}).get("profile", "default")
         # Keep runner arguments ASCII. Its narrow filesystem API cannot accept
