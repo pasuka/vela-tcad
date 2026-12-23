@@ -263,6 +263,35 @@ class TdrFixtures:
 
 
 class TdrFormatSolves(TdrFixtures, unittest.TestCase):
+    def test_current_plot_srh_lifetimes_export_in_seconds(self):
+        deck = self.source / CMD
+        deck.write_text("CurrentPlot { eLifetime(Average(Semiconductor)) "
+                        "hLifetime(Minimum(Semiconductor)) }\n" + deck.read_text(encoding="utf-8"),
+                        encoding="utf-8")
+        for fmt in TDR_FORMATS:
+            with self.subTest(fmt=fmt):
+                directory = self.work / f"lifetimes-{fmt}"
+                _, _, native = self.solve(self.source / GRID, directory, output_format=fmt)
+                work, = directory.glob("*_vela")
+                report = read_json(work / "current_plot.json")
+                self.assertEqual(report["unavailable"], 0)
+                results = report["stages"][-1]["samples"][-1]["values"]
+                vtu = directory / read_json(work / "stage_plan.json")["outputs"]["final_vtu"]
+                document = ET.parse(vtu).getroot()
+                for name, result in zip(("eLifetime", "hLifetime"), results, strict=True):
+                    field, = (f for f in native["fields"] if f["name"] == name)
+                    self.assertEqual((field["unit"], field["components"]), ("s", 1))
+                    array = document.find(f".//PointData/DataArray[@Name='{name}']")
+                    values = list(read_numeric_array(array, document))
+                    self.assertEqual(field["raw_values"], values)
+                    self.assertGreater(min(values), 0)
+                    self.assertEqual(result["unit"], "s")
+                    if name == "hLifetime":
+                        self.assertEqual(result["value"], min(values))
+                    else:
+                        self.assertLessEqual(min(values) * (1 - 1e-12), result["value"])
+                        self.assertLessEqual(result["value"], max(values) * (1 + 1e-12))
+
     def test_dfise_export_preserves_contacts_after_solver_mesh_binding(self):
         directory = self.work / "bound-solve"
         self.solve(self.source / GRID, directory)

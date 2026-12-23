@@ -496,7 +496,7 @@ TDX 从 DF-ISE 生成的 TDR 可能会将掺杂单位标为 `?`。自动掺杂�
 | Math | 线程、Iterations、Extrapolate、ExitOnFailure、AvalDerivatives、已映射 BreakCriteria；解析并记录 Digits/RelErrControl/ErrRef | stage Iterations 映射 max_iter；Extrapolate 映射到扫段的 `sweep.continuation.predictor.mode`，同段的 `Quasistationary(Extrapolate ...)` 或 `-Extrapolate` 优先；Digits/RelErrControl/ErrRef 按阶段映射，见下文 Math 参数与实际判停 |
 | Solve | Poisson、初始/续接 Coupled、Quasistationary 同步电压目标或单电流目标、Save/Load、Plot/CurrentPlot Time、NewCurrentPrefix | HDF5 状态链，Current Time 在实际运行时绑定。拒绝同段混合电压与电流目标、多个电流目标及 Transient/Continuation/ACCoupled/System |
 | ABA/外接电阻/电流目标/Schottky | 解析、校验、deck 发射已有覆盖；门控成功可生成计划 | `sdevice_deck_emit` + WP12 中性网格 `--check`；除具名验收外，原生数值资格未建立 |
-| Plot | 第 3.3 节数据名、`/Vector`、VTU/PVD、ASCII 或 inline base64 binary | 不能提供的已识别字段 W202；坐标采样/积分/极值 CurrentPlot 请求 W105/W106 |
+| Plot | 第 3.3 节数据名、`/Vector`、VTU/PVD、ASCII 或 inline base64 binary | 不能提供的已识别字段 W202，顶层 CurrentPlot 空间测量见第 3.4 节 |
 | sidecar | 数值/诊断白名单，数组/标量替换，对象递归合并 | 不允许改模型、电极、目标、材料或输出名；每个覆盖键 W207；第 2.7 节 |
 | Workbench/Tcl/多器件 | 预处理指令、`@...@`、Tcl、Device/System 拒绝 | E101/E102/E103/E105；先用源工具生成预处理完成的单器件命令 |
 | 等温 IV | 接受标准温度和表面热阻形式的 `Thermode` 并记录 W116。二维定压时，全局 `Physics{AreaFactor}` 将 PLT 端口电流从 A/µm 换成 A | 有源热输运仍需相应热方程支持。非单位面积因子暂不支持串联电阻、电流控制或电流停止条件 |
@@ -775,7 +775,39 @@ SLOT Fermi/PhuMob 路径从四个启用电极的相邻材料识别唯一的多�
 末态 VTU 的数组名称、位置和分量匹配结果。状态有 `written`（匹配）、`unavailable`（无对应数组）、
 `unknown`（未识别名称）和 `no_snapshot`（无快照）。该记录只核对末态文件，不代表数值精度或
 所有中间帧。`--check` 不运行求解器，无法证明字段已写出。
-顶层 `CurrentPlot` 请求按 W105、W106 或 W118 报告，Solve 内的 `CurrentPlot(Time=...)` 保持原有采样行为。
+常规漂移扩散 VTU 还可请求 `eLifetime` 和 `hLifetime`，单位为 s。求解器按当前 SRH 模型的掺杂与温度依赖计算。
+仅当启用 SRH、没有分区复合参数且所有节点均参与输运和复合时提供节点寿命，避免将单一数值外推至绝缘区或跨区域界面。
+
+#### 顶层 CurrentPlot 空间测量
+
+```text
+CurrentPlot {
+  ElectricField/Vector((0.01 0.025))
+  AvalancheGeneration(Integrate(Semiconductor))
+  ImpactIonization(Maximum(Semiconductor Coordinates))
+  Potential(Average(Region="left"))
+  eLifetime(Minimum(Material="Silicon"))
+}
+```
+
+- 使用 Plot 字段别名和原始二维三角网格，坐标单位为 µm。点采样按三角形重心坐标插值，
+  `/Vector` 返回三个分量。标量请求对向量场使用节点模长。区域运算只支持标量。
+- 空域参数留空（如 `Average()`）表示全部单元。也可指定 `Semiconductor`、`Material="..."`
+  或 `Region="..."`。找不到匹配区域时报 E407。`Maximum` 和 `Minimum` 遍历所选单元的节点，
+  并列时选择编号最小的节点。`Coordinates` 额外记录 `node_id` 和 `point_um`。
+- `Integrate` 和 `Average` 使用分片线性场，每个三角形给三个顶点各分配三分之一面积。
+  区域边界共用 VTU 节点值。积分基于输出场，不重算方程组装时的源项。
+  体浓度和体产生率按 1 µm 深度换算为每单位宽度的 `1/um` 和 `1/(s*um)`，
+  其他场保留原单位乘 µm²，不乘端口电流的 `AreaFactor`。
+- 正常求解按 Solve 中 `CurrentPlot(Time=...)` 实际选出的 PLT 行计算。每阶段结束后原子写入
+  工作目录的 `current_plot.json`，保留原有 PLT 列。文件由 `run_manifest.json` 和
+  `output_index.json` 引用。`stages[].first_row` 是该阶段在对应电流文件中的起始行号（从 0 开始），
+  `samples[].values` 按顶层 `requests` 顺序排列。`accepted_index` 仅计接受步，
+  `point_index` 对应原始 CSV 数据行及 VTU 的 PointIndex。`--check` 只解析及绑定请求。
+- 默认补充测量所需的节点场。显式 `PlotExplicit`、sidecar 字段限制和 BVMethods 受限配置仍然生效。
+  仅支持 ASCII 或 inline binary VTU。无法提供的结果分别标记为 `frame_unavailable`、
+  `field_unavailable`、`component_unavailable`、`outside_mesh` 或 `nonfinite_field`，
+  并通过 W202 汇总。未支持的请求继续报告 W105、W106 或 W118。TrenchGate NMOS BV 专用入口跳过空间测量并报告 W118。
 
 ### 3.5 求解线程、阶段计时和显式字段
 
@@ -836,8 +868,8 @@ SiO2，另四端必须邻接 Si。漏端仍要求 1e12 Ω·µm 串阻及单一�
 | W102 | warning | — | `Math keyword '{kw}' is recorded and ignored (no Vela equivalent)` | `Transient=BE`、`Method`、`SubMethod`、不支持的求解线程数及诊断选项 |
 | W103 | warning | — | `Coupled option '{kw}' is recorded and ignored` | `Method`、`SubMethod`、`CNormPrint` |
 | W104 | warning | — | `Plot field '{name}' is not a known data name or alias; skipped` | `Plot{}` 未识别名字 |
-| W105 | warning | — | `CurrentPlot coordinate sample '{text}' is ignored` | `CurrentPlot{ <Field>((x y)) }` |
-| W106 | warning | — | `CurrentPlot integral or extremum '{text}' is ignored` | `CurrentPlot{ X(Integrate(...)) / Maximum(...) }` |
+| W105 | warning | — | `CurrentPlot coordinate sample '{text}' is ignored` | 不支持的坐标表达式，例如三维坐标 |
+| W106 | warning | — | `CurrentPlot integral or extremum '{text}' is ignored` | 不支持的区域或统计表达式 |
 | W107 | warning | — | `File keyword '{kw}' is recorded and ignored (extra output only)` | `NewtonPlot=`、`ACExtract=`、`Extraction=`、`NonLocalPlot=` 等纯附加输出 |
 | W108 | warning | — | `Plot option '{kw}' is ignored` | `-Loadable`、`DatasetsFromGrid`、`-PlotLoadable` 等 |
 | W109 | warning | — | `Keyword '{kw}' appears more than once; the last occurrence is used` | 同段重复关键字 |

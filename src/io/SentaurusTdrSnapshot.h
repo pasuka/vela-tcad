@@ -46,6 +46,7 @@ inline const Unit& findUnit(std::string_view name)
 {
     static constexpr Unit units[] = {
         {"um", "um", "micrometer", -6, {1}},
+        {"s", "s", "second", 0, {0, 1}},
         {"V", "V", "volt", 0, {2, -3, 1, -1}},
         {"cm^-3", "cm^-3", "cm^-3", 6, {-3}},
         {"V/cm", "V*cm^-1", "V*cm^-1", 2, {1, -3, 1, -1}},

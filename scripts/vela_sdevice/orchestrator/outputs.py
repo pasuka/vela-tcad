@@ -1,13 +1,15 @@
 """Publish complete accepted CSV rows and finished VTU files incrementally."""
 from __future__ import annotations
 import csv
+import json
 import math
 from pathlib import Path
 import shutil
 
-from ..output_metadata import accepted_records, vtu_metadata
+from ..current_plot import Measurements, requests
+from ..output_metadata import indexed_accepted_records, vtu_metadata
 from ..plt import rows_from_runner_csv, filter_rows, build_plt_document, write_plt_atomic, write_pvd_atomic
-from .support import RunError
+from .support import RunError, write_json
 
 
 class OutputPublisher:
@@ -25,6 +27,10 @@ class OutputPublisher:
         self.triggered_voltage_events = set()
         self.curves = {}
         self.fields = {}
+        self.measurements = None
+        entries = requests(getattr(result, "_context", {}).get("ir", {}))
+        self.current_plot = {"schema": "vela.current_plot.v1", "requests": entries,
+                             "stages": [], "unavailable": 0}
         self.accepted_index = 0
         # Explicit FilePrefix/Time names are reserved across the entire plan.
         # Additional per-accepted-point copies must never overwrite them.
@@ -56,10 +62,41 @@ class OutputPublisher:
             records = self._publish_current(index, stage, path, final=final)
             self.last_csv_key, self.last_records = key, records
         self._publish_fields(index, stage, final=final)
+        if final and index in self.curves and self.current_plot["requests"]:
+            self._publish_measurements(index)
         return self.last_records
 
+    def _publish_measurements(self, index):
+        entries = self.current_plot["requests"]
+        if self.measurements is None:
+            mesh = json.loads((self.work / "mesh.json").read_bytes())
+            self.measurements = Measurements(mesh, entries)
+        frames = {}
+        for frame in self.fields.get(index, []):
+            point = frame["point_index"]
+            if point in frames:
+                raise ValueError(f"Ambiguous CurrentPlot frame for stage {index} point {point}")
+            frames[point] = self.work / frame["source"]
+        curve = self.curves[index]
+        samples = []
+        for accepted, t in zip(curve["accepted_indices"], curve["t"], strict=True):
+            point = self.point_indices[accepted]
+            values = (self.measurements.frame(frames[point]) if point in frames else
+                      [{"status": "frame_unavailable"} for _ in entries])
+            samples.append({"accepted_index": accepted, "point_index": point, "t": t, "values": values})
+        stage = {"stage": index, "current_file": curve["file"],
+                 "first_row": curve["first_row"], "samples": samples}
+        missing = sum(v["status"] != "ok" for sample in samples for v in sample["values"])
+        report = {**self.current_plot, "stages": [*self.current_plot["stages"], stage],
+                  "unavailable": self.current_plot["unavailable"] + missing}
+        write_json(self.work / "current_plot.json", report)
+        self.current_plot = report
+
     def _publish_current(self, index, stage, csv_path, *, final):
-        records = accepted_records(csv_path)
+        indexed = indexed_accepted_records(csv_path)
+        records = [record for _, record in indexed]
+        if final:
+            self.point_indices = [i for i, _ in indexed]
         if records:
             # Give WP8 a stable snapshot of complete rows. Reading the live
             # CSV twice can expose a row the runner is still writing.
@@ -193,5 +230,6 @@ class OutputPublisher:
                             "curve": self.curves.get(index), "fields": frames})
         final = self.result.stage_plan["outputs"]["final_vtu"]
         return {"schema": "vela.output_index.v1", "stages": results,
+                **({"current_plot": "current_plot.json"} if self.current_plot["stages"] else {}),
                 "final_vtu": final if self.last_vtu else None,
                 "final_source": self.last_vtu.name if self.last_vtu else None}

@@ -102,7 +102,7 @@
       "golden": "bvmethods_sentaurus2018/full_physics_ablation_sdevice.findings.json",
       "compare": "findings",
       "expected_exit_code": 1,
-      "coverage": ["unknown Physics tokens -> E107", "Set(mode current) + Goal{Current=} accepted", "CurrentPlot integral ignored -> W106"],
+      "coverage": ["unknown Physics tokens -> E107", "Set(mode current) + Goal{Current=} accepted", "CurrentPlot semiconductor integral recognized"],
       "reference_artifacts": "none (template never run); materialisation deferred"
     },
     {

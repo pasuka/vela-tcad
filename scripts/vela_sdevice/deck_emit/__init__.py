@@ -15,6 +15,7 @@ import re
 from .. import schema_validator as sv
 from ..cmd_parser.solve import active_bank_rose_threshold
 from ..cmd_parser.syntax import SourceNumber
+from ..current_plot import matching_regions, requests as current_plot_requests
 from ..physics_selection import bind_physics
 from .regional import apply_regional_physics, regional_report, validate_regional_stage
 from ..resources import resource_root
@@ -45,7 +46,7 @@ TDR_FIELDS = (
     "eDensity", "hDensity", "DopingConcentration", "DonorConcentration",
     "AcceptorConcentration", "SpaceCharge", "ElectricField", "eCurrentDensity",
     "hCurrentDensity", "TotalCurrentDensity", "ConductionCurrentDensity",
-    "eMobility", "hMobility", "eVelocity", "hVelocity", "srhRecombination",
+    "eMobility", "hMobility", "eVelocity", "hVelocity", "eLifetime", "hLifetime", "srhRecombination",
     "AugerRecombination", "Band2BandGeneration", "AvalancheGeneration",
     "TotalRecombination", "eAlphaAvalanche", "hAlphaAvalanche", "eIonIntegral",
     "hIonIntegral", "MeanIonIntegral", "BandGap", "BandgapNarrowing",
@@ -405,6 +406,23 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
     split_electron_initialization = strategies.split_electron
     igbt_breakdown = strategies.igbt_breakdown
     bvmethods_strategy = strategies.bvmethods
+    measurements = current_plot_requests(ir)
+    if measurements:
+        added = []
+        restricted = (ir["plot"]["explicit"] or bvmethods_strategy
+                      or (sidecar or {}).get("bvmethods_operator_profile")
+                      or "vtk_fields" in (sidecar or {}).get("sweep", {}))
+        for entry in measurements:
+            req = entry["request"]
+            if "scope" in req and not matching_regions(mesh["regions"], req):
+                raise DeckEmitError("E407", detail=f"CurrentPlot domain not found: {entry['text']}")
+            name = req["data_name"]
+            if (not restricted and name + "/Vector" not in fields
+                    and (req["component"] == "vector" or name not in fields)):
+                added.append(name + suffix[req["component"]])
+                fields.append(added[-1])
+        _decision(decisions, "CurrentPlot", measurements, "current_plot.json", added,
+                  "Evaluate spatial requests on selected current rows. Added implicit nodal fields listed here.")
     regional = apply_regional_physics(
         ir["physics"], mesh, report, solver,
         special_profile=slot_context or slot_idvd_population or bvmethods_strategy or two_terminal

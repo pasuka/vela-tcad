@@ -2474,6 +2474,20 @@ Material="Silicon" {
         mesh["contacts"] = mesh["contacts"][1:]
         self.assert_error("E401", emit, ir, mesh_qualification=mesh, materials_report=report)
 
+    def test_current_plot_validates_regions_and_respects_explicit_fields(self):
+        ir = deepcopy(self.ir)
+        req = {"data_name": "eLifetime", "component": "scalar", "operation": "average",
+               "scope": "region", "target": "missing"}
+        ir["current_plot"]["entries"] = [{"text": "eLifetime(Average(Region=bulk))", "line": 2,
+                                         "finding_id": None, "request": req}]
+        self.assert_error("E407", emit, ir)
+        req["target"] = "bulk"
+        ir["plot"] = {"explicit": False, "fields": []}
+        self.assertIn("eLifetime", emit(ir).decks[-1]["sweep"]["vtk_fields"])
+        ir["plot"] = {"explicit": True, "fields": [
+            {"name": "Potential", "data_name": "ElectrostaticPotential", "component": "scalar", "line": 1}]}
+        self.assertEqual(emit(ir).decks[-1]["sweep"]["vtk_fields"], ["ElectrostaticPotential"])
+
     def test_explicit_plot_does_not_expand_an_empty_selection_to_all_fields(self):
         ir = deepcopy(self.ir)
         ir["plot"] = {"explicit": True, "fields": []}

@@ -406,9 +406,34 @@ class NamingAndMappingTest(unittest.TestCase):
             self.assertEqual([w["id"] for w in ir["warnings"] if w["section"] == "Electrode"], expected)
             self.assertEqual(ir["electrodes"][0]["attributes"]["h_rec_velocity_cm_s"], 5e4)
 
+    def test_spatial_current_plot_multiple_blocks_and_scopes(self):
+        ir = parse_cmd_text(deck(extra="""
+CurrentPlot { ElectricField/Vector((1e-2 0.025)) AvalancheGeneration(Integrate(Semiconductor)) }
+CurrentPlot { ImpactIonization(Maximum(Semiconductor Coordinates)) Potential(Average(Region="left"))
+              eDensity(Minimum(Material="Silicon")) hDensity(Integrate()) }
+"""), path_name="plot.cmd")
+        self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+        self.assertEqual([], sv.collect_errors(SCHEMA, ir))
+        entries = ir["current_plot"]["entries"]
+        self.assertFalse(any(e["finding_id"] for e in entries))
+        req = [e["request"] for e in entries]
+        self.assertEqual([r["operation"] for r in req],
+                         ["sample", "integrate", "maximum", "average", "minimum", "integrate"])
+        self.assertEqual(req[0]["point_um"], [0.01, 0.025])
+        self.assertEqual(req[0]["component"], "vector")
+        self.assertEqual(req[2]["data_name"], "AvalancheGeneration")
+        self.assertTrue(req[2]["coordinates"])
+        self.assertEqual(req[3]["target"], "left")
+        self.assertEqual(req[4]["target"], "Silicon")
+        self.assertEqual(req[5]["scope"], "all")
+        del req[3]["target"]
+        self.assertTrue(sv.collect_errors(SCHEMA, ir))
+        bad = parse_cmd_text(deck(extra="CurrentPlot { Potential((1e999 0)) }"), path_name="bad.cmd")
+        self.assertFalse(bad["verdict"]["accepted"])
+
     def test_top_level_current_plot_diagnoses_every_ignored_request(self):
-        ir = parse_cmd_text(deck(extra="CurrentPlot { eDensity ProbeUnknown Potential((0 0)) "
-                                       "eDensity(Maximum(Semiconductor)) }"), path_name="plot.cmd")
+        ir = parse_cmd_text(deck(extra="CurrentPlot { eDensity ProbeUnknown Potential((0 0 0)) "
+                                       "eDensity(Maximum(Insulator)) }"), path_name="plot.cmd")
         self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
         expected = ["W118", "W118", "W105", "W106"]
         self.assertEqual([e["finding_id"] for e in ir["current_plot"]["entries"]], expected)

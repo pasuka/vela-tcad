@@ -347,6 +347,8 @@ const std::vector<TdrFieldSpec>& tdrFieldCatalogue()
         {"hMobility", "HoleMobilityCm2PerVs", "cm^2/(V*s)", 1},
         {"eVelocity", "ElectronMobilityCm2PerVs*ElectronImpactIonizationDrive", "cm/s", 1},
         {"hVelocity", "HoleMobilityCm2PerVs*HoleImpactIonizationDrive", "cm/s", 1},
+        {"eLifetime", "RecombinationModel::electronLifetime", "s", 1},
+        {"hLifetime", "RecombinationModel::holeLifetime", "s", 1},
         {"srhRecombination", "SRHRecombinationCm3PerS", "cm^-3*s^-1", 1},
         {"AugerRecombination", "AugerRecombinationCm3PerS", "cm^-3*s^-1", 1},
         {"Band2BandGeneration", "Band2BandGeneration", "cm^-3*s^-1", 1},

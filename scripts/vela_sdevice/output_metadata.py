@@ -50,6 +50,11 @@ def resolve_plot_fields(path, requests):
 
 
 def accepted_records(path):
+    return [record for _, record in indexed_accepted_records(path)]
+
+
+def indexed_accepted_records(path):
+    """Keep original CSV row indices for joining VTU PointIndex after rejected steps."""
     try:
         text = Path(path).read_text(encoding="utf-8-sig")
     except FileNotFoundError:
@@ -57,7 +62,7 @@ def accepted_records(path):
     # A runner may be halfway through a row. Never publish that row.
     if not text.endswith("\n"):
         text = text[:text.rfind("\n") + 1]
-    return [r for r in csv.DictReader(io.StringIO(text)) if None not in r and
+    return [(i, r) for i, r in enumerate(csv.DictReader(io.StringIO(text))) if None not in r and
             all(v is not None for v in r.values()) and r.get("converged", "1") in ("1", "true")]
 
 

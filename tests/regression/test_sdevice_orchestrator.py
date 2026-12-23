@@ -1409,6 +1409,111 @@ Plot { Potential eDensity/Element hDensity/Typo eQuantumPotential }
         self.assertEqual([a.get("Name") for a in grid.findall(".//PointData/DataArray")],
                          ["ElectrostaticPotential"])
 
+    def test_current_plot_joins_original_point_after_rejection_and_handles_missing_frame(self):
+        from vela_sdevice.orchestrator.outputs import OutputPublisher
+        stage = {"csv": "stage00.csv", "current_file": "current_des.plt",
+                 "electrode_voltages_start_V": {"a": 0.}, "electrode_voltages_goal_V": {"a": 1.},
+                 "plt_write": [0., 1.], "vtu_write": {"series": [], "per_accepted_step": False,
+                                                     "after_stage": []}}
+        req = {"operation": "sample", "component": "scalar", "point_um": [0.25, 0.25],
+               "data_name": "ElectrostaticPotential"}
+        plan = {"stages": [stage], "electrodes": [{"name": "a"}],
+                "outputs": {"plot_final_only": True, "final_vtu": "final.vtu", "pvd": "series.pvd"}}
+        result = SimpleNamespace(stage_plan=plan, decks=[{"sweep": {"contact": "a"}}],
+                                 _context={"ir": {"current_plot": {"entries": [{"request": req}]}}})
+        (self.root / "mesh.json").write_text(json.dumps({
+            "nodes": [{"x": x, "y": y} for x, y in [(0, 0), (1, 0), (0, 1)]],
+            "triangles": [{"node_ids": [0, 1, 2]}]}))
+        (self.root / stage["csv"]).write_text(
+            "bias_V,current_total_A_per_um,converged\n0,1,1\n0.8,5,0\n0.5,2,1\n1,3,1\n")
+        path = self.root / "stage00_0003.vtu"
+        path.write_text("""<VTKFile><UnstructuredGrid><FieldData>
+<DataArray type="Float64" Name="PointIndex">3</DataArray><DataArray type="Float64" Name="t">1</DataArray>
+<DataArray type="String" Name="Unit:ElectrostaticPotential">86 0</DataArray></FieldData><Piece>
+<Points><DataArray>0 0 0 1 0 0 0 1 0</DataArray></Points>
+<PointData><DataArray Name="ElectrostaticPotential">0 4 8</DataArray></PointData>
+</Piece></UnstructuredGrid></VTKFile>""")
+        publisher = OutputPublisher(self.root, self.root, result)
+        publisher.update(0, final=True)
+        report = json.loads((self.root / "current_plot.json").read_text())
+        self.assertEqual(report["unavailable"], 1)
+        first, last = report["stages"][0]["samples"]
+        self.assertEqual(first["values"], [{"status": "frame_unavailable"}])
+        self.assertEqual((last["accepted_index"], last["point_index"]), (2, 3))
+        self.assertEqual(last["values"], [{"status": "ok", "value": 3.0, "unit": "V"}])
+        path.write_text(path.read_text().replace("1 0 0 0 1 0", "0 1 0 1 0 0"))
+        with self.assertRaisesRegex(ValueError, "ordered mesh"):
+            publisher.measurements.frame(path)
+
+    def test_current_plot_linear_fields_and_disjoint_regions(self):
+        from vela_sdevice.current_plot import Measurements
+        mesh = {"nodes": [{"x": x, "y": y} for x, y in [(0, 0), (2, 0), (0, 1), (2, 2)]],
+                "triangles": [{"node_ids": [0, 1, 2]}, {"node_ids": [2, 3, 1]}],
+                "regions": [{"name": "left", "material": "Si", "cell_ids": [0]},
+                            {"name": "right", "material": "SiO2", "cell_ids": [1]}]}
+        def measure(op, data, *, unit="V", vector=False, **args):
+            req = dict(operation=op, component="vector" if vector else "scalar", **args)
+            model = Measurements(mesh, [{"request": req}])
+            return model.measure(req, model.weights[0], data, 3 if vector else 1, unit)
+        field = [0, 2, 1, 4]  # x+y
+        self.assertAlmostEqual(measure("sample", field, point_um=[0.5, 0.25])["value"], 0.75)
+        self.assertEqual(measure("sample", field, point_um=[0, 2])["status"], "outside_mesh")
+        self.assertEqual(measure("sample", [v for x in field for v in (x, -x, 0)], vector=True,
+                                 point_um=[1, 0.5])["value"], [1.5, -1.5, 0])
+        self.assertAlmostEqual(measure("average", field, scope="all")["value"], 17/9)
+        self.assertAlmostEqual(measure("integrate", field, scope="region", target="right")["value"], 14/3)
+        result = measure("integrate", [2e12]*4, unit="cm^-3*s^-1", scope="semiconductor")
+        self.assertAlmostEqual(result["value"], 2)
+        self.assertEqual(result["unit"], "1/(s*um)")
+        peak = measure("maximum", field, scope="material", target="Silicon", coordinates=True)
+        self.assertEqual((peak["value"], peak["point_um"]), (2, (2, 0)))
+        self.assertEqual(measure("minimum", [1]*4, scope="all", coordinates=True)["node_id"], 0)
+        self.assertEqual(measure("maximum", [float("nan")]*4, scope="all")["status"], "nonfinite_field")
+
+    def test_spatial_current_plot_follows_plt_rows_with_real_runner(self):
+        runner = os.environ.get("VELA_EXAMPLE_RUNNER")
+        if not runner or not Path(runner).is_file():
+            self.skipTest("VELA_EXAMPLE_RUNNER unavailable")
+        original = self.cmd.read_text()
+        self.cmd.write_text("""Physics { Recombination(SRH) }
+CurrentPlot { Doping(Integrate(Semiconductor)) Potential((0.2 0.3))
+              ElectricField(Maximum(Semiconductor Coordinates)) ElectricField/Vector((0.5 0.5))
+              eLifetime(Average(Semiconductor)) hLifetime(Minimum(Material="Silicon"))
+              AvalancheGeneration(Integrate(Semiconductor)) Potential((2 3)) eTemperature((0 0)) }
+""" + original.replace("Voltage=1", "Voltage=0.04").replace(
+            "Hole}}", "Hole} CurrentPlot(Time=(Range=(0 1) Intervals=2)) }"))
+        self.assert_exit(0, self.call(str(self.cmd), "--no-keep-intermediate", "--plot-final-only",
+                                      "--vtu-binary", env={"VELA_EXAMPLE_RUNNER": runner}))
+        manifest = json.loads((self.work / "run_manifest.json").read_text())
+        index = json.loads((self.work / "output_index.json").read_text())
+        output = self.work / manifest["current_plot"]
+        report = json.loads(output.read_text())
+        self.assertEqual(index["current_plot"], output.name)
+        self.assertGreater(len(report["stages"]), 0)
+        for stage in report["stages"]:
+            curve = index["stages"][stage["stage"]]["curve"]
+            self.assertEqual([s["accepted_index"] for s in stage["samples"]], curve["accepted_indices"])
+            self.assertEqual([s["t"] for s in stage["samples"]], curve["t"])
+            self.assertEqual(stage["first_row"], curve["first_row"])
+        samples = report["stages"][-1]["samples"]
+        self.assertGreaterEqual(len(samples), 2)
+        for sample in samples:
+            values = sample["values"]
+            self.assertEqual([v["status"] for v in values], ["ok"]*7 + ["outside_mesh", "field_unavailable"])
+            self.assertEqual(values[6]["unit"], "1/(s*um)")
+            self.assertEqual(values[6]["value"], 0.)
+            self.assertAlmostEqual(values[0]["value"], 1000)
+            self.assertEqual(values[0]["unit"], "1/um")
+            self.assertEqual(len(values[2]["point_um"]), 2)
+            self.assertEqual(len(values[3]["value"]), 3)
+            for v in values[4:6]:
+                self.assertGreater(v["value"], 0)
+                self.assertEqual(v["unit"], "s")
+        self.assertIn("W202", (self.root / "run_des.log").read_text())
+        self.cmd.write_text(original)
+        self.assert_exit(0, self.call(str(self.cmd), "--check"))
+        self.assertFalse(output.exists())
+
     def test_final_plot_reports_actual_arrays_and_isothermal_material_fields(self):
         runner = os.environ.get("VELA_EXAMPLE_RUNNER")
         if not runner or not Path(runner).is_file():

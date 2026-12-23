@@ -28,7 +28,7 @@ def capture(work, destination, backend, *, environment=None):
     manifest = read(work / "run_manifest.json")
     plan = read(work / "stage_plan.json")
     target = Path(tempfile.mkdtemp(prefix=work.name + "-", dir=destination))
-    for name in ("solve_resolution.json", "output_index.json"):
+    for name in ("solve_resolution.json", "output_index.json", "current_plot.json"):
         if (work / name).is_file():
             shutil.copyfile(work / name, target / name)
     for name in ("run_manifest.json", "stage_plan.json", "decisions.json", "mesh_qualification.json"):

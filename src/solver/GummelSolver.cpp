@@ -2285,6 +2285,21 @@ void writeDDSolutionVTK(const std::string& filename,
     scalar("hMobility", holeMobility_cm2_V_s);
     scalar("eVelocity", electronVelocity_cm_s);
     scalar("hVelocity", holeVelocity_cm_s);
+    // Do not extrapolate a material lifetime to dielectric nodes or choose
+    // one side of a regional interface for a shared nodal array.
+    if ((selection.wantsScalar("eLifetime") || selection.wantsScalar("hLifetime")) &&
+        recombination.srhEnabled() && recombinationConfig.regions.empty() &&
+        std::all_of(recombinationMask.begin(), recombinationMask.end(), [](auto active) { return active; }) &&
+        std::all_of(transportNodeAreas.begin(), transportNodeAreas.end(), [](Real a) { return a > 0.; })) {
+        std::vector<Real> electrons(N), holes(N);
+        for (Index i = 0; i < N; ++i) {
+            const Real impurity = recombination.srhDopingConcentration(doping.donors(i), doping.acceptors(i));
+            electrons[i] = recombination.electronLifetime(impurity);
+            holes[i] = recombination.holeLifetime(impurity);
+        }
+        scalar("eLifetime", electrons);
+        scalar("hLifetime", holes);
+    }
     scalar("srhRecombination", srh_cm3_s);
     scalar("AugerRecombination", auger_cm3_s);
     scalar("Band2BandGeneration", bandToBandGeneration_cm3_s);

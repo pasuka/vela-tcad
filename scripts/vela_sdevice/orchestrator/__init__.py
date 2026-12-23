@@ -30,9 +30,9 @@ from ..mesh_import.doping import DopingPolicy
 from ..mesh_import.finite_metal import solver_layout
 from ..resources import resource_root
 from .. import schema_validator as sv
-from .outputs import OutputPublisher, accepted_records
+from .outputs import OutputPublisher
 from .tdr import _mesh_geometry, write_final_tdr
-from ..output_metadata import resolve_plot_fields, vtu_metadata
+from ..output_metadata import accepted_records, resolve_plot_fields, vtu_metadata
 from .extended_stage import control_decimal, read_accepted_extended_stage, verify_extended_stage_parent
 from .arithmetic_input import collect_effective_doping, collect_input, collect_slot_input
 from .sti_ialmob import bind_sti_ialmob, validate_sti_terminals
@@ -172,7 +172,7 @@ class DeviceRun:
         try:
             self.work.mkdir(parents=True, exist_ok=True)
             self.lock.acquire()
-            for record in ("physics_resolution.json", "math_resolution.json", "solve_resolution.json",
+            for record in ("current_plot.json", "physics_resolution.json", "math_resolution.json", "solve_resolution.json",
                            "sti_ialmob_binding.json", "slot_ialmob_binding.json"):
                 (self.work / record).unlink(missing_ok=True)
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -492,6 +492,9 @@ class DeviceRun:
                                                  slot_report, mesh["doping"]["source_fields"])
             elif getattr(self.options, "trenchgate_nmos_bv", None):
                 from ..trenchgate_bv import run_profile
+                from ..current_plot import requests
+                for entry in requests(self.ir):
+                    self.log("WARNING", f"W118: trenchgate profile ignores CurrentPlot {entry['text']}")
                 wide = executable("vela_example_runner_extended80", location)
                 if not wide or precision != "double" or constants_profile != "sentaurus_u2022_12":
                     raise RunError("E202", "TrenchGate BV requires a double input deck and U-2022.12 extended80 runner")
@@ -662,6 +665,12 @@ class DeviceRun:
                     if self.publisher:
                         write_json(self.work / "output_index.json", self.publisher.index_document(self.manifest["stages"]))
                         self.manifest["output_index"] = "output_index.json"
+                        measurements = self.publisher.current_plot
+                        if measurements["stages"]:
+                            self.manifest["current_plot"] = "current_plot.json"
+                            if measurements["unavailable"]:
+                                self.log("WARNING", f"W202: {measurements['unavailable']} CurrentPlot "
+                                         "measurements unavailable, see current_plot.json")
                     write_json(self.work / "run_manifest.json", self.manifest)
                     self.log("SUMMARY", json.dumps({"exit_code": exit_code, "stages": self.manifest["stages"],
                         "outputs": self.manifest["outputs"]}))

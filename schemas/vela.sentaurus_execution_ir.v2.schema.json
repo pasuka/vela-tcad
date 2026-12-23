@@ -297,7 +297,7 @@
       "properties": {
         "entries": {
           "type": "array",
-          "description": "Top-level CurrentPlot{} entries. W105 covers coordinates, W106 covers reductions and W118 covers other ignored requests.",
+          "description": "Top-level CurrentPlot{} spatial operations or ignored requests with W105, W106 or W118.",
           "items": {
             "type": "object",
             "required": ["text", "line", "finding_id"],
@@ -305,7 +305,36 @@
             "properties": {
               "text": {"type": "string"},
               "line": {"$ref": "#/definitions/line"},
-              "finding_id": {"oneOf": [{"$ref": "#/definitions/message_id"}, {"type": "null"}]}
+              "finding_id": {"oneOf": [{"$ref": "#/definitions/message_id"}, {"type": "null"}]},
+              "request": {
+                "type": "object", "additionalProperties": false,
+                "required": ["operation", "data_name", "component"],
+                "oneOf": [
+                  {"required": ["point_um"], "properties": {"operation": {"const": "sample"}},
+                   "not": {"anyOf": [{"required": ["scope"]}, {"required": ["target"]}, {"required": ["coordinates"]}]}},
+                  {"required": ["scope"], "not": {"required": ["point_um"]},
+                   "properties": {"component": {"const": "scalar"}},
+                   "allOf": [
+                     {"oneOf": [
+                       {"properties": {"operation": {"enum": ["integrate", "average"]}}, "not": {"required": ["coordinates"]}},
+                       {"properties": {"operation": {"enum": ["minimum", "maximum"]}}}
+                     ]},
+                     {"oneOf": [
+                       {"properties": {"scope": {"enum": ["semiconductor", "all"]}}, "not": {"required": ["target"]}},
+                       {"properties": {"scope": {"enum": ["region", "material"]}}, "required": ["target"]}
+                     ]}
+                   ]}
+                ],
+                "properties": {
+                  "operation": {"enum": ["sample", "integrate", "average", "maximum", "minimum"]},
+                  "data_name": {"type": "string", "minLength": 1},
+                  "component": {"enum": ["scalar", "vector"]},
+                  "point_um": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}},
+                  "scope": {"enum": ["all", "semiconductor", "region", "material"]},
+                  "target": {"type": "string", "minLength": 1},
+                  "coordinates": {"type": "boolean"}
+                }
+              }
             }
           }
         }

@@ -375,6 +375,56 @@ TEST_CASE("GummelSolver: VTK output is written successfully", "[gummel][vtk]")
     REQUIRE(content.find("VECTORS TotalCurrentDensityVector double") != std::string::npos);
 }
 
+TEST_CASE("VTU lifetimes follow active SRH temperature scaling in seconds", "[gummel][vtu][srh]")
+{
+    const auto mesh = makePNMesh();
+    const auto doping = makePNDoping(mesh);
+    const int count = static_cast<int>(mesh.numNodes());
+    DDSolution sol;
+    sol.psi = sol.phin = sol.phip = VectorXd::Zero(count);
+    sol.n = sol.p = VectorXd::Constant(count, 1.e16);
+    const GummelOutput output("lifetimes.vtu");
+    DDSolutionVtkOptions options;
+    options.format = "vtu";
+    options.fields = {"eLifetime", "hLifetime"};
+    std::vector<std::string> skipped;
+    options.skippedFields = &skipped;
+    auto config = recombinationModelConfig({"srh"});
+    config.taun = 1.e-6;
+    config.taup = 4.e-6;
+    auto& dependence = config.srhDopingDependence;
+    dependence.temperatureDependence = true;
+    dependence.temperature_K = 450.;
+    dependence.referenceTemperature_K = 300.;
+    dependence.electronTemperatureExponent = 1.;
+    dependence.holeTemperatureExponent = -1.;
+    const auto write = [&] {
+        writeDDSolutionVTK(output.path.string(), mesh, MaterialDatabase{}, doping, sol,
+                           mobilityModelConfig("constant"), config, {}, {}, 450.,
+                           {}, {}, nullptr, false, &options);
+    };
+    write();
+    REQUIRE(skipped.empty());
+    std::ifstream stream(output.path, std::ios::binary);
+    const std::string xml{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+    stream.close();
+    const auto check = [&](const std::string& name, double expected) {
+        auto pos = xml.find("Name=\"" + name + "\"");
+        REQUIRE(pos != std::string::npos);
+        std::istringstream values(xml.substr(xml.find('>', pos) + 1));
+        for (int i = 0; i < count; ++i) {
+            double seconds = 0;
+            REQUIRE(static_cast<bool>(values >> seconds));
+            REQUIRE(seconds == Catch::Approx(expected));
+        }
+    };
+    check("eLifetime", 1.5e-6);
+    check("hLifetime", 4.e-6 / 1.5);
+    config.mechanisms.clear();
+    write();
+    REQUIRE(skipped == options.fields);
+}
+
 TEST_CASE("VTU exposes the signed electron quantum correction only in active stages",
           "[gummel][vtk][vtu][quantum]")
 {

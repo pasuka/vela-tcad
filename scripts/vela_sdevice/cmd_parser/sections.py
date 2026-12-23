@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from decimal import Decimal
 from typing import Dict, List, Optional, Tuple
@@ -808,6 +809,46 @@ def parse_plot_block(block: Block, ctx: ParseContext) -> dict:
     return {"explicit": False, "fields": fields}
 
 
+def _current_plot_request(head, tokens):
+    """Recognize only complete spatial expressions. Keep diagnostics for other forms."""
+    name, slash, suffix = head.value.partition("/")
+    data_name = plot_data_name(name)
+    if not data_name or (slash and suffix.lower() != "vector"):
+        return None
+    request = {"data_name": data_name, "component": "vector" if slash else "scalar"}
+    if not tokens or tokens[-1].kind != "punct" or tokens[-1].value != ")":
+        return None
+    if len(tokens) == 4 and tokens[0].kind == "punct" and tokens[0].value == "(":
+        if not all(t.kind == "word" and is_number(t.value) for t in tokens[1:3]):
+            return None
+        point = [parse_number(t) for t in tokens[1:3]]
+        if not all(map(math.isfinite, point)):
+            raise SyntaxIssue("nonfinite CurrentPlot coordinate", head.line, head.value)
+        return dict(request, operation="sample", point_um=point)
+    if len(tokens) < 3 or tokens[0].kind != "word" or tokens[1].kind != "punct" or tokens[1].value != "(":
+        return None
+    operation = tokens[0].value.lower()
+    if operation not in ("maximum", "minimum", "integrate", "average") or slash:
+        return None
+    args = tokens[2:-1]
+    if args and args[-1].kind == "word" and args[-1].value.lower() == "coordinates":
+        if operation not in ("maximum", "minimum"):
+            return None
+        request["coordinates"] = True
+        args = args[:-1]
+    if not args:
+        return dict(request, operation=operation, scope="all")
+    if args[0].kind != "word":
+        return None
+    scope = args[0].value.lower()
+    if scope == "semiconductor" and len(args) == 1:
+        return dict(request, operation=operation, scope=scope)
+    if (scope in ("material", "region") and len(args) == 3 and args[1].kind == "punct" and args[1].value == "="
+            and args[2].kind in ("word", "string") and args[2].value):
+        return dict(request, operation=operation, scope=scope, target=args[2].value)
+    return None
+
+
 def parse_current_plot_block(block: Block, ctx: ParseContext) -> dict:
     section = "CurrentPlot"
     entries: List[dict] = []
@@ -819,9 +860,11 @@ def parse_current_plot_block(block: Block, ctx: ParseContext) -> dict:
                 raise SyntaxIssue(f"unexpected '{head.value}' in CurrentPlot", head.line, head.value)
             last = head
             kind = "W118"
+            request = None
             if stream.at_punct("("):
                 opener, inner, closer = stream.take_group()
                 last = closer
+                request = _current_plot_request(head, inner)
                 inner_words = [t.value.lower() for t in inner if t.kind == "word"]
                 if inner and inner[0].kind == "punct" and inner[0].value == "(":
                     kind = "W105"
@@ -830,7 +873,11 @@ def parse_current_plot_block(block: Block, ctx: ParseContext) -> dict:
             if stream.at_punct("="):
                 stream.next()
                 last = stream.take_value()
+                request = None
             text = ctx.source.slice(head.start, last.end)
+            if request is not None:
+                entries.append({"text": text, "line": head.line, "finding_id": None, "request": request})
+                continue
             ctx.warn(kind, head.line, section, text, text=text)
             entries.append({"text": text, "line": head.line, "finding_id": kind})
     except SyntaxIssue as issue:

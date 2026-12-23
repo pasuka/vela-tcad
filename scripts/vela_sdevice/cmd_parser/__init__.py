@@ -88,7 +88,7 @@ def parse_cmd_text(text: str, *, path_name: str, arithmetic_input: Optional[dict
             elif name == "plot":
                 plot = parse_plot_block(block, ctx)
             elif name == "currentplot":
-                current_plot = parse_current_plot_block(block, ctx)
+                current_plot["entries"].extend(parse_current_plot_block(block, ctx)["entries"])
             elif name == "math":
                 parse_math_block(block, ctx, math, math_sources)
             elif name == "solve":
