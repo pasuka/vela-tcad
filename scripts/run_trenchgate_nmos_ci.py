@@ -1,7 +1,6 @@
 """Self-consistent TrenchGate NMOS regressions using external paired field packs."""
 import argparse
 import csv
-import hashlib
 import json
 import math
 import os
@@ -18,13 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from diagnostics.compare_trenchgate_nmos_fields import CONTRACT, REQUIRED, metrics
 from diagnostics.trenchgate_field_controls import avalanche_review
+from trenchgate_nmos_inputs import COUNTS, digest, read_command, read_points
 from vela_sdevice.vtu import read_numeric_array
-
-COUNTS = {"diode": 51, "idvg": 41, "idvd": 41, "bvds": 47}
-
-
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def require(ok, message):
@@ -34,24 +28,20 @@ def require(ok, message):
 
 def simulate(case, data, launcher, directory):
     bv = case == "bvds"
-    command = json.loads((data / "command.json").read_text())
-    for name, expected in command["files"].items():
-        src = data / "cmd" / name
-        require(Path(name).name == name and digest(src) == expected, f"Invalid input {name}")
-        shutil.copyfile(src, directory / name)
+    command = read_command(case, data)
+    for name in command["files"]:
+        shutil.copyfile(data / "cmd" / name, directory / name)
     env = dict(os.environ, VELA_BIN=str(launcher.parent), VELA_PYTHON=sys.executable,
                VELA_LINEAR_SOLVER="sparse_lu" if bv else "umfpack",
                VELA_LINEAR_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", OMP_NUM_THREADS="1")
     args = command["args"]
-    cmd = "diode.cmd" if case == "diode" else "mos.cmd"
-    require(args[-1] == cmd and "--check" not in args, "Expected numerical CMD run")
     log = directory / "sd-sim.log"
     with log.open("w") as out:
         proc = subprocess.run([launcher, *args], cwd=directory, env=env,
                               stdout=out, stderr=subprocess.STDOUT)
     if proc.returncode:
         raise RuntimeError(f"{case} sd-sim failed\n{log.read_text()[-1600:]}")
-    work = directory / (Path(cmd).stem + "_vela")
+    work = directory / (Path(args[-1]).stem + "_vela")
     manifest = json.loads((work / "run_manifest.json").read_text())
     expected = 4 if bv else 3 if case == "diode" else 5
     require(manifest["exit_code"] == 0 and len(manifest["stages"]) == expected and
@@ -159,10 +149,8 @@ def audit(case, data, work, deck, report):
     require(set(regions) == expected, "Unexpected transport regions")
     if case != "diode":
         require(mesh.get("field_geometry", {}).get("extra_triangles"), "Missing conductor geometry")
-    points = json.loads((data / "reference.json").read_text())
+    points = read_points(case, data)
     bv = case == "bvds"
-    require(len(points) == COUNTS[case] and all(a["bias"] < b["bias"]
-            for a, b in zip(points, points[1:])), "Incomplete or unordered bias series")
     if bv:
         steps = [json.loads(line) for line in (work / "out.csv.precision.jsonl").read_text().splitlines()]
         require(len(steps) == len(points), "Incomplete extended80 trajectory")

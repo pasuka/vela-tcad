@@ -2606,7 +2606,8 @@ if(_slot_cases)
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_slot_ldmos_ci.py
                 ${_slot_case} --cmd "${${_slot_input_var}}" --launcher "${_slot_launcher}"
                 --output "${CMAKE_CURRENT_BINARY_DIR}/slot-ldmos-reports" ${_slot_args} ${_slot_tdr_args})
-        set_tests_properties(${_slot_test} PROPERTIES LABELS "slot-ldmos;sdevice" TIMEOUT 14400)
+        set_tests_properties(${_slot_test} PROPERTIES LABELS "slot-ldmos;sdevice"
+            TIMEOUT 14400 RESOURCE_LOCK vela_heavy_sim)
         vela_set_windows_msys2_test_path(${_slot_test})
     endforeach()
 endif()
@@ -2618,12 +2619,18 @@ if(VELA_ENABLE_TRENCHGATE_NMOS_CI)
        OR NOT VELA_PHYSICAL_CONSTANTS_PROFILE STREQUAL "sentaurus_u2022_12")
         message(FATAL_ERROR "TrenchGate NMOS requires UMFPACK, extended80, HDF5 state and sentaurus_u2022_12")
     endif()
+    if(NOT VELA_TRENCHGATE_NMOS_DATA)
+        set(VELA_TRENCHGATE_NMOS_DATA "$ENV{VELA_TRENCHGATE_NMOS_DATA}")
+    endif()
+    if(NOT IS_DIRECTORY "${VELA_TRENCHGATE_NMOS_DATA}")
+        message(FATAL_ERROR "Set VELA_TRENCHGATE_NMOS_DATA to the qualified idvg/idvd/diode/bvds pack directory")
+    endif()
+    get_filename_component(VELA_TRENCHGATE_NMOS_DATA "${VELA_TRENCHGATE_NMOS_DATA}" ABSOLUTE)
+    execute_process(COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/trenchgate_nmos_inputs.py"
+        --data "${VELA_TRENCHGATE_NMOS_DATA}" COMMAND_ERROR_IS_FATAL ANY)
     add_dependencies(sd-sim vela_example_runner vela_example_runner_extended80)
     foreach(_case IN ITEMS idvg idvd diode bvds)
-        if(NOT EXISTS "${VELA_TRENCHGATE_NMOS_DATA}/${_case}/reference.json"
-           OR NOT EXISTS "${VELA_TRENCHGATE_NMOS_DATA}/${_case}/command.json")
-            message(FATAL_ERROR "Missing TrenchGate NMOS reference pack for ${_case}")
-        endif()
         set(_name "${_case}")
         if(_case STREQUAL "diode")
             set(_name "diode_iv")
@@ -2635,7 +2642,7 @@ if(VELA_ENABLE_TRENCHGATE_NMOS_CI)
             --data "${VELA_TRENCHGATE_NMOS_DATA}"
             --report "${CMAKE_CURRENT_BINARY_DIR}/trenchgate-nmos-reports")
         set_tests_properties(${_test} PROPERTIES LABELS "trenchgate-nmos;sdevice;reference"
-            TIMEOUT 14400 COST 1200)
+            TIMEOUT 14400 COST 1200 RESOURCE_LOCK vela_heavy_sim)
         vela_set_windows_msys2_test_path(${_test})
     endforeach()
 endif()
@@ -2660,7 +2667,8 @@ if(VELA_ENABLE_TRENCHGATE_IGBT_CI OR VELA_ENABLE_TRENCHGATE_IGBT_IV_CI)
             COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_trenchgate_igbt_ci.py"
                 ${_igbt_case} --launcher $<TARGET_FILE:sd-sim>
                 --output "${CMAKE_CURRENT_BINARY_DIR}/trenchgate-igbt-reports")
-        set_tests_properties(${_igbt_test} PROPERTIES LABELS "trenchgate-igbt;sdevice;reference" TIMEOUT 14400)
+        set_tests_properties(${_igbt_test} PROPERTIES LABELS "trenchgate-igbt;sdevice;reference"
+            TIMEOUT 14400 RESOURCE_LOCK vela_heavy_sim)
         if(_igbt_case STREQUAL "iv")
             set_property(TEST ${_igbt_test} PROPERTY COST 1100)
         endif()
@@ -2701,7 +2709,8 @@ if(VELA_ENABLE_MOS_REFERENCE_CI)
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_mos_sdevice_ci.py"
             templates-ldmos --launcher $<TARGET_FILE:sd-sim>
             --output "${CMAKE_CURRENT_BINARY_DIR}/mos-sdevice-reports")
-    set_tests_properties(templates_ldmos_d5_idvd_sdevice PROPERTIES PROCESSORS 2)
+    set_tests_properties(templates_ldmos_d5_idvd_sdevice PROPERTIES
+        PROCESSORS 2 RESOURCE_LOCK vela_heavy_sim)
     foreach(_mos_test IN ITEMS simplemos_idvg_sdevice templates_ldmos_d5_idvd_sdevice)
         set_tests_properties(${_mos_test} PROPERTIES LABELS "mos-reference;sdevice;reference" TIMEOUT 14400)
         vela_set_windows_msys2_test_path(${_mos_test})

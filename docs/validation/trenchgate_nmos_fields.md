@@ -13,15 +13,32 @@ state archives, and native extended80 (64 significand bits). The opt-in
 switch is off by default. Keep the approved native exports and input
 packages outside source control. Daily runs use no Sentaurus executable.
 
+For a shared archive with a top-level `data/` directory, stage a fresh
+private copy before configuring. Set `TG_PACK` to a new local directory
+and obtain the expected SHA-256 from a trusted record.
+
+```sh
+python scripts/trenchgate_nmos_inputs.py --archive "$TG_ARCHIVE" \
+  --sha256 "$TG_SHA256" --data "$TG_PACK"
+```
+
+For an existing qualified directory, set `TG_PACK` to that directory and
+skip the staging step. If the CMake path is empty,
+the enabled suite reads `VELA_TRENCHGATE_NMOS_DATA` from the environment.
+Configuration checks all four input manifests, command files, bias sequences,
+IV lengths and 180 reference point digests before compilation.
+
 ```sh
 cmake -S . -B build-tg -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DVELA_PHYSICAL_CONSTANTS_PROFILE=sentaurus_u2022_12 \
   -DVELA_ENABLE_TRENCHGATE_NMOS_CI=ON -DVELA_TRENCHGATE_NMOS_DATA="$TG_PACK"
 cmake --build build-tg --target sd-sim --parallel 4
-ctest --test-dir build-tg -L '^trenchgate-nmos$' --no-tests=error --output-on-failure -j1
+ctest --test-dir build-tg -L '^trenchgate-nmos$' --no-tests=error --output-on-failure -j4
 ```
 
-Expect four tests. The [runner](../../scripts/run_trenchgate_nmos_ci.py)
+Expect four tests. Under parallel CTest they share the `vela_heavy_sim`
+resource lock with SLOT LDMOS, TrenchGate IGBT and Templates LDMOS D5.
+The [runner](../../scripts/run_trenchgate_nmos_ci.py)
 launches sd-sim on a fresh copy of the command inputs for each case.
 Allow at least 1 GiB of free temporary space per concurrent run. To
 preserve the generated decks, solver logs and snapshots for inspection,
