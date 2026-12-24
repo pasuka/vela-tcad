@@ -3,6 +3,7 @@
 
 #include "vela/simulation/BorderedLoadLineSystem.h"
 #include "vela/solver/ConstraintElimination.h"
+#include "vela/solver/detail/ExtendedPanel.h"
 #include "vela/solver/LinearRefinement.h"
 #include <cmath>
 #include <limits>
@@ -132,8 +133,11 @@ ExtendedBorderedDirection solveWithAvailableFactors(
     const auto restore = [&] {
         before = defect.backwardMax;
         if (!retainedIndependentRows.empty()) {
-            restoreIndependentConstraintRows(system.rawAugmented, system.rawRhs, retainedIndependentRows, direction);
-            defect = evaluateDefect();
+            // The full raw-system audit remains valid for an exactly unchanged direction.
+            const bool changed = restoreIndependentConstraintRows(
+                system.rawAugmented, system.rawRhs, retainedIndependentRows, direction);
+            if (changed || !detail::panel::current || defectMethod != ExtendedLinearDefectMethod::eft)
+                defect = evaluateDefect();
         }
         if (!coupledRestorationRows.empty()) {
             // Solve for a correction from the accurate full-system defect.

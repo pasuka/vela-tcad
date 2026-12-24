@@ -239,7 +239,7 @@ ConstraintReduction eliminateLinearConstraints(
 }
 
 template<class Scalar>
-void restoreIndependentConstraintRows(
+bool restoreIndependentConstraintRows(
     const Eigen::SparseMatrix<Scalar>& matrix,
     const Eigen::Matrix<Scalar, Eigen::Dynamic, 1>& rhs,
     std::span<const int> constraintRows,
@@ -249,7 +249,7 @@ void restoreIndependentConstraintRows(
         direction.size() != rhs.size() || !rhs.allFinite() || !direction.allFinite())
         throw std::invalid_argument("Invalid system for independent constraint restoration");
     if (constraintRows.empty())
-        return;
+        return false;
     std::vector<bool> selected(matrix.rows(), false);
     for (const int row : constraintRows) {
         if (row < 0 || row >= matrix.rows() || selected[row])
@@ -271,8 +271,13 @@ void restoreIndependentConstraintRows(
             throw std::runtime_error("Nonfinite independent constraint direction");
         restored.push_back(value);
     }
-    for (std::size_t i = 0; i < constraintRows.size(); ++i)
-        direction[constraintRows[i]] = restored[i];
+    bool changed = false;
+    for (std::size_t i = 0; i < constraintRows.size(); ++i) {
+        auto& component = direction[constraintRows[i]];
+        changed = changed || component != restored[i] || std::signbit(component) != std::signbit(restored[i]);
+        component = restored[i];
+    }
+    return changed;
 }
 
 template struct BasicConstraintReduction<double>;
@@ -282,9 +287,9 @@ template BasicConstraintReduction<double> reduceLinearConstraints(
 template BasicConstraintReduction<long double> reduceLinearConstraints(
     const Eigen::SparseMatrix<long double>&,
     const Eigen::Matrix<long double, Eigen::Dynamic, 1>&, const std::vector<int>&);
-template void restoreIndependentConstraintRows<double>(
+template bool restoreIndependentConstraintRows<double>(
     const SparseMatrixd&, const VectorXd&, std::span<const int>, VectorXd&);
-template void restoreIndependentConstraintRows<long double>(
+template bool restoreIndependentConstraintRows<long double>(
     const Eigen::SparseMatrix<long double>&, const Eigen::Matrix<long double, Eigen::Dynamic, 1>&,
     std::span<const int>, Eigen::Matrix<long double, Eigen::Dynamic, 1>&);
 

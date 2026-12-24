@@ -83,6 +83,8 @@ struct ExtendedFixedBiasNewtonResult {
     std::string failure;
     std::optional<ExtendedRhsGrowthReport> rhsGrowth;
     long double rawScaledLinearDefect = 0;
+    // Present only for the converged frame, never for a discarded trial.
+    ExtendedContactCurrents contactCurrents;
 };
 
 using ExtendedFixedBiasAssembly =
@@ -119,6 +121,8 @@ struct ExtendedSeriesResistorFrame {
     // A row-equivalent form of the pad current after adding conductor KCL.
     // Acceptance and reporting still use the actual pad reaction.
     std::optional<ExtendedConservativePort> conservativePort;
+    // Optional split terminal currents evaluated together with the residual.
+    ExtendedContactCurrents contactCurrents;
 };
 
 using ExtendedSeriesResistorAssembly =

@@ -79,14 +79,27 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
     const bool phumob = trench || (sti && !stiIal) || profile == extendedSlotPhuMobProfile;
     const bool fixedProfile = sti || phumob || profile == extendedSlotFixedBiasProfile;
     const bool fixedSweep = fixedProfile && mode == "newton" && !coldStage && !circuitStage;
+    bool slotCandidate = false;
+#ifdef VELA_SLOT_BVDS_P0
+    if (publish && circuitStage && profile == extendedSlotStageProfile) {
+        const char* value = std::getenv("VELA_SLOT_BVDS_P0");
+        if (value && std::string_view(value) != "0" && std::string_view(value) != "1")
+            throw std::invalid_argument("VELA_SLOT_BVDS_P0 expects 0 or 1");
+        slotCandidate = !value || std::string_view(value) == "1";
+    }
+#endif
+    detail::panel::Scope panelScope(slotCandidate);
     std::size_t ialAssemblyThreads = 1;
-    if (const char* setting = std::getenv("VELA_EXTENDED_IAL_ASSEMBLY");
-        setting && std::string_view(setting) != "serial") {
-        if (std::string_view(setting) != "buffered" || phumob)
+    const char* assembly = std::getenv("VELA_EXTENDED_IAL_ASSEMBLY");
+    const std::string_view policy = assembly ? assembly : (slotCandidate ? "buffered" : "serial");
+    if (policy != "serial") {
+        if (policy != "buffered" || phumob)
             throw std::invalid_argument("VELA_EXTENDED_IAL_ASSEMBLY=buffered requires the extended80 IALMob profile");
         const char* threads = std::getenv("VELA_JACOBIAN_ASSEMBLY_THREADS");
         const auto budget = detail::availableAssemblyPhysicalCores();
         ialAssemblyThreads = detail::selectAssemblyThreads(threads ? threads : "auto", budget);
+        if (slotCandidate && (!threads || std::string_view(threads) == "auto" || !*threads))
+            ialAssemblyThreads = std::min<std::size_t>(4, ialAssemblyThreads);
         observePerformanceValue("slot.extended.ial_physical_cores", static_cast<double>(budget));
     }
     observePerformanceValue("slot.extended.ial_requested_threads", static_cast<double>(ialAssemblyThreads));
@@ -1034,13 +1047,21 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
         precisionTrace.exceptions(std::ios::badbit | std::ios::failbit);
         precisionTrace.open(resolvePath(directory, outputCsv) + ".precision.jsonl");
     }
-    const auto recordAccepted = [&] {
-        const auto value = withUnitPopulations(state, [&](const auto& physical) {
-            return continuity(physical, &currents, false, nativeMetal ? &stiTerms : nullptr,
-                              sampleIalFields ? &ialFields : nullptr).current_A_per_um;
-        });
-        if (value != currents.at(currentContact))
-            throw std::runtime_error("Inconsistent extended SLOT terminal current");
+    const auto recordAccepted = [&](ExtendedContactCurrents accepted = {}) {
+        if (accepted.empty()) {
+            const auto portValue = withUnitPopulations(state, [&](const auto& physical) {
+                return continuity(physical, &currents, false, nativeMetal ? &stiTerms : nullptr,
+                                  sampleIalFields ? &ialFields : nullptr).current_A_per_um;
+            });
+            if (portValue != currents.at(currentContact))
+                throw std::runtime_error("Inconsistent extended SLOT terminal current");
+        } else {
+            currents = std::move(accepted);
+            const auto& split = currents.at(currentContact);
+            if (split[0] - split[1] != state.drainCurrent_A_per_um)
+                throw std::runtime_error("Inconsistent extended SLOT accepted current");
+        }
+        const auto value = currents.at(currentContact);
         if (fixedProfile)
             std::erase_if(currents, [&](const auto& item) {
                 return std::ranges::find(contacts, item.first, &ContactBoundarySpec::name) == contacts.end();
@@ -1315,9 +1336,15 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
         out["population_derivative_recovery"] = recoverAfterProtection ? "after_protection" : "full";
         if (nativeMetal)
             out["finite_metal_load_line_linearization"] = "sum_driven_interface_currents";
+        // Only the SLOT IAL resistor path needs no extra fields or pad reaction at publication.
+        const bool reuseTerminalCurrents = slotCandidate && !nativeMetal && !sampleIalFields;
         const auto circuitFrame = [&](const ExtendedPopulationState& point, bool recover) {
             return withUnitPopulations(point, [&](const auto& physical) {
-                const auto portState = continuity(physical, nullptr, recover, (stiIal || trench) ? &stiTerms : nullptr);
+                ExtendedContactCurrents split;
+                const auto portState = continuity(physical, reuseTerminalCurrents ? &split : nullptr,
+                                                  recover, (stiIal || trench) ? &stiTerms : nullptr);
+                if (reuseTerminalCurrents && portState.current_A_per_um != split.at(currentContact))
+                    throw std::runtime_error("Inconsistent extended SLOT terminal current");
                 auto device = assembleDevice(physical, circuitNodes, portState);
                 if (nativeMetal)
                     return nativeMetal->assemble(point, std::move(device), portState, stiTerms,
@@ -1327,7 +1354,8 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
                     portDerivative.tail(2 * problem.mesh.numNodes()) *= concentration_cm3;
                 return ExtendedSeriesResistorFrame{
                     std::move(device),
-                    std::move(portDerivative), portState.current_A_per_um[0] - portState.current_A_per_um[1]};
+                    std::move(portDerivative), portState.current_A_per_um[0] - portState.current_A_per_um[1],
+                    std::nullopt, std::move(split)};
             });
         };
         const ExtendedSeriesResistorAssembly assembleCircuit = [&](const ExtendedPopulationState& point) {
@@ -1477,7 +1505,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
                 state = std::move(result.state);
                 loadResidual = ArithmeticLoadLineResidual::evaluate(1.L, state.deviceBias_V,
                     series.direction * series.resistance_ohm_um, state.drainCurrent_A_per_um, state.supplyBias_V).voltage_V;
-                recordAccepted();
+                recordAccepted(std::move(result.contactCurrents));
                 reachedCurrent = std::abs(state.drainCurrent_A_per_um) >= currentLimit;
                 std::cout << "extended80 accepted " << print(state.supplyBias_V)
                           << " V updates=" << result.updates << " load_V=" << print(loadResidual) << std::endl;
@@ -1547,6 +1575,11 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
     }
     out["accepted_points"] = rows.size();
     out["points"] = rows.size();
+    if (slotCandidate) {
+        out["slot_bvds_p0"] = {{"assembly_threads", ialAssemblyThreads},
+                              {"x87_tiles", panelScope.counts.tiles},
+                              {"memcpy_packs", panelScope.counts.packs}};
+    }
     out["accepted_extended80_state"] = {
         {"schema", "vela.extended80-stage-state.v1"}, {"role", "accepted"}, {"archive", outputArchive},
         {"archive_sha256", extendedStageFileHash(archivePath)}, {"csv_sha256", extendedStageFileHash(csvPath)},

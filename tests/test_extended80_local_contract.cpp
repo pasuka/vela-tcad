@@ -36,6 +36,7 @@
 #include "vela/simulation/ExtendedBorderedLoadLine.h"
 #include "vela/simulation/CoupledLoadLine.h"
 #include "vela/solver/ConstraintElimination.h"
+#include "vela/solver/detail/ExtendedPanel.h"
 #include <boost/math/quadrature/gauss_kronrod.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -949,6 +950,8 @@ TEST_CASE("Extended resistor corrector accepts a coupled wide update and preserv
         frame.portDerivative = ExtendedVector::Zero(3 * nodes);
         frame.portDerivative[0] = 1;
         frame.current_A_per_um = state.coordinates[0] - 1;
+        frame.contactCurrents["drain"] = {2 * frame.current_A_per_um, frame.current_A_per_um};
+        frame.contactCurrents["source"] = {-frame.current_A_per_um, 0.L};
         return frame;
     };
     const ExtendedFixedBiasNewtonConfig config{1, 0, 1, 1.L, 1e-10L, 1e-8L, {}, {}, false};
@@ -957,6 +960,10 @@ TEST_CASE("Extended resistor corrector accepts a coupled wide update and preserv
     REQUIRE(result.converged);
     CHECK(result.state.deviceBias_V == low / 4);
     CHECK(result.state.drainCurrent_A_per_um == low / 4);
+    REQUIRE(result.contactCurrents.size() == 2);
+    CHECK(result.contactCurrents.at("drain")[0] == low / 2);
+    CHECK(result.contactCurrents.at("drain")[1] == low / 4);
+    CHECK(result.contactCurrents.at("source")[0] == -low / 4);
     CHECK(result.state.coordinates[0] == 1 + low / 4);
     if (linkedMetal)
         CHECK(result.state.coordinates[1] == 1 - workFunctionOffset + low / 4);
@@ -1547,6 +1554,38 @@ TEST_CASE("The physical load line retains low bits in the RHS and voltage column
     CHECK(LoadLineResidual::evaluate(1., static_cast<Real>(1.L+low), 1., -1., 0.).voltage_V == 0.);
 }
 
+#ifdef VELA_SLOT_X87_PANELS
+TEST_CASE("SLOT panel scheduling preserves packed products including odd edges", "[extended80][slot_p0]") {
+    using Matrix = Eigen::Matrix<long double, Eigen::Dynamic, Eigen::Dynamic>;
+    const int rows = GENERATE(64, 67);
+    Matrix left(rows + 3, 53), right(53, 39);
+    for (Eigen::Index i = 0; i < left.size(); ++i)
+        left.data()[i] = ((i % 17) - 8) / 11.L + low;
+    for (Eigen::Index i = 0; i < right.size(); ++i)
+        right.data()[i] = ((i % 23) - 11) / 17.L;
+    Matrix expected = Matrix::Constant(rows, right.cols(), low);
+    Matrix actual = expected;
+    const auto product = [&](Matrix& out) {
+        out.noalias() -= left.middleRows(1, rows) * right;
+    };
+    REQUIRE(detail::panel::current == nullptr);
+    product(expected);
+    {
+        detail::panel::Scope enabled(true);
+        product(actual);
+        CHECK(enabled.counts.tiles > 0);
+        CHECK(enabled.counts.packs > 0);
+        CHECK(actual == expected);
+        {
+            detail::panel::Scope disabled(false);
+            CHECK(detail::panel::current == nullptr);
+        }
+        CHECK(detail::panel::current == &enabled.counts);
+    }
+    CHECK(detail::panel::current == nullptr);
+}
+#endif
+
 TEST_CASE("The scaled bordered matrix preserves a voltage increment below double precision", "[extended80]") {
     ExtendedSparseMatrix device(1,1);
     device.insert(0,0) = 1.L;
@@ -1567,6 +1606,22 @@ TEST_CASE("The scaled bordered matrix preserves a voltage increment below double
     CHECK(retained.update[1] == low);
     CHECK(retained.backwardError == 0.L);
     CHECK(retained.scaledResidualInfinityNorm == 0.L);
+    auto restored = retained.update;
+    CHECK_FALSE(restoreIndependentConstraintRows(system->rawAugmented, system->rawRhs, prescribed, restored));
+    restored[1] = std::nextafter(low, 1.L);
+    CHECK(restoreIndependentConstraintRows(system->rawAugmented, system->rawRhs, prescribed, restored));
+    CHECK(restored == retained.update);
+    ExtendedVector zeroRhs = system->rawRhs;
+    zeroRhs[1] = 0.L;
+    restored[1] = -0.L;
+    CHECK(restoreIndependentConstraintRows(system->rawAugmented, zeroRhs, prescribed, restored));
+    CHECK_FALSE(std::signbit(restored[1]));
+    detail::panel::Scope candidate(true);
+    const auto eft = solveExtendedBorderedSystem(*system, {}, prescribed, 2,
+        ExtendedLinearAccuracyGoal{1e-10L, 1e-10L}, ExtendedLinearDefectMethod::eft);
+    CHECK(eft.update == retained.update);
+    CHECK(eft.backwardError == 0.L);
+    CHECK(eft.backwardErrorBeforeRestoration == retained.backwardErrorBeforeRestoration);
     const auto eliminated = solveExtendedBorderedSystem(*system, prescribed, {}, 2);
     REQUIRE(eliminated.factoredDimension == 1);
     CHECK(eliminated.update == retained.update);
