@@ -1335,7 +1335,7 @@ target_link_libraries(test_material_local_poisson_charge PRIVATE vela_core Catch
 
 if(VELA_HDF5_TARGET AND VELA_ENABLE_HDF5)
     add_executable(test_sentaurus_tdr_reader tests/test_sentaurus_tdr_reader.cpp)
-    target_link_libraries(test_sentaurus_tdr_reader PRIVATE vela_sentaurus Catch2::Catch2WithMain)
+    target_link_libraries(test_sentaurus_tdr_reader PRIVATE vela_sentaurus vela_core Catch2::Catch2WithMain)
 endif()
 
 

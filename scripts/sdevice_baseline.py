@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 
+from vela_sdevice.current_plot import requests
+
 
 def digest(path):
     h = hashlib.sha256()
@@ -22,6 +24,14 @@ def digest(path):
 
 def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def measurement_identity(directory):
+    """Bind the requested spatial measurements and the actual published report."""
+    ir = directory / "execution_ir.json"
+    report = directory / "current_plot.json"
+    return {"version": 1, "requests": requests(read(ir)) if ir.is_file() else [],
+            "sha256": digest(report) if report.is_file() else None}
 
 
 def capture(work, destination, backend, *, environment=None):
@@ -44,6 +54,7 @@ def capture(work, destination, backend, *, environment=None):
         "profile": (manifest.get("configuration") or {}).get("profile"),
         "constants": manifest["physical_constants_profile"],
         "linear_solver_override": backend,
+        "current_plot": measurement_identity(target),
         "exit_code": manifest["exit_code"],
         "stages": [],
     }

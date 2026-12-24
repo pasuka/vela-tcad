@@ -474,6 +474,21 @@ inspection, including generated paths and output formatting. State archives
 and diagnostics remain available for separate fixed-state analysis. Keep
 these recordings private and outside version control.
 
+For top-level spatial `CurrentPlot` requests, the recorder stores the parsed
+requests and SHA-256 of `current_plot.json` in the versioned `current_plot`
+entry of `baseline.json`. The comparator checks the manifest and output
+index links, PLT filename and row offsets, selected times, and accepted
+indices against the original CSV rows, including rejected steps. Changes
+to values, units, coordinates or availability change the recording. The
+hash includes formatting. A missing requested report, damaged capture or
+non-finite JSON number fails validation. Explicit unavailable statuses are
+compared and still require review for physical acceptance.
+
+Runs without spatial requests need no measurement file. Older recordings
+without the identity are labelled `legacy_unverified` in the summary and
+rejected if they contain measurement requests or reports. Use the same
+recorder on both builds when refreshing a baseline.
+
 When comparing different invocations, retain the original profile name
 and command arguments. The three BJT runs now use
 `--population-linear-defect eft`. M0 and the held-current reference also

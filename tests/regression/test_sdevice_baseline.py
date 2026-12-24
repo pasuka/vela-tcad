@@ -100,6 +100,106 @@ class RecordingTests(unittest.TestCase):
             (root / "sample").mkdir(parents=True)
             capture(self.work, root / "sample", "umfpack")
 
+    def measurement_run(self, name, *, value=3e-6, unit="s", point=(0.1, 0.2), missing=False,
+                        unavailable=False, accepted_row=1):
+        def save(stem, data):
+            (self.work / (stem + ".json")).write_text(json.dumps(data))
+
+        manifest = json.loads((self.work / "run_manifest.json").read_text())
+        manifest.update(current_plot="current_plot.json", output_index="output_index.json")
+        save("run_manifest", manifest)
+        plan = json.loads((self.work / "stage_plan.json").read_text())
+        plan["stages"][0].update(current_file="run.plt", plt_write="all_accepted_steps")
+        save("stage_plan", plan)
+        # The first attempt was rejected. Only the second CSV row enters the PLT.
+        (self.work / "stage00.csv").write_text("bias_V,converged\n1,0\n0,1\n")
+        requests = [{"request": {"data_name": "hLifetime", "operation": "minimum", "coordinates": True}}]
+        save("execution_ir", {"current_plot": {"entries": requests}})
+        curve = dict(file="run.plt", first_row=0, accepted_indices=[0], t=[0.0])
+        save("output_index", {"schema": "vela.output_index.v1", "current_plot": "current_plot.json",
+                              "stages": [dict(stage=0, curve=curve, accepted_points=1)]})
+        result = dict(status="ok", unit=unit, value=value, point_um=point, node_id=2)
+        if unavailable:
+            result = {"status": "field_unavailable"}
+        sample = dict(accepted_index=0, point_index=accepted_row, t=0.0, values=[result])
+        if missing:
+            (self.work / "current_plot.json").unlink(missing_ok=True)
+        else:
+            save("current_plot", {"schema": "vela.current_plot.v1", "requests": requests,
+                                  "unavailable": int(unavailable), "stages": [
+                                      dict(stage=0, current_file="run.plt", first_row=0, samples=[sample])]})
+        root = self.root / name
+        (root / "sample").mkdir(parents=True)
+        capture(self.work, root / "sample", "umfpack")
+        return root
+
+    def test_current_plot_participates_in_numerical_comparison(self):
+        reference = self.measurement_run("reference")
+        same = self.measurement_run("same")
+        self.assertEqual(compare(reference, same, self.inventory)["sample"]["status"], "identical")
+        for change in (dict(value=6e-6), dict(unit="ms"), dict(point=(0.3, 0.2)), dict(unavailable=True)):
+            with self.subTest(change=change):
+                candidate = self.measurement_run(next(iter(change)), **change)
+                self.assertEqual(compare(reference, candidate, self.inventory)["sample"]["status"], "changed")
+
+    def test_current_plot_rejects_incomplete_or_invalid_publications(self):
+        reference = self.measurement_run("reference")
+        for change in (dict(missing=True), dict(value=float("nan")), dict(accepted_row=0),
+                       dict(point=(0.1,)), dict(unit="")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                compare(reference, self.measurement_run(next(iter(change)), **change), self.inventory)
+        for filename, key, new in (("current_plot", "unavailable", 1),
+                                   ("output_index", "current_plot", "other.json"),
+                                   ("run_manifest", "current_plot", None),
+                                   ("execution_ir", "current_plot", {"entries": []}),
+                                   ("baseline", "current_plot", None)):
+            candidate = self.measurement_run(filename)
+            path, = candidate.glob(f"sample/*/{filename}.json")
+            data = json.loads(path.read_text())
+            if new is None:
+                del data[key]
+            else:
+                data[key] = new
+            path.write_text(json.dumps(data))
+            with self.subTest(file=filename), self.assertRaisesRegex(ValueError, "CurrentPlot"):
+                compare(reference, candidate, self.inventory)
+
+    def test_current_plot_rejects_reindexed_plt_rows(self):
+        root = self.measurement_run("misaligned")
+        path, = root.glob("sample/*/output_index.json")
+        data = json.loads(path.read_text())
+        data["stages"][0]["curve"]["first_row"] = 1
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "CurrentPlot stage"):
+            compare(root, root, self.inventory)
+
+    def test_current_plot_checks_selection_even_if_index_and_report_agree(self):
+        self.measurement_run("complete")
+        for name in ("current_plot", "output_index"):
+            path = self.work / (name + ".json")
+            data = json.loads(path.read_text())
+            stage = data["stages"][0]
+            if name == "current_plot":
+                stage["samples"].clear()
+            else:
+                stage["curve"].update(accepted_indices=[], t=[])
+            path.write_text(json.dumps(data))
+        root = self.root / "empty"
+        (root / "sample").mkdir(parents=True)
+        capture(self.work, root / "sample", "umfpack")
+        with self.assertRaisesRegex(ValueError, "Missing CurrentPlot samples"):
+            compare(root, root, self.inventory)
+
+    def test_legacy_capture_without_spatial_requests_reports_coverage(self):
+        for root in (self.left, self.right):
+            path, = root.glob("sample/*/baseline.json")
+            baseline = json.loads(path.read_text())
+            del baseline["current_plot"]
+            path.write_text(json.dumps(baseline))
+        result = compare(self.left, self.right, self.inventory)["sample"]
+        self.assertEqual(result["status"], "identical")
+        self.assertEqual(result["reference"][0]["current_plot"]["coverage"], "legacy_unverified")
+
     def test_capture_preserves_optional_model_sources(self):
         names = ("physics_resolution.json", "sti_ialmob_binding.json")
         for name in names:

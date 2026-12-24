@@ -263,6 +263,28 @@ class TdrFixtures:
 
 
 class TdrFormatSolves(TdrFixtures, unittest.TestCase):
+    def test_isothermal_temperature_in_kelvin(self):
+        deck = self.source / CMD
+        original = deck.read_text(encoding="utf-8")
+        for temperature, keyword in ((300, "Temperature"), (320, "LatticeTemperature")):
+            text = original.replace("Physics {", f"Physics {{\n  Temperature={temperature}", 1)
+            deck.write_text(text.replace("Plot {", f"Plot {{\n  {keyword}", 1), encoding="utf-8")
+            for fmt in TDR_FORMATS:
+                with self.subTest(fmt=fmt, temperature=temperature, keyword=keyword):
+                    directory = self.work / f"temperature-{temperature}-{fmt}"
+                    fields, _, native = self.solve(self.source / GRID, directory, output_format=fmt)
+                    work, = directory.glob("*_vela")
+                    vtu = directory / read_json(work / "stage_plan.json")["outputs"]["final_vtu"]
+                    name = "LatticeTemperature"
+                    self.assertEqual(vtu_metadata(vtu)[f"Unit:{name}"], "K")
+                    document = ET.parse(vtu).getroot()
+                    array = document.find(f".//PointData/DataArray[@Name='{name}']")
+                    expected = [temperature] * len(fields["eDensity"])
+                    self.assertEqual(list(read_numeric_array(array, document)), expected)
+                    field, = (f for f in native["fields"] if f["name"] == name)
+                    self.assertEqual((field["unit"], field["components"]), ("K", 1))
+                    self.assertEqual(field["raw_values"], expected)
+
     def test_current_plot_srh_lifetimes_export_in_seconds(self):
         deck = self.source / CMD
         deck.write_text("CurrentPlot { eLifetime(Average(Semiconductor)) "

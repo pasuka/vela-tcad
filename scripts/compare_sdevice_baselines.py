@@ -9,7 +9,8 @@ from collections import defaultdict
 import json
 from pathlib import Path
 
-from sdevice_baseline import digest, read
+from sdevice_baseline import digest, measurement_identity, read
+from vela_sdevice.output_metadata import indexed_accepted_records
 
 
 def resolve_bindings(directory, stage, deck, inputs):
@@ -41,6 +42,88 @@ def effective(run):
     return data
 
 
+def valid_measurement(result, request):
+    """Check shape as well as identity, even for two equally damaged recordings."""
+    if result["status"] != "ok":
+        return result["status"] in ("frame_unavailable", "field_unavailable", "component_unavailable",
+                                    "nonfinite_field", "outside_mesh")
+
+    def numeric_list(values, size):
+        return (isinstance(values, list) and len(values) == size
+                and all(type(x) in (int, float) for x in values))
+
+    if not isinstance(result.get("unit"), str) or not result["unit"]:
+        return False
+    if request.get("coordinates"):
+        node = result.get("node_id")
+        if type(node) is not int or node < 0 or not numeric_list(result.get("point_um"), 2):
+            return False
+    if request.get("component") == "vector":
+        return numeric_list(result.get("value"), 3)
+    return type(result.get("value")) in (int, float)
+
+
+def verify_measurements(directory, run, plan):
+    """Check the publication links and join each PLT sample to its accepted CSV row."""
+    identity = measurement_identity(directory)
+    manifest = read(directory / "run_manifest.json")
+    index_path = directory / "output_index.json"
+    index = read(index_path) if index_path.is_file() else {}
+    expected = identity["requests"]
+    declared = "current_plot" in manifest or "current_plot" in index
+    if "current_plot" not in run:
+        if expected or declared or identity["sha256"]:
+            raise ValueError(f"Legacy baseline has no CurrentPlot coverage: {directory}")
+        return
+    if run["current_plot"] != identity:
+        raise ValueError(f"Invalid CurrentPlot identity: {directory}")
+    if plan.get("cmd", {}).get("execution_ir") and not (directory / "execution_ir.json").is_file():
+        raise ValueError(f"Missing CurrentPlot request source: {directory}")
+    if not expected and not declared and not identity["sha256"]:
+        return
+    if (not expected or not identity["sha256"] or manifest.get("output_index") != index_path.name
+            or manifest.get("current_plot") != "current_plot.json"
+            or index.get("current_plot") != "current_plot.json"
+            or index.get("schema") != "vela.output_index.v1"):
+        raise ValueError(f"Missing or inconsistent CurrentPlot publication: {directory}")
+
+    report = read(directory / "current_plot.json")
+    # json.loads accepts NaN, Infinity and overflowing exponents.
+    json.dumps(report, allow_nan=False)
+    if (report["schema"] != "vela.current_plot.v1" or report["requests"] != expected
+            or len(report["stages"]) != len(plan["stages"])
+            or len(index["stages"]) != len(plan["stages"])):
+        raise ValueError(f"Invalid CurrentPlot requests or stages: {directory}")
+    offsets = defaultdict(int)
+    unavailable = 0
+    for i, (entry, stage, output) in enumerate(zip(
+            plan["stages"], report["stages"], index["stages"], strict=True)):
+        curve = output["curve"]
+        points = [p for p, _ in indexed_accepted_records(directory / entry["csv"])]
+        name = entry["current_file"]
+        if (not curve or stage["stage"] != i or output["stage"] != i
+                or stage["current_file"] != name or curve["file"] != name
+                or stage["first_row"] != offsets[name] or curve["first_row"] != offsets[name]
+                or output["accepted_points"] != len(points) or run["stages"][i]["accepted_points"] != len(points)):
+            raise ValueError(f"Invalid CurrentPlot stage {i}: {directory}")
+        if entry.get("plt_write") == "all_accepted_steps" and len(stage["samples"]) != len(points):
+            raise ValueError(f"Missing CurrentPlot samples in stage {i}: {directory}")
+        last = -1
+        for sample, accepted, time in zip(stage["samples"], curve["accepted_indices"], curve["t"], strict=True):
+            if (type(accepted) is not int or not last < accepted < len(points) or type(time) not in (int, float)
+                    or sample["accepted_index"] != accepted or sample["point_index"] != points[accepted]
+                    or sample["t"] != time or len(sample["values"]) != len(expected)):
+                raise ValueError(f"Invalid CurrentPlot row in stage {i}: {directory}")
+            last = accepted
+            for value, request in zip(sample["values"], expected, strict=True):
+                if not valid_measurement(value, request["request"]):
+                    raise ValueError(f"Invalid CurrentPlot value in stage {i}: {directory}")
+                unavailable += value["status"] != "ok"
+        offsets[name] += len(stage["samples"])
+    if unavailable != report["unavailable"]:
+        raise ValueError(f"Invalid CurrentPlot availability count: {directory}")
+
+
 def collect(root, environments=None):
     cases = defaultdict(list)
     for path in sorted(root.glob("*/*/baseline.json")):
@@ -67,6 +150,10 @@ def collect(root, environments=None):
                     raise ValueError(f"Invalid {key} at stage {index}: {path}")
             if inputs:
                 resolve_bindings(directory, stage, entry["deck"], inputs)
+        try:
+            verify_measurements(directory, run, plan)
+        except (KeyError, TypeError, AttributeError, ValueError) as error:
+            raise ValueError(f"CurrentPlot validation failed in {directory}: {error}") from error
         if environments is not None:
             # Keep provenance separate from equality of the recorded artifacts.
             settings = directory / "numerical_environment.json"
@@ -83,6 +170,7 @@ def collect(root, environments=None):
 
 def summary(run):
     return {
+        "current_plot": run.get("current_plot", {"coverage": "legacy_unverified"}),
         "inputs": run["inputs"], "profile": run["profile"], "constants": run["constants"],
         "linear_solver_override": run["linear_solver_override"], "field_sha256": run["field_sha256"],
         "stages": [

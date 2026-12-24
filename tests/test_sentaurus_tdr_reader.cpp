@@ -1,8 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 
 #include "vela/io/SentaurusTdrReader.h"
 #include "vela/io/SentaurusTdrWriter.h"
+#include "vela/io/VtuWriter.h"
 
 #include <hdf5.h>
 #include <nlohmann/json.hpp>
@@ -999,6 +1001,48 @@ TEST_CASE("SentaurusTdrReader exports legacy aggregate dopant fields", "[sentaur
     REQUIRE(std::stod(rows[3][2]) == Catch::Approx(1.0e16));
 }
 
+TEST_CASE("Every VTU catalogue field can be exported as a planar TDR field", "[sentaurus][tdr]")
+{
+    SentaurusTdrInventory snapshot{
+        .coordinate_unit = "um",
+        .vertices = {{0, 0}, {1, 0}, {0, 1}},
+        .regions = {{.index = 0, .name = "R.Si", .material = "Silicon", .material_type = 1,
+                     .type = SentaurusTdrRegionType::Material, .triangles = {{0, 1, 2}}}},
+    };
+    for (const auto& spec : tdrFieldCatalogue()) {
+        // The VTU third vector component is zero padding on the planar mesh.
+        REQUIRE((spec.components == 1 || spec.components == 3));
+        const std::size_t count = spec.components == 3 ? 2 : 1;
+        snapshot.fields.push_back({
+            .index = static_cast<int>(snapshot.fields.size()), .name = spec.tdrName,
+            .region_index = 0, .location_type = 0, .unit = spec.unit,
+            .value_count = 3, .component_count = count, .values = std::vector<double>(3 * count, 1.0)});
+    }
+    REQUIRE_FALSE(snapshot.fields.empty());
+    for (const auto writer : {writeSentaurusHdf5Tdr,
+#ifdef VELA_ENABLE_OGAWA_TDR
+                              writeSentaurusOgawaTdr,
+#endif
+                              }) {
+        const auto path = uniqueTempPath("vela_catalogue", ".tdr");
+        writer(path.string(), snapshot);
+        const auto actual = SentaurusTdrReader{}.readInventory(path.string());
+        std::filesystem::remove(path);
+        REQUIRE(actual.fields.size() == snapshot.fields.size());
+        for (std::size_t i = 0; i < actual.fields.size(); ++i) {
+            CAPTURE(snapshot.fields[i].name);
+            CHECK(actual.fields[i].name == snapshot.fields[i].name);
+            CHECK_FALSE(actual.fields[i].unit.empty());
+            CHECK(actual.fields[i].component_count == snapshot.fields[i].component_count);
+            CHECK(actual.fields[i].values == snapshot.fields[i].values);
+        }
+        auto invalid = snapshot;
+        invalid.fields.front().unit = "unknown-unit";
+        CHECK_THROWS_WITH(writer(path.string(), invalid), "TDR: unsupported unit 'unknown-unit'");
+        CHECK_FALSE(std::filesystem::exists(path));
+    }
+}
+
 TEST_CASE("HDF5 TDR writer preserves regional nodal fields and boundary topology", "[sentaurus][tdr]")
 {
     SentaurusTdrInventory original{
@@ -1023,6 +1067,8 @@ TEST_CASE("HDF5 TDR writer preserves regional nodal fields and boundary topology
              .unit = "V/cm", .value_count = 3, .component_count = 2, .values = {1, -2, 3, -4, 5, -6}},
             {.index = 3, .name = "eLifetime", .region_index = 0, .location_type = 0,
              .unit = "s", .value_count = 3, .values = {1e-9, 2e-6, 3e-5}},
+            {.index = 4, .name = "LatticeTemperature", .region_index = 0, .location_type = 0,
+             .unit = "K", .value_count = 3, .values = {300, 310, 320}},
         },
     };
     const auto path = uniqueTempPath("vela_hdf5_plot", ".tdr");
@@ -1030,18 +1076,21 @@ TEST_CASE("HDF5 TDR writer preserves regional nodal fields and boundary topology
     const auto file = H5Fopen(path.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
     REQUIRE(file >= 0);
     CHECK(H5Lexists(file, "/collection/pi/data", H5P_DEFAULT) > 0);
-    const auto exponent = H5Aopen_by_name(file, "/collection/geometry_0/state_0/dataset_3",
-                                         "unit:exponent", H5P_DEFAULT, H5P_DEFAULT);
-    REQUIRE(exponent >= 0);
-    const auto space = H5Aget_space(exponent);
-    REQUIRE(space >= 0);
-    REQUIRE(H5Sget_simple_extent_npoints(space) == 15);
-    std::array<int, 15> powers{};
-    REQUIRE(H5Aread(exponent, H5T_NATIVE_INT, powers.data()) >= 0);
-    H5Sclose(space);
-    H5Aclose(exponent);
-    // No decimal scaling, time to the first power, all other SI powers zero.
-    CHECK(powers == std::array<int, 15>{0, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1});
+    const auto checkUnit = [file](const char* dataset, const std::array<int, 15>& expected) {
+        const auto exponent = H5Aopen_by_name(file, dataset, "unit:exponent", H5P_DEFAULT, H5P_DEFAULT);
+        REQUIRE(exponent >= 0);
+        const auto space = H5Aget_space(exponent);
+        REQUIRE(space >= 0);
+        REQUIRE(H5Sget_simple_extent_npoints(space) == 15);
+        std::array<int, 15> powers{};
+        REQUIRE(H5Aread(exponent, H5T_NATIVE_INT, powers.data()) >= 0);
+        H5Sclose(space);
+        H5Aclose(exponent);
+        CHECK(powers == expected);
+    };
+    // Unscaled seconds and kelvin, each with just one nonzero SI base power.
+    checkUnit("/collection/geometry_0/state_0/dataset_3", {0, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1});
+    checkUnit("/collection/geometry_0/state_0/dataset_4", {0, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1});
     H5Fclose(file);
     const auto actual = SentaurusTdrReader{}.readInventory(path.string());
     std::filesystem::remove(path);
@@ -1055,6 +1104,7 @@ TEST_CASE("HDF5 TDR writer preserves regional nodal fields and boundary topology
     CHECK(actual.regions[3].adjacent_regions == std::vector<int>{0, 1});
     REQUIRE(actual.fields.size() == original.fields.size());
     CHECK(actual.fields[3].unit == "s");
+    CHECK(actual.fields[4].unit == "K");
     CHECK(actual.fields[0].unit == "V");
     CHECK(actual.fields[1].unit == "cm^-3");
     CHECK(actual.fields[2].unit == "V*cm^-1");
