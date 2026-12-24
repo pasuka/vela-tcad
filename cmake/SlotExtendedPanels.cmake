@@ -30,10 +30,10 @@ function(vela_slot_extended_panels target)
     foreach(header GeneralBlockPanelKernel GeneralMatrixMatrix)
         set(path "${eigen_root}/${products}/${header}.h")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
+        file(SHA256 "${path}" ${header}_sha)
         file(READ "${path}" ${header})
-        string(SHA256 ${header}_sha "${${header}}")
     endforeach()
-    if(NOT GeneralBlockPanelKernel_sha STREQUAL "36c7cc1e4b0966c023bd9def95c6d14e63c3133b635aef53dc2bf59f2719336c" OR
+    if(NOT GeneralBlockPanelKernel_sha STREQUAL "92cd0888411b442a7fbf7c017844d5771e0d1cb1041720948249a206029b5cb8" OR
        NOT GeneralMatrixMatrix_sha STREQUAL "ea6c717c19094881634f76c20664580d1d532d8dc2d8eb848d79d49f8c75381e")
         message(STATUS "SLOT BVDS: unverified Eigen headers, using stock panels")
         return()
