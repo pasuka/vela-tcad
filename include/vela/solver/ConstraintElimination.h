@@ -61,9 +61,10 @@ BasicConstraintReduction<long double> assembleScaledConstraintSystem(
 /// Restore explicitly prescribed independent rows after unscaling the
 /// direction. The factored system keeps these rows and its original size.
 /// Every selected row must have a finite nonzero pivot and no numerical
-/// off-diagonals. Re-evaluate the defect on the original system afterward.
+/// off-diagonals. Returns true if restoration changed any component,
+/// including the sign of zero, invalidating an already computed defect.
 template<class Scalar>
-void restoreIndependentConstraintRows(
+bool restoreIndependentConstraintRows(
     const Eigen::SparseMatrix<Scalar>& matrix,
     const Eigen::Matrix<Scalar, Eigen::Dynamic, 1>& rhs,
     std::span<const int> constraintRows,

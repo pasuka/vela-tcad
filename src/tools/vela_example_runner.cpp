@@ -36,6 +36,7 @@
 #include "vela/solver/LinearSolver.h"
 #ifdef VELA_ARITHMETIC_EXTENDED80
 #include "vela/solver/ExtendedFixedBiasNewton.h"
+#include "vela/solver/detail/ExtendedPanel.h"
 #include "vela/equation/ExtendedMetalDevice.h"
 #include "vela/solver/PopulationState.h"
 #include "vela/equation/ExtendedAveragePoissonGeometry.h"

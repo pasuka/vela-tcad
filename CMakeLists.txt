@@ -735,6 +735,7 @@ target_link_libraries(vela_example_runner PRIVATE vela_core)
 
 # Each runner links a single arithmetic implementation. Keep both core builds
 # on the same dependency, compiler-option and source configuration.
+option(VELA_ENABLE_SLOT_BVDS_P0 "Enable the extended80 SLOT BVDS performance candidate" OFF)
 include(CheckCXXSourceCompiles)
 check_cxx_source_compiles([=[
     #include <limits>
@@ -760,6 +761,11 @@ if(VELA_HAS_EXTENDED80)
         src/equation/ExtendedPopulationDevice.cpp
     src/equation/ExtendedPhuMobPopulation.cpp)
     target_compile_definitions(vela_core_extended80 PUBLIC VELA_ARITHMETIC_EXTENDED80=1)
+    if(VELA_ENABLE_SLOT_BVDS_P0)
+        target_compile_definitions(vela_core_extended80 PUBLIC VELA_SLOT_BVDS_P0=1)
+        include(cmake/SlotExtendedPanels.cmake)
+        vela_slot_extended_panels(vela_core_extended80)
+    endif()
     add_executable(vela_example_runner_extended80 src/tools/vela_example_runner.cpp)
     target_link_libraries(vela_example_runner_extended80 PRIVATE vela_core_extended80)
     add_dependencies(vela_example_runner vela_example_runner_extended80)

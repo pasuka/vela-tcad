@@ -170,6 +170,7 @@ ExtendedFixedBiasNewtonResult solveExtendedPopulationNewton(
         };
         if (update == 0 && config.scaledResidualTolerance && residualAccepted() && physicsAccepted()) {
             result.certifiedSeed = true;
+            result.contactCurrents = std::move(frame.contactCurrents);
             result.converged = true;
             return result;
         }
@@ -289,6 +290,7 @@ ExtendedFixedBiasNewtonResult solveExtendedPopulationNewton(
             (!circuit || !circuit->enforceLoadLine ||
              std::abs(acceptedLoadResidual) <= circuit->tolerance_V);
         if (updateCriterionSatisfied && residualAccepted() && physicsAccepted()) {
+            result.contactCurrents = std::move(frame.contactCurrents);
             result.converged = true;
             return result;
         }
