@@ -932,7 +932,8 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict, sources=None) 
                         "numberofthreads", "number_of_threads", "numberofsolverthreads", "number_of_solver_threads"}:
                 if value is None or group is not None or negated:
                     raise SyntaxIssue(f"{name} requires one numeric assignment", key.line, text)
-            if base in {"relerrcontrol", "derivatives", "avalderivatives", "exitonfailure", "wallclock"}:
+            if base in {"relerrcontrol", "derivatives", "avalderivatives", "exitonfailure",
+                        "wallclock", "printlinearsolver"}:
                 if value is not None or group is not None:
                     raise SyntaxIssue(f"{name} does not take arguments", key.line, text)
             if base == "iterations":
@@ -1048,6 +1049,8 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict, sources=None) 
                 math["exit_on_failure"] = not negated
             elif base == "wallclock":
                 math["wall_clock"] = not negated
+            elif base == "printlinearsolver":
+                math["print_linear_solver"] = not negated
             elif base in ("numberofsolverthreads", "number_of_solver_threads"):
                 count = parse_int(value, "NumberOfSolverThreads")
                 if sources is not None:
@@ -1093,7 +1096,6 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict, sources=None) 
                   (base == "avalflatelementexclusion" and ctx.native_sti_avalanche
                    and not negated and group is None and value is not None
                    and parse_number(value, name) == 1.5) or
-                  (base == "printlinearsolver" and not negated and group is None and value is None) or
                   (base == "transient" and not negated and group is None
                    and value is not None and value.value.lower() == "be")):
                 math["ignored"].append({"keyword": name, "value": value.value if value else None,

@@ -18,6 +18,7 @@ import time
 
 from ..cmd_parser import parse_cmd_file
 from ..keyword_audit import math_keywords, solve_observation
+from ..linear_selection import resolve_linear_solver
 from ..cmd_parser.syntax import SourceNumber
 from .configuration import resolve_configuration, select_transport
 from .newton_report import attempt_summary, history_stamp
@@ -190,10 +191,6 @@ class DeviceRun:
             if self.lock.stale:
                 owner = self.lock.previous
                 self.log("WARNING", f"W701: Stale lock from PID {owner['pid']} on {owner['host']} replaced")
-            # Keep parser findings available even when the log severity hides warnings.
-            self.manifest["input_warnings"] = list(self.ir["warnings"])
-            for warning in self.manifest["input_warnings"]:
-                self.log("WARNING", json.dumps(warning))
             slot_context = slot_report = sti_binding = None
             finite_metal_path = getattr(self.options, "finite_metal", None)
             try:
@@ -217,8 +214,23 @@ class DeviceRun:
                     self.ir, sti_binding = bind_sti_ialmob(self.ir, self.cmd, sidecar["sti_ialmob"])
                     write_json(self.work / "sti_ialmob_binding.json", sti_binding)
                     self.manifest["sti_ialmob_binding"] = "sti_ialmob_binding.json"
+                # SLOT and STI can qualify an initially rejected Enormal model.
+                # Decide only after they have supplied the final execution IR.
+                if self.ir["verdict"]["accepted"]:
+                    try:
+                        self.manifest["linear_solver"] = resolve_linear_solver(
+                            self.ir, self.math_sources, getattr(self.options, "linear_solver", None),
+                            os.environ.get("VELA_LINEAR_SOLVER") or None,
+                            fixed=bool(getattr(self.options, "trenchgate_nmos_bv", None)))
+                    except ValueError as exc:
+                        raise RunError("E407", str(exc)) from exc
             except (OSError, ValueError, KeyError, TypeError, sv.SchemaError, sv.ValidationError) as error:
                 raise RunError("E409", f"Invalid explicit Vela configuration: {error}") from error
+            finally:
+                # Keep unresolved parser findings even on failure or at log level error.
+                self.manifest["input_warnings"] = list(self.ir["warnings"])
+                for warning in self.manifest["input_warnings"]:
+                    self.log("WARNING", json.dumps(warning))
             if not self.ir["verdict"]["accepted"]:
                 for error in self.ir["errors"]:
                     self.log("FATAL", json.dumps(error))
@@ -239,7 +251,7 @@ class DeviceRun:
             runner_name = "vela_example_runner_extended80" if precision == "extended80" else "vela_example_runner"
             self.manifest["arithmetic"] = {"requested": precision, "runner": runner_name,
                 "capability_check": "not_evaluated",
-                "linear_solver_override": os.environ.get("VELA_LINEAR_SOLVER") or None}
+                "linear_solver_override": self.manifest["linear_solver"]["backend"]}
             try:
                 runner = (None if self.options.check and self.arithmetic_input is None
                           else executable(runner_name, location))
@@ -502,6 +514,8 @@ class DeviceRun:
                 if self.options.initial_only or self.options.tdr_format or self.finite_metal_layout:
                     raise RunError("E407", "TrenchGate BV requires all stages, ideal contacts and VTU output")
                 run_profile(self, wide, self.options.trenchgate_nmos_bv.resolve(strict=True))
+                if self.ir["math"].get("print_linear_solver"):
+                    self.log("WARNING", "PrintLinearSolver unavailable for the fixed TrenchGate BV profile")
             else:
                 if runner is None:
                     self.manifest["arithmetic"]["capability_check"] = "failed"
@@ -550,6 +564,13 @@ class DeviceRun:
                                "reported_arithmetic_precision": reported_precision}
                     runtime["linear_solve_trace"] = solve_observation(
                         trace, self.manifest["arithmetic"]["linear_solver_override"])
+                    observation = runtime["linear_solve_trace"]
+                    if self.ir["math"].get("print_linear_solver"):
+                        report = {"stage": index, "selection": self.manifest["linear_solver"],
+                                  "observation": observation}
+                        runtime["linear_solver_report"] = report
+                        level = "WARNING" if observation["status"] == "unreported" else "INFO"
+                        self.log(level, "PrintLinearSolver " + json.dumps(report, sort_keys=True))
                     if self.ir["math"].get("wall_clock"):
                         runtime["wall_time_s"] = elapsed
                     if records:
@@ -579,6 +600,9 @@ class DeviceRun:
                         raise RunError("E406", f"Generated deck '{stage['deck']}' was rejected by runner", stderr=stderr)
                     if status not in (0, 1):
                         raise RunError("E503", f"Solver terminated abnormally (exit code {status})", stderr=stderr)
+                    if (status == 0 and self.manifest["linear_solver"]["source"] in ("cli", "cmd")
+                            and observation["status"] in ("override_not_observed", "unreported")):
+                        raise RunError("E503", "Explicit linear solver selection could not be verified", stderr=stderr)
                     if index == 0 and (status != 0 or not records):
                         raise RunError("E501", "Equilibrium stage failed", stderr=stderr)
                     if (status != 0 or not (reached or stopped)) and self.result.stage_plan["exit_on_failure"]:
@@ -941,6 +965,8 @@ class DeviceRun:
             env["VELA_LINEAR_THREADS"] = binding["VELA_LINEAR_THREADS"]
         env["HDF5_USE_FILE_LOCKING"] = "FALSE"
         env["VELA_TRACE_LINEAR_SOLVES"] = "1"
+        if self.manifest["linear_solver"]["source"] in ("cli", "cmd"):
+            env["VELA_LINEAR_SOLVER"] = self.manifest["linear_solver"]["backend"]
         profile = "debug" if self.options.verbose else self.result.decks[index].get("runtime_log", {}).get("profile", "default")
         # Keep runner arguments ASCII. Its narrow filesystem API cannot accept
         # Unicode Windows paths; Python publishes the user's log and filenames.

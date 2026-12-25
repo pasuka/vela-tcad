@@ -162,6 +162,9 @@ def main(argv=None):
                         help="Vela limitation: run only the first emitted stage; native initial-save semantics not verified")
     device.add_argument("--exit-on-failure", action="store_true")
     device.add_argument("--threads", type=int)
+    device.add_argument("--linear-solver", choices=("cmd", "sparselu", "umfpack", "pardiso_mkl"),
+                        help="Override VELA_LINEAR_SOLVER for double precision. "
+                             "cmd requires a standalone Math Method=Pardiso")
     device.add_argument("--verbose", action="store_true")
     device.add_argument("--log-level", choices=FILE_LOG_LEVELS, default="debug",
                         help="Minimum severity in the SDevice output log (default: debug)")

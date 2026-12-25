@@ -5,17 +5,44 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import unittest
 import xml.etree.ElementTree as ET
 
 from scripts.audit_sdevice_keywords import ROOT, matrix, registered_tests, validate_pairs
 from scripts.vela_sdevice.cmd_parser import parse_cmd_text
 from scripts.vela_sdevice.keyword_audit import math_keywords, solve_observation
+from scripts.vela_sdevice.linear_selection import resolve_linear_solver
 from tests.regression.test_sdevice_cmd_parser import deck
 from tests.regression.test_sdevice_tdr_roundtrip import CMD, GRID, Pn2dFixtures, read_json
 
 
 class KeywordMatrix(unittest.TestCase):
+    def test_explicit_solver_selection_guards(self):
+        def resolve(control, *, fixed=False, scoped=False):
+            text = deck() + "Math { " + control + " }"
+            if scoped:
+                text = re.sub(r"Coupled(?:\([^)]*\))?", "Coupled(Method=Blocked)", text, count=1)
+            sources = []
+            ir = parse_cmd_text(text, path_name="case.cmd", math_sources=sources)
+            self.assertTrue(ir["verdict"]["accepted"], ir["errors"])
+            return resolve_linear_solver(ir, sources, "cmd", "sparselu", fixed=fixed), ir
+
+        selection, ir = resolve("Method=ParDiSo NumberOfSolverThreads=3")
+        self.assertEqual(selection["backend"], "pardiso_mkl")
+        self.assertEqual([w["text"] for w in ir["warnings"] if w["id"] == "W102"],
+                         ["NumberOfSolverThreads=3"])
+        self.assertEqual([r["keyword"] for r in ir["math"]["ignored"]], ["NumberOfSolverThreads"])
+        for control in ("", "Method=Blocked", "Method=ILS", "SubMethod=Pardiso",
+                        "Method=Blocked SubMethod=Pardiso", "Method=Pardiso Method=Pardiso",
+                        "Method=Pardiso SubMethod=Pardiso", "Method=Pardiso ExtendedPrecision(80)"):
+            with self.subTest(control=control), self.assertRaises(ValueError):
+                resolve(control)
+        with self.assertRaises(ValueError):
+            resolve("Method=Pardiso", fixed=True)
+        with self.assertRaises(ValueError):
+            resolve("Method=Pardiso", scoped=True)
+
     def test_fixture_matrix(self):
         expected = read_json(ROOT / "docs/sdevice_math_keywords.json")
         self.assertEqual(matrix(), expected)
@@ -74,6 +101,65 @@ class KeywordMatrix(unittest.TestCase):
 
 
 class KeywordSolves(Pn2dFixtures, unittest.TestCase):
+    def test_explicit_backend_and_print(self):
+        source = (self.source / CMD).read_text(encoding="utf-8")
+        source = source.replace("pn2d_msh.tdr", GRID)
+        evidence = []
+
+        def invoke(name, method, choice, *, check=False, rejected=False, env_backend="sparselu"):
+            folder = self.work / name
+            shutil.copytree(self.source, folder)
+            text = source.replace("Math {", "Math {\n  " + method, 1)
+            (folder / CMD).write_text(text, encoding="utf-8")
+            args = [self.launcher, "--allow-lossy", "--plot-final-only", "--linear-solver", choice]
+            if check:
+                args.append("--check")
+            env = dict(os.environ, VELA_LINEAR_SOLVER=env_backend, VELA_LINEAR_THREADS="1")
+            result = subprocess.run([*args, CMD], cwd=folder, env=env, timeout=120,
+                                    capture_output=True, text=True, errors="replace")
+            work = folder / (Path(CMD).stem + "_vela")
+            run = read_json(work / "run_manifest.json")
+            if rejected:
+                self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+                self.assertIn("E407", (work / "fail_report.json").read_text(encoding="utf-8"))
+                self.assertFalse(run["stages"])
+                return
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            evidence.append({key: run[key] for key in ("linear_solver", "math_keywords", "input_warnings",
+                                                      "check_only", "exit_code", "stages")})
+            if check:
+                self.assertFalse(run["stages"])
+                self.assertEqual(run["math_keywords"][0]["status"], "configured")
+            else:
+                self.assertTrue(run["stages"])
+                for stage in run["stages"]:
+                    self.assertTrue(stage["goal_reached"])
+                    self.assertEqual(stage["linear_solve_trace"]["status"], "matches_override")
+                    self.assertEqual(set(stage["linear_solve_trace"]["completed"]), {run["linear_solver"]["backend"]})
+            log_path = read_json(work / "execution_ir.json")["files"]["output"]["resolved"]
+            return run, (folder / log_path).read_text(encoding="utf-8")
+
+        invoke("ambiguous", "Method=Blocked SubMethod=Pardiso", "cmd", rejected=True)
+        invoke("check", "Method=Pardiso PrintLinearSolver", "cmd", check=True)
+        enabled, log = invoke("explicit", "Method=Pardiso PrintLinearSolver", "sparselu",
+                              env_backend="unavailable_backend")
+        self.assertEqual(enabled["linear_solver"]["source"], "cli")
+        self.assertEqual(enabled["math_keywords"][0]["status"], "ignored")
+        self.assertEqual(enabled["math_keywords"][1]["status"], "observed")
+        self.assertIn("[INFO] PrintLinearSolver ", log)
+        silent, log = invoke("silent", "Method=Pardiso -PrintLinearSolver", "sparselu",
+                             env_backend="unavailable_backend")
+        self.assertNotIn("[INFO] PrintLinearSolver ", log)
+        self.assertNotIn("linear_solver_report", silent["stages"][0])
+        if os.environ.get("VELA_KEYWORD_TEST_MKL") == "1":
+            mapped, _ = invoke("mapped", "Method=ParDiSo PrintLinearSolver", "cmd")
+            self.assertEqual(mapped["linear_solver"]["source"], "cmd")
+            self.assertEqual(mapped["linear_solver"]["backend"], "pardiso_mkl")
+            self.assertEqual(mapped["math_keywords"][0]["status"], "observed")
+            self.assertNotIn("W102", [w["id"] for w in mapped["input_warnings"]])
+        if output := os.environ.get("VELA_SELECTION_EVIDENCE"):
+            Path(output).write_text(json.dumps(evidence, indent=2), encoding="utf-8")
+
     def test_paired_controls(self):
         original = (self.source / CMD).read_text(encoding="utf-8")
         original = re.sub(r'Grid\s*=\s*"[^"]+"', f'Grid = "{GRID}"', original)

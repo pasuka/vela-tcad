@@ -22,7 +22,7 @@ def solve_observation(trace, override):
 
 
 CONTROLS = {"method", "submethod", "transient", "numberofthreads",
-            "numberofsolverthreads", "wallclock", "plotexplicit"}
+            "numberofsolverthreads", "wallclock", "plotexplicit", "printlinearsolver"}
 
 
 def control_name(keyword):
@@ -34,6 +34,7 @@ def math_keywords(sources, ir, manifest, plan=None, cli_threads=None):
     rows = []
     last = {}
     stages = manifest.get("stages", [])
+    selection = manifest.get("linear_solver", {})
     for source in sources:
         key = control_name(source["keyword"])
         if key not in CONTROLS:
@@ -51,6 +52,15 @@ def math_keywords(sources, ir, manifest, plan=None, cli_threads=None):
                      and control_name(w["text"].split("=")[0].strip()) == key for w in ir["warnings"]):
                 row.update(finding="W102", parsed=source.get("parsed", source.get("argument")))
             continue
+        if key == "method" and selection.get("source") == "cmd":
+            row.update(parsed=source["argument"], origin="cmd", effective=selection["backend"],
+                       status="configured", evidence="linear_solver")
+            if stages:
+                observations = [s.get("linear_solve_trace", {}).get("status") for s in stages]
+                row["evidence"] = "stages/*/linear_solve_trace"
+                row["status"] = ("observed" if all(s in ("matches_override", "multiple_policies")
+                                                   for s in observations) else "limited")
+            continue
         if key in ("method", "submethod", "transient"):
             row.update(status="not_applicable" if key == "transient" else "ignored",
                        parsed=source["argument"], finding="W102", evidence="input_warnings")
@@ -59,7 +69,7 @@ def math_keywords(sources, ir, manifest, plan=None, cli_threads=None):
             previous = last[key]
             previous.update(status="superseded", replaced_at=line)
         last[key] = row
-        if key in ("wallclock", "plotexplicit"):
+        if key in ("wallclock", "plotexplicit", "printlinearsolver"):
             row["parsed"] = not source["keyword"].startswith("-")
         if key == "numberofsolverthreads" and row["parsed"] not in (1, 2, 4):
             row.update(status="unsupported", finding="W102", evidence="input_warnings")
@@ -82,6 +92,15 @@ def math_keywords(sources, ir, manifest, plan=None, cli_threads=None):
                        evidence="solver_threads")
             if origin != "cmd":
                 row["status"] = "overridden" if origin in ("environment", "cli_cap") else "limited"
+        elif key == "printlinearsolver":
+            row.update(effective=ir["math"]["print_linear_solver"], evidence="execution_ir.json/math")
+            if stages:
+                verified = all(("linear_solver_report" in s) == row["effective"]
+                               and (not row["effective"] or
+                                    s.get("linear_solve_trace", {}).get("status") != "unreported")
+                               for s in stages)
+                row.update(status="observed" if verified else "limited",
+                           evidence="stages/*/linear_solver_report")
         elif key == "wallclock":
             row.update(effective=ir["math"].get("wall_clock", False), evidence="math_resolution.json/math")
             if stages:
