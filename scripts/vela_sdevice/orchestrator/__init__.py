@@ -17,6 +17,7 @@ import threading
 import time
 
 from ..cmd_parser import parse_cmd_file
+from ..keyword_audit import math_keywords, solve_observation
 from ..cmd_parser.syntax import SourceNumber
 from .configuration import resolve_configuration, select_transport
 from .newton_report import attempt_summary, history_stamp
@@ -537,7 +538,7 @@ class DeviceRun:
                         self.log("INFO", f"Current Time mapping bound to {current} A/um at stage {index}")
                     self.log("STAGE", f"Begin stage {index}: {stage['kind']}")
                     started = time.perf_counter()
-                    status, records, stderr, reported_precision = self._execute(index, runner)
+                    status, records, stderr, reported_precision, trace = self._execute(index, runner)
                     elapsed = time.perf_counter() - started
                     reached, voltages = self._reached(index, records)
                     stopped = self._break_reached(index, records)
@@ -547,6 +548,8 @@ class DeviceRun:
                                "input_stage": self.result.input_stages.get(index),
                                "requested_arithmetic_precision": precision,
                                "reported_arithmetic_precision": reported_precision}
+                    runtime["linear_solve_trace"] = solve_observation(
+                        trace, self.manifest["arithmetic"]["linear_solver_override"])
                     if self.ir["math"].get("wall_clock"):
                         runtime["wall_time_s"] = elapsed
                     if records:
@@ -671,6 +674,9 @@ class DeviceRun:
                             if measurements["unavailable"]:
                                 self.log("WARNING", f"W202: {measurements['unavailable']} CurrentPlot "
                                          "measurements unavailable, see current_plot.json")
+                    self.manifest["math_keywords"] = math_keywords(
+                        self.math_sources, self.ir, self.manifest,
+                        self.result.stage_plan if self.result else None, self.options.threads)
                     write_json(self.work / "run_manifest.json", self.manifest)
                     self.log("SUMMARY", json.dumps({"exit_code": exit_code, "stages": self.manifest["stages"],
                         "outputs": self.manifest["outputs"]}))
@@ -934,6 +940,7 @@ class DeviceRun:
         if binding := self.manifest.get("solver_threads"):
             env["VELA_LINEAR_THREADS"] = binding["VELA_LINEAR_THREADS"]
         env["HDF5_USE_FILE_LOCKING"] = "FALSE"
+        env["VELA_TRACE_LINEAR_SOLVES"] = "1"
         profile = "debug" if self.options.verbose else self.result.decks[index].get("runtime_log", {}).get("profile", "default")
         # Keep runner arguments ASCII. Its narrow filesystem API cannot accept
         # Unicode Windows paths; Python publishes the user's log and filenames.
@@ -1041,7 +1048,7 @@ class DeviceRun:
             elif self.proc.returncode == 0:
                 raise RunError("E202", "Extended80 stage reported success without accepted state data")
         if strict and index not in self.extended_states:
-            return self.proc.returncode, [], "\n".join(captured), reported_precision
+            return self.proc.returncode, [], "\n".join(captured), reported_precision, None
         try:
             records = self.publisher.update(index, final=True)
         except (OSError, ValueError) as error:
@@ -1049,7 +1056,8 @@ class DeviceRun:
         if report_progress:
             for row in records[progress_count[0]:]:
                 record("PROGRESS", f"stage={index} bias={row['bias_V']} V accepted")
-        return self.proc.returncode, records, "\n".join(captured), reported_precision
+        return (self.proc.returncode, records, "\n".join(captured), reported_precision,
+                accepted_summary.get("linear_solve_trace"))
 
     def _reached(self, index, records):
         stage = self.result.stage_plan["stages"][index]

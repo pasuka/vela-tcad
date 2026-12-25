@@ -825,6 +825,50 @@ CurrentPlot {
   `/Element` 请求未提供时按 W202 跳过，未知后缀按 W104 记录。
   若 `PlotExplicit` 在覆盖处理后没有任何可识别的字段，E407 阻止空列表被解释为导出所有字段。
 
+#### Math 关键字的运行证据
+
+`run_manifest.json` 的 `math_keywords` 按 CMD 出现顺序记录下列七个 Math 选项。
+`line`、`text` 保留位置和原文，`parsed` 记录解析值，`effective`、`origin`
+在可解析出最终配置时记录绑定结果和来源，`evidence` 指向清单字段或工作目录文件。
+重复设置保留先前记录并标记 `superseded`。整份脚本被拒绝时标为 `blocked`，
+需结合脚本的错误和预处理诊断判断原因。仅通过解析或 `--check` 不能证明已执行求解。
+
+| Math 选项 | 验证方式及边界 |
+| --- | --- |
+| `Method`、`SubMethod` | 保留请求和 W102，状态为 `ignored`。不会把 Blocked 或 Pardiso 翻译为 Vela 后端。缺少方法名或对该赋值使用否定形式会报错。 |
+| `Transient=BE` | 当前稳态流程中标为 `not_applicable`，保留 W102。不能据此推断支持瞬态求解。 |
+| `NumberOfThreads` | 对照阶段计划的线程配置和子进程环境。命令行覆盖时为 `overridden`。 |
+| `NumberOfSolverThreads` | 对照 `solver_threads` 与后端记录。未支持的正整数标记 `unsupported` 并发出 W102。 |
+| `WallClock` | 核对各求解阶段是否出现 `wall_time_s`。 |
+| `PlotExplicit` | 核对实际发布的 VTU 节点场集合，配置值与最终输出分开保存。 |
+
+常规直流扫描中，`stages[].linear_solve_trace.completed` 按调用线程上成功返回的
+LinearSolver 求解策略计数。计数可以包含内部求解，不等于 Newton 迭代数。
+`pardiso_thread_limits` 按 PARDISO 第 33 阶段使用的线程上限计数，不测量 CPU 并发度。
+`matches_override`、`override_not_observed`、`multiple_policies` 描述与环境变量
+`VELA_LINEAR_SOLVER` 的对照，单靠名称差异不能认定自动回退。
+未指定覆盖且有记录时标记 `observed`。空计数为 `no_dispatch`，没有报告为
+`unreported`，两者均不证明某个后端生效。直接调用 runner 时可设置
+`VELA_TRACE_LINEAR_SOLVES=1` 启用记录。
+
+[原始 CMD 清单](sdevice_math_keywords.json) 来自 `tests/fixtures/sdevice`，包含被拒绝的输入。
+以下 Linux 命令在仓库根目录运行，使用已经构建的测试目录。第一条用于有意更新清单。
+如已配置 oneMKL 动态库并启用了 PARDISO，可在运行测试前另设
+`export VELA_KEYWORD_TEST_MKL=1` 加入 1、2 线程对照。
+
+```bash
+python scripts/audit_sdevice_keywords.py --output docs/sdevice_math_keywords.json
+ctest --test-dir build --show-only=json-v1 > build/inventory.json
+VELA_KEYWORD_EVIDENCE="$PWD/build/pairs.json" ctest --test-dir build --no-tests=error \
+  -R '^sdevice_keyword_(matrix|behavior)$' --output-on-failure
+python scripts/audit_sdevice_keywords.py --inventory build/inventory.json \
+  --proof build/pairs.json --output build/keyword-matrix.json
+```
+
+动态清单把 CTest 登记与实际运行分开。只有 `paired_runs` 附有 PN2D 零偏压展开后的
+CMD、PLT 摘要、阶段和字段证据。`registered_only` 表示仅找到入口，不能计为回归通过。
+相同 PLT 摘要用于检查忽略项是否影响本算例，不代表与 Sentaurus 数值等价。
+
 ### 3.6 核对物理模型与端口绑定
 
 `sd-sim --check` 和正式仿真生成阶段计划时，`run_manifest.json` 的

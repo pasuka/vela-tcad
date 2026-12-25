@@ -2,6 +2,7 @@
 #include "vela/solver/ExtendedSparseLu.h"
 #include "DirectBackend.h"
 #include "vela/solver/LinearSystemSample.h"
+#include "vela/solver/LinearSolveTrace.h"
 #include "LinearCapture.h"
 #include "LinearBackend.h"
 #if defined(VELA_HAS_UMFPACK)
@@ -803,6 +804,8 @@ VectorXd LinearSolver::solveUnreduced(const SparseMatrixd& A, const VectorXd& b)
         if (auto* sample = LinearSystemSample::matching(matrix->rows()))
             sample->record(*matrix, b, x, backend_);
         if(!captureDirectory_.empty()) detail::captureLinearInput(captureDirectory_,*matrix,b,x);
+        if (auto* trace = LinearSolveTrace::active(); trace && matrix->rows() > 0)
+            ++trace->completed[backend_];
         return x;
     };
     // A promoted binary64 solve must be sampled at this boundary after

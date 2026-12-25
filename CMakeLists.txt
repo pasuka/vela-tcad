@@ -2221,6 +2221,17 @@ set_tests_properties(schottky_reference_workflow PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 vela_set_windows_msys2_test_path(schottky_reference_workflow)
 
+add_test(NAME sdevice_keyword_matrix
+    COMMAND ${Python3_EXECUTABLE} -m unittest tests.regression.test_sdevice_keyword_behavior.KeywordMatrix)
+add_test(NAME sdevice_keyword_behavior
+    COMMAND ${Python3_EXECUTABLE} -m unittest tests.regression.test_sdevice_keyword_behavior.KeywordSolves)
+foreach(_keyword_test IN ITEMS sdevice_keyword_matrix sdevice_keyword_behavior)
+    set_tests_properties(${_keyword_test} PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} LABELS "sdevice" TIMEOUT 600)
+    vela_set_windows_msys2_test_path(${_keyword_test})
+endforeach()
+set_property(TEST sdevice_keyword_behavior APPEND PROPERTY ENVIRONMENT "VELA_SD_SIM=$<TARGET_FILE:sd-sim>")
+
 add_test(NAME sdevice_baseline_tools
     COMMAND ${Python3_EXECUTABLE} -m unittest tests.regression.test_sdevice_baseline)
 set_tests_properties(sdevice_baseline_tools PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
