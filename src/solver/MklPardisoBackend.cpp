@@ -1,4 +1,5 @@
 #include "DirectBackend.h"
+#include "vela/solver/LinearSolveTrace.h"
 #include "vela/core/PerformanceProfiler.h"
 #include <array>
 #include <atomic>
@@ -152,6 +153,8 @@ public:
             }
         }
         checked(33,rhs.data(),x.data());
+        if (auto* trace = LinearSolveTrace::active())
+            ++trace->pardisoThreadLimits[std::to_string(threadCount_)];
         observePerformanceValue("linear.mkl_refinement_steps",ip_[6]);
         observePerformanceValue("linear.mkl_perturbed_pivots",ip_[13]);
         observePerformanceValue("linear.mkl_threads",threadCount_);

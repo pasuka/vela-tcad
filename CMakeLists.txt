@@ -2227,6 +2227,17 @@ set_tests_properties(schottky_reference_workflow PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 vela_set_windows_msys2_test_path(schottky_reference_workflow)
 
+add_test(NAME sdevice_keyword_matrix
+    COMMAND ${Python3_EXECUTABLE} -m unittest tests.regression.test_sdevice_keyword_behavior.KeywordMatrix)
+add_test(NAME sdevice_keyword_behavior
+    COMMAND ${Python3_EXECUTABLE} -m unittest tests.regression.test_sdevice_keyword_behavior.KeywordSolves)
+foreach(_keyword_test IN ITEMS sdevice_keyword_matrix sdevice_keyword_behavior)
+    set_tests_properties(${_keyword_test} PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} LABELS "sdevice" TIMEOUT 600)
+    vela_set_windows_msys2_test_path(${_keyword_test})
+endforeach()
+set_property(TEST sdevice_keyword_behavior APPEND PROPERTY ENVIRONMENT "VELA_SD_SIM=$<TARGET_FILE:sd-sim>")
+
 add_test(NAME sdevice_baseline_tools
     COMMAND ${Python3_EXECUTABLE} -m unittest tests.regression.test_sdevice_baseline)
 set_tests_properties(sdevice_baseline_tools PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -2491,6 +2502,24 @@ if(_reference_u2022_cases)
         endif()
         vela_label_sds_case(reference_u2022_${_case})
         vela_set_windows_msys2_test_path(reference_u2022_${_case})
+        if(_case STREQUAL "gate_contacts" OR _case STREQUAL "schottky_iv")
+            set(_switch_backends sparselu pardiso_mkl)
+            if(TARGET PkgConfig::UMFPACK)
+                list(APPEND _switch_backends umfpack)
+            endif()
+            foreach(_backend IN LISTS _switch_backends)
+                set(_switch_test sdevice_solver_switch_${_case}_${_backend})
+                add_test(NAME ${_switch_test}
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_reference_u2022_ci.py
+                        ${_case} --launcher $<TARGET_FILE:sd-sim>
+                        --output ${CMAKE_CURRENT_BINARY_DIR}/sdevice-solver-switch/${_backend}
+                        --solver-via-cli --linear-solver ${_backend}
+                        ${_reference_u2022_vtu_args} ${_sdevice_ctest_tdr_args})
+                set_tests_properties(${_switch_test} PROPERTIES
+                    LABELS "reference;reference-u2022;sdevice;solver-switch" TIMEOUT ${_reference_u2022_timeout})
+                vela_set_windows_msys2_test_path(${_switch_test})
+            endforeach()
+        endif()
     endforeach()
     foreach(_time_and_case IN ITEMS "750;singledevice_idvg_linear" "750;transportmodels_dg_idvg" "560;transportmodels_dg_idvd"
             "340;bjtcurrentbc" "280;transportmodels_idvg" "230;transportmodels_idvd" "135;bjt_m1")

@@ -201,8 +201,11 @@ Solve { Quasistationary(Goal {Name="drain" Voltage=10}) {
         ir = self.findings(deck() + "Math { Number_Of_Threads=5 PrintLinearSolver }\n")
         self.assertTrue(ir["verdict"]["accepted"])
         self.assertEqual(5, ir["math"]["number_of_threads"])
-        self.assertEqual("PrintLinearSolver", ir["math"]["ignored"][-1]["keyword"])
-        self.assertIn("W102", [warning["id"] for warning in ir["warnings"]])
+        self.assertTrue(ir["math"]["print_linear_solver"])
+        self.assertNotIn("W102", [warning["id"] for warning in ir["warnings"]])
+        disabled = self.findings(deck() + "Math { PrintLinearSolver -PrintLinearSolver }")
+        self.assertFalse(disabled["math"]["print_linear_solver"])
+        self.assertIn("E104", self.findings(deck() + "Math { PrintLinearSolver=1 }")["verdict"]["fatal_ids"])
 
     def test_grouped_unsupported_math_retains_full_spelling(self) -> None:
         ir = self.findings(deck() + "Math { AvalDensGradQF() }\n")

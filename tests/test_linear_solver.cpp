@@ -6,9 +6,30 @@
 #include "vela/core/PerformanceProfiler.h"
 #include "vela/solver/ConstraintElimination.h"
 #include "vela/solver/LinearSolver.h"
+#include "vela/solver/LinearSolveTrace.h"
 #include "vela/solver/ExtendedSparseLu.h"
 #include "vela/solver/LinearRefinement.h"
 #include "vela/solver/PopulationState.h"
+
+TEST_CASE("Linear trace counts only successful dispatches in its own scope", "[linear_solver][trace]") {
+    using namespace vela;
+    REQUIRE(LinearSolveTrace::active() == nullptr);
+    {
+        LinearSolveTrace trace;
+        LinearSolver solver("sparselu");
+        SparseMatrixd a(2,2);
+        a.insert(0,0)=2.; a.insert(0,1)=1.; a.insert(1,0)=1.; a.insert(1,1)=2.;
+        REQUIRE_THROWS(solver.solve(a, VectorXd::Zero(3)));
+        CHECK(trace.completed.empty());
+        VectorXd x(2); x << 3., -1.;
+        CHECK((solver.solve(a,a*x)-x).norm()<1e-12);
+        CHECK(trace.completed.at("sparselu")==1);
+        LinearSolveTrace inner;
+        CHECK((solver.solve(a,a*x)-x).norm()<1e-12);
+        CHECK(inner.completed==trace.completed);
+    }
+    CHECK(LinearSolveTrace::active() == nullptr);
+}
 
 TEST_CASE("Selected backend handles a scalar left by exact constraint substitution", "[linear_solver][constraints]") {
     using namespace vela;
@@ -824,6 +845,7 @@ TEST_CASE("Opt-in MKL PARDISO preserves equations and invalidates cached factors
         return;
     }
     LinearSolver solver("pardiso_mkl");
+    LinearSolveTrace trace;
     SparseMatrixd a(4,4);
     a.insert(0,0)=1.00000001; // Non-unit affine constraint.
     a.insert(1,0)=2.;a.insert(1,1)=4.;a.insert(1,2)=-1.;
@@ -838,6 +860,9 @@ TEST_CASE("Opt-in MKL PARDISO preserves equations and invalidates cached factors
     verify();truth<<1.,4.,-2.,.3;verify(); // Same factors, different RHS.
     a.coeffRef(1,1)=7.;verify(); // Same pattern, changed numerical values.
     a.coeffRef(0,2)=.2;a.makeCompressed();verify(); // New pattern.
+    CHECK(trace.completed.at("pardiso_mkl")==4);
+    REQUIRE(trace.pardisoThreadLimits.size()==1);
+    CHECK(trace.pardisoThreadLimits.begin()->second==4);
     SparseMatrixd singular(4,4);singular.insert(0,0)=1.;singular.makeCompressed();
     REQUIRE_THROWS(solver.solve(singular,truth));
     verify(); // Recovery must not use stale factors after an error.

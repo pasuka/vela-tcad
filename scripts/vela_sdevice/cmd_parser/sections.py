@@ -897,6 +897,7 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict, sources=None) 
     stream = TokenStream(block.body, ctx.source)
     try:
         while not stream.at_end():
+            occurrence = None
             key = stream.next()
             if key.kind != "word":
                 raise SyntaxIssue(f"unexpected '{key.value}' in Math", key.line, key.value)
@@ -918,13 +919,21 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict, sources=None) 
                 brace_group = True
             text = assignment_text(key, value)
             if sources is not None:
-                sources.append({"line": key.line, "keyword": name,
-                                "text": ctx.source.slice(key.start, last.end)})
+                occurrence = {"line": key.line, "keyword": name,
+                              "text": ctx.source.slice(key.start, last.end)}
+                sources.append(occurrence)
+                if value is not None:
+                    occurrence["argument"] = value.value
+            if base in ("method", "submethod") and (
+                    negated or group is not None or value is None or not value.value.strip()
+                    or is_number(value.value.strip())):
+                raise SyntaxIssue(f"{name} requires a method name", key.line, text)
             if base in {"iterations", "digits", "notdamped", "linesearchdamping", "rhsmin",
                         "numberofthreads", "number_of_threads", "numberofsolverthreads", "number_of_solver_threads"}:
                 if value is None or group is not None or negated:
                     raise SyntaxIssue(f"{name} requires one numeric assignment", key.line, text)
-            if base in {"relerrcontrol", "derivatives", "avalderivatives", "exitonfailure", "wallclock"}:
+            if base in {"relerrcontrol", "derivatives", "avalderivatives", "exitonfailure",
+                        "wallclock", "printlinearsolver"}:
                 if value is not None or group is not None:
                     raise SyntaxIssue(f"{name} does not take arguments", key.line, text)
             if base == "iterations":
@@ -1040,8 +1049,12 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict, sources=None) 
                 math["exit_on_failure"] = not negated
             elif base == "wallclock":
                 math["wall_clock"] = not negated
+            elif base == "printlinearsolver":
+                math["print_linear_solver"] = not negated
             elif base in ("numberofsolverthreads", "number_of_solver_threads"):
                 count = parse_int(value, "NumberOfSolverThreads")
+                if sources is not None:
+                    sources[-1]["parsed"] = count
                 if count < 1:
                     raise SyntaxIssue("NumberOfSolverThreads must be positive", key.line, text)
                 if count in (1, 2, 4):
@@ -1053,6 +1066,8 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict, sources=None) 
                     ctx.warn("W102", key.line, section, text, kw=name)
             elif base in ("numberofthreads", "number_of_threads"):
                 count = parse_int(value, "NumberOfThreads")
+                if sources is not None:
+                    sources[-1]["parsed"] = count
                 if count < 1:
                     raise SyntaxIssue("NumberOfThreads must be positive", key.line, text)
                 math["number_of_threads"] = count
@@ -1081,14 +1096,16 @@ def parse_math_block(block: Block, ctx: ParseContext, math: dict, sources=None) 
                   (base == "avalflatelementexclusion" and ctx.native_sti_avalanche
                    and not negated and group is None and value is not None
                    and parse_number(value, name) == 1.5) or
-                  (base == "printlinearsolver" and not negated and group is None and value is None) or
-                  (base == "transient" and not negated and value is not None and value.value.lower() == "be")):
+                  (base == "transient" and not negated and group is None
+                   and value is not None and value.value.lower() == "be")):
                 math["ignored"].append({"keyword": name, "value": value.value if value else None,
                                         "line": key.line, "finding_id": "W102"})
                 ctx.warn("W102", key.line, section, text, kw=name)
             else:
                 ctx.error("E118", key.line, section, ctx.source.slice(key.start, last.end), kw=name)
     except SyntaxIssue as issue:
+        if occurrence is not None:
+            occurrence["finding"] = "E104"
         ctx.syntax_error(issue, section)
 
 

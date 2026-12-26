@@ -770,7 +770,7 @@ SLOT Fermi/PhuMob 路径从四个启用电极的相邻材料识别唯一的多�
 电子和空穴温度需要独立模型，不能用晶格温度代替。
 
 检查和求解时，`run_manifest.json` 的 `input_warnings` 保留解析告警、行号和原始输入，即便
-`--log-level error` 也可以核对。带 W102 的 `Method=ParDiSo` 不会切换线性求解器。
+`--log-level error` 也可以核对。默认带 W102 的 `Method=ParDiSo` 不会切换线性求解器。
 存在显式 Plot 请求时，实际求解后的 `final_plot_fields` 记录
 末态 VTU 的数组名称、位置和分量匹配结果。状态有 `written`（匹配）、`unavailable`（无对应数组）、
 `unknown`（未识别名称）和 `no_snapshot`（无快照）。该记录只核对末态文件，不代表数值精度或
@@ -824,6 +824,100 @@ CurrentPlot {
   经典阶段或缺少有效量子态时报告字段未写出，不从重启文件补值。
   `/Element` 请求未提供时按 W202 跳过，未知后缀按 W104 记录。
   若 `PlotExplicit` 在覆盖处理后没有任何可识别的字段，E407 阻止空列表被解释为导出所有字段。
+
+#### 线性求解器选择与诊断
+
+普通双精度流程按以下规则选择后端。未指定 `--linear-solver` 时保留原有行为，
+先读取非空 `VELA_LINEAR_SOLVER`，否则由原生 runner 决定。解析器独立运行时仍会对
+`Method` 和 `SubMethod` 给出 W102。
+
+| 命令行选项 | 行为 |
+| --- | --- |
+| `--linear-solver sparselu`、`umfpack` 或 `pardiso_mkl` | 显式指定原生后端，优先于环境变量。脚本中被忽略的 Method 仍有告警。 |
+| `--linear-solver cmd` | 仅接受一个全局 `Math { Method=Pardiso }`，值不区分大小写。将这一个请求绑定到 oneMKL PARDISO，保留其他告警。 |
+
+显式 CMD 模式下，缺失、重复、Blocked、SubMethod、Solve 中的局部方法和不支持的
+方法都以 E407 拒绝。所有显式后端选项均不适用于扩展精度或固定策略的 TrenchGate BV。
+选择 PARDISO 只决定线性代数库，不保证与其他仿真器的非线性算法或参数一致。
+
+```bash
+sd-sim --check --linear-solver cmd device.cmd
+sd-sim --linear-solver cmd device.cmd
+```
+
+检查模式只验证输入和策略，不能证明机器上已安装所选后端。运行时需要相应构建支持，
+oneMKL 还需配置 `VELA_MKL_RT_LIBRARY`。显式选择不会在后端不可用时回退到默认值。
+若成功返回的阶段未报告记录，或只观察到其他策略，显式选择会触发 E503。
+无需线性求解的阶段仍可返回 `no_dispatch`。
+
+`run_manifest.json` 的 `linear_solver` 记录来源、请求的后端和环境变量。
+`Math { PrintLinearSolver }` 为每个常规执行阶段附上 `linear_solver_report`，
+并在 info 或 debug 日志中输出策略及实际记录。使用 `-PrintLinearSolver` 关闭该输出，
+基础计数仍保留。固定 TrenchGate BV 流程无此报告，会在运行时提示。
+
+#### 多器件后端切换回归
+
+启用 `VELA_ENABLE_REFERENCE_U2022_CI` 并满足原有 U-2022.12 构建和运行条件后，
+以下命令在同一组已校验输入上分别运行 SparseLU 和 oneMKL PARDISO。
+检测到 SuiteSparse UMFPACK 时也会登记对应测试。
+
+```bash
+ctest --test-dir build -L '^solver-switch$' --no-tests=error --output-on-failure
+```
+
+每个后端都要通过 5 个 MOS 栅接触变体的平带电压检查，以及 Schottky I–V
+曲线、分量和端口电流守恒检查。测试子进程继承一个无效的后端名称，实际选择
+由 `--linear-solver` 指定。每个阶段都必须到达目标并有对应后端的成功求解记录。
+结果按后端分别写入构建目录下的 `sdevice-solver-switch`，每份 `result.json`
+保留 CMD 摘要及各阶段记录。不同后端的求解次数可以不同。
+
+也可以用 `scripts/run_reference_u2022_ci.py` 的 `--solver-via-cli` 选项单独运行
+同类检查。该选项要求每个阶段都有线性求解记录，不用于仅加载状态的阶段。
+
+#### Math 关键字的运行证据
+
+`run_manifest.json` 的 `math_keywords` 按 CMD 出现顺序记录下列八个 Math 选项。
+`line`、`text` 保留位置和原文，`parsed` 记录解析值，`effective`、`origin`
+在可解析出最终配置时记录绑定结果和来源，`evidence` 指向清单字段或工作目录文件。
+重复设置保留先前记录并标记 `superseded`。整份脚本被拒绝时标为 `blocked`，
+需结合脚本的错误和预处理诊断判断原因。仅通过解析或 `--check` 不能证明已执行求解。
+
+| Math 选项 | 验证方式及边界 |
+| --- | --- |
+| `Method`、`SubMethod` | 默认保留请求和 W102，状态为 `ignored`。显式 CMD 模式下按上表验证。缺少方法名、纯数字或否定赋值会报错。 |
+| `PrintLinearSolver` | 核对阶段报告和日志。检查模式不生成执行报告。 |
+| `Transient=BE` | 当前稳态流程中标为 `not_applicable`，保留 W102。不能据此推断支持瞬态求解。 |
+| `NumberOfThreads` | 对照阶段计划的线程配置和子进程环境。命令行覆盖时为 `overridden`。 |
+| `NumberOfSolverThreads` | 对照 `solver_threads` 与后端记录。未支持的正整数标记 `unsupported` 并发出 W102。 |
+| `WallClock` | 核对各求解阶段是否出现 `wall_time_s`。 |
+| `PlotExplicit` | 核对实际发布的 VTU 节点场集合，配置值与最终输出分开保存。 |
+
+常规直流扫描中，`stages[].linear_solve_trace.completed` 按调用线程上成功返回的
+LinearSolver 求解策略计数。计数可以包含内部求解，不等于 Newton 迭代数。
+`pardiso_thread_limits` 按 PARDISO 第 33 阶段使用的线程上限计数，不测量 CPU 并发度。
+`matches_override`、`override_not_observed`、`multiple_policies` 描述与环境变量
+`VELA_LINEAR_SOLVER` 或显式选项所选后端的对照，单靠名称差异不能认定自动回退。
+未指定覆盖且有记录时标记 `observed`。空计数为 `no_dispatch`，没有报告为
+`unreported`，两者均不证明某个后端生效。直接调用 runner 时可设置
+`VELA_TRACE_LINEAR_SOLVES=1` 启用记录。
+
+[原始 CMD 清单](sdevice_math_keywords.json) 来自 `tests/fixtures/sdevice`，包含被拒绝的输入。
+以下 Linux 命令在仓库根目录运行，使用已经构建的测试目录。第一条用于有意更新清单。
+如已配置 oneMKL 动态库并启用了 PARDISO，可在运行测试前另设
+`export VELA_KEYWORD_TEST_MKL=1` 加入 1、2 线程对照。
+
+```bash
+python scripts/audit_sdevice_keywords.py --output docs/sdevice_math_keywords.json
+ctest --test-dir build --show-only=json-v1 > build/inventory.json
+VELA_KEYWORD_EVIDENCE="$PWD/build/pairs.json" ctest --test-dir build --no-tests=error \
+  -R '^sdevice_keyword_(matrix|behavior)$' --output-on-failure
+python scripts/audit_sdevice_keywords.py --inventory build/inventory.json \
+  --proof build/pairs.json --output build/keyword-matrix.json
+```
+
+动态清单把 CTest 登记与实际运行分开。只有 `paired_runs` 附有 PN2D 零偏压展开后的
+CMD、PLT 摘要、阶段和字段证据。`registered_only` 表示仅找到入口，不能计为回归通过。
+相同 PLT 摘要用于检查忽略项是否影响本算例，不代表与 Sentaurus 数值等价。
 
 ### 3.6 核对物理模型与端口绑定
 

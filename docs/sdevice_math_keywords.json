@@ -1,0 +1,679 @@
+{
+  "fixtures": {
+    "bvmethods_sentaurus2018/aba_poisson_sdevice.cmd": {
+      "controls": [
+        {
+          "argument": "BE",
+          "control": "transient",
+          "evidence": "warnings",
+          "finding": "W102",
+          "keyword": "Transient",
+          "line": 39,
+          "parsed": "BE",
+          "status": "not_applicable",
+          "text": "Transient=BE"
+        }
+      ],
+      "errors": [],
+      "math_source": [
+        {
+          "keyword": "Extrapolate",
+          "line": 33,
+          "text": "Extrapolate"
+        },
+        {
+          "argument": "20",
+          "keyword": "Iterations",
+          "line": 34,
+          "text": "Iterations=20"
+        },
+        {
+          "argument": "100",
+          "keyword": "Notdamped",
+          "line": 35,
+          "text": "Notdamped=100"
+        },
+        {
+          "keyword": "RelErrControl",
+          "line": 36,
+          "text": "RelErrControl"
+        },
+        {
+          "keyword": "ComputeIonizationIntegrals",
+          "line": 37,
+          "text": "ComputeIonizationIntegrals"
+        },
+        {
+          "keyword": "BreakAtIonIntegral",
+          "line": 38,
+          "text": "BreakAtIonIntegral(3 1.)"
+        },
+        {
+          "argument": "BE",
+          "keyword": "Transient",
+          "line": 39,
+          "text": "Transient=BE"
+        }
+      ],
+      "verdict": {
+        "accepted": true,
+        "exit_code": 0,
+        "fatal_ids": []
+      },
+      "warnings": [
+        {
+          "id": "W102",
+          "line": 39,
+          "text": "Transient=BE"
+        }
+      ]
+    },
+    "bvmethods_sentaurus2018/external_resistor_sdevice.cmd": {
+      "controls": [
+        {
+          "argument": "BE",
+          "control": "transient",
+          "evidence": "warnings",
+          "finding": "W102",
+          "keyword": "Transient",
+          "line": 44,
+          "parsed": "BE",
+          "status": "not_applicable",
+          "text": "Transient=BE"
+        }
+      ],
+      "errors": [],
+      "math_source": [
+        {
+          "keyword": "Extrapolate",
+          "line": 36,
+          "text": "Extrapolate"
+        },
+        {
+          "argument": "20",
+          "keyword": "Iterations",
+          "line": 37,
+          "text": "Iterations=20"
+        },
+        {
+          "argument": "100",
+          "keyword": "Notdamped",
+          "line": 38,
+          "text": "Notdamped=100"
+        },
+        {
+          "keyword": "RelErrControl",
+          "line": 39,
+          "text": "RelErrControl"
+        },
+        {
+          "keyword": "AvalDerivatives",
+          "line": 40,
+          "text": "AvalDerivatives"
+        },
+        {
+          "argument": "1e10",
+          "keyword": "ErrRef",
+          "line": 41,
+          "text": "ErrRef(Electron)=1e10"
+        },
+        {
+          "argument": "1e10",
+          "keyword": "ErrRef",
+          "line": 42,
+          "text": "ErrRef(Hole)=1e10"
+        },
+        {
+          "keyword": "BreakCriteria",
+          "line": 43,
+          "text": "BreakCriteria { Current(Contact=\"drain\" AbsVal=1.443e-3) }"
+        },
+        {
+          "argument": "BE",
+          "keyword": "Transient",
+          "line": 44,
+          "text": "Transient=BE"
+        }
+      ],
+      "verdict": {
+        "accepted": true,
+        "exit_code": 0,
+        "fatal_ids": []
+      },
+      "warnings": [
+        {
+          "id": "W112",
+          "line": 12,
+          "text": "Resistor=1e7"
+        },
+        {
+          "id": "W102",
+          "line": 44,
+          "text": "Transient=BE"
+        }
+      ]
+    },
+    "bvmethods_sentaurus2018/full_physics_ablation_sdevice.cmd": {
+      "controls": [
+        {
+          "argument": "BE",
+          "control": "transient",
+          "evidence": "warnings",
+          "finding": "W102",
+          "keyword": "Transient",
+          "line": 51,
+          "parsed": "BE",
+          "status": "blocked",
+          "text": "Transient=BE"
+        }
+      ],
+      "errors": [
+        {
+          "id": "E107",
+          "line": 22,
+          "message": "Physics token 'ENORMAL_MODEL' is not recognised",
+          "section": "Physics",
+          "severity": "fatal",
+          "text": "ENORMAL_MODEL"
+        },
+        {
+          "id": "E107",
+          "line": 24,
+          "message": "Physics token 'SRH_MODEL' is not recognised",
+          "section": "Physics",
+          "severity": "fatal",
+          "text": "SRH_MODEL"
+        }
+      ],
+      "math_source": [
+        {
+          "keyword": "Extrapolate",
+          "line": 46,
+          "text": "Extrapolate"
+        },
+        {
+          "argument": "20",
+          "keyword": "Iterations",
+          "line": 47,
+          "text": "Iterations=20"
+        },
+        {
+          "argument": "100",
+          "keyword": "Notdamped",
+          "line": 48,
+          "text": "Notdamped=100"
+        },
+        {
+          "keyword": "RelErrControl",
+          "line": 49,
+          "text": "RelErrControl"
+        },
+        {
+          "keyword": "AvalDerivatives",
+          "line": 50,
+          "text": "AvalDerivatives"
+        },
+        {
+          "argument": "BE",
+          "keyword": "Transient",
+          "line": 51,
+          "text": "Transient=BE"
+        }
+      ],
+      "verdict": {
+        "accepted": false,
+        "exit_code": 1,
+        "fatal_ids": [
+          "E107"
+        ]
+      },
+      "warnings": [
+        {
+          "id": "W102",
+          "line": 51,
+          "text": "Transient=BE"
+        }
+      ]
+    },
+    "genius_bjt_sentaurus2022/bjt_m0_des.cmd": {
+      "controls": [],
+      "errors": [
+        {
+          "id": "E301",
+          "line": 1,
+          "message": "File{Parameter} is not declared: vela device requires a parameter file (add Parameter=\"<name>.par\" or export the defaults with 'vela device -P')",
+          "section": "File",
+          "severity": "fatal",
+          "text": "File {"
+        }
+      ],
+      "math_source": [
+        {
+          "keyword": "Extrapolate",
+          "line": 28,
+          "text": "Extrapolate"
+        },
+        {
+          "keyword": "Derivatives",
+          "line": 29,
+          "text": "Derivatives"
+        },
+        {
+          "keyword": "RelErrControl",
+          "line": 30,
+          "text": "RelErrControl"
+        },
+        {
+          "argument": "5",
+          "keyword": "Digits",
+          "line": 31,
+          "text": "Digits=5"
+        },
+        {
+          "argument": "1e7",
+          "keyword": "ErrRef",
+          "line": 32,
+          "text": "ErrRef(Electron)=1e7"
+        },
+        {
+          "argument": "1e7",
+          "keyword": "ErrRef",
+          "line": 33,
+          "text": "ErrRef(Hole)=1e7"
+        },
+        {
+          "argument": "30",
+          "keyword": "Iterations",
+          "line": 34,
+          "text": "Iterations=30"
+        },
+        {
+          "argument": "100",
+          "keyword": "NotDamped",
+          "line": 35,
+          "text": "NotDamped=100"
+        }
+      ],
+      "verdict": {
+        "accepted": false,
+        "exit_code": 3,
+        "fatal_ids": [
+          "E301"
+        ]
+      },
+      "warnings": []
+    },
+    "pn2d_sentaurus2018/pn2d_0v_sdevice.cmd": {
+      "controls": [],
+      "errors": [
+        {
+          "id": "E301",
+          "line": 1,
+          "message": "File{Parameter} is not declared: vela device requires a parameter file (add Parameter=\"<name>.par\" or export the defaults with 'vela device -P')",
+          "section": "File",
+          "severity": "fatal",
+          "text": "File {"
+        }
+      ],
+      "math_source": [
+        {
+          "keyword": "Extrapolate",
+          "line": 69,
+          "text": "Extrapolate"
+        },
+        {
+          "keyword": "RelErrControl",
+          "line": 70,
+          "text": "RelErrControl"
+        },
+        {
+          "argument": "5",
+          "keyword": "Digits",
+          "line": 71,
+          "text": "Digits=5"
+        },
+        {
+          "argument": "50",
+          "keyword": "Iterations",
+          "line": 72,
+          "text": "Iterations=50"
+        },
+        {
+          "argument": "100",
+          "keyword": "NotDamped",
+          "line": 73,
+          "text": "NotDamped=100"
+        }
+      ],
+      "verdict": {
+        "accepted": false,
+        "exit_code": 3,
+        "fatal_ids": [
+          "E301"
+        ]
+      },
+      "warnings": []
+    },
+    "pn2d_sentaurus2018/pn2d_bv_sdevice.cmd": {
+      "controls": [
+        {
+          "argument": "Blocked",
+          "control": "method",
+          "evidence": "warnings",
+          "finding": "W102",
+          "keyword": "Method",
+          "line": 81,
+          "parsed": "Blocked",
+          "status": "blocked",
+          "text": "Method=Blocked"
+        }
+      ],
+      "errors": [
+        {
+          "id": "E301",
+          "line": 1,
+          "message": "File{Parameter} is not declared: vela device requires a parameter file (add Parameter=\"<name>.par\" or export the defaults with 'vela device -P')",
+          "section": "File",
+          "severity": "fatal",
+          "text": "File {"
+        }
+      ],
+      "math_source": [
+        {
+          "keyword": "Extrapolate",
+          "line": 76,
+          "text": "Extrapolate"
+        },
+        {
+          "keyword": "RelErrControl",
+          "line": 77,
+          "text": "RelErrControl"
+        },
+        {
+          "argument": "5",
+          "keyword": "Digits",
+          "line": 78,
+          "text": "Digits=5"
+        },
+        {
+          "argument": "80",
+          "keyword": "Iterations",
+          "line": 79,
+          "text": "Iterations=80"
+        },
+        {
+          "argument": "100",
+          "keyword": "NotDamped",
+          "line": 80,
+          "text": "NotDamped=100"
+        },
+        {
+          "argument": "Blocked",
+          "keyword": "Method",
+          "line": 81,
+          "text": "Method=Blocked"
+        }
+      ],
+      "verdict": {
+        "accepted": false,
+        "exit_code": 3,
+        "fatal_ids": [
+          "E301"
+        ]
+      },
+      "warnings": [
+        {
+          "id": "W102",
+          "line": 81,
+          "text": "Method=Blocked"
+        }
+      ]
+    },
+    "pn2d_sentaurus2018/pn2d_iv_sdevice.cmd": {
+      "controls": [],
+      "errors": [
+        {
+          "id": "E301",
+          "line": 1,
+          "message": "File{Parameter} is not declared: vela device requires a parameter file (add Parameter=\"<name>.par\" or export the defaults with 'vela device -P')",
+          "section": "File",
+          "severity": "fatal",
+          "text": "File {"
+        }
+      ],
+      "math_source": [
+        {
+          "keyword": "Extrapolate",
+          "line": 74,
+          "text": "Extrapolate"
+        },
+        {
+          "keyword": "RelErrControl",
+          "line": 75,
+          "text": "RelErrControl"
+        },
+        {
+          "argument": "5",
+          "keyword": "Digits",
+          "line": 76,
+          "text": "Digits=5"
+        },
+        {
+          "argument": "50",
+          "keyword": "Iterations",
+          "line": 77,
+          "text": "Iterations=50"
+        },
+        {
+          "argument": "100",
+          "keyword": "NotDamped",
+          "line": 78,
+          "text": "NotDamped=100"
+        }
+      ],
+      "verdict": {
+        "accepted": false,
+        "exit_code": 3,
+        "fatal_ids": [
+          "E301"
+        ]
+      },
+      "warnings": []
+    },
+    "schottky_charon_sentaurus2018/schottky_n_des.cmd": {
+      "controls": [
+        {
+          "control": "plotexplicit",
+          "evidence": "math_source",
+          "keyword": "PlotExplicit",
+          "line": 30,
+          "parsed": true,
+          "status": "parsed",
+          "text": "PlotExplicit"
+        },
+        {
+          "argument": "4",
+          "control": "numberofthreads",
+          "evidence": "math_source",
+          "keyword": "NumberOfThreads",
+          "line": 38,
+          "parsed": 4,
+          "status": "parsed",
+          "text": "NumberOfThreads=4"
+        }
+      ],
+      "errors": [],
+      "math_source": [
+        {
+          "keyword": "PlotExplicit",
+          "line": 30,
+          "text": "PlotExplicit"
+        },
+        {
+          "keyword": "Extrapolate",
+          "line": 31,
+          "text": "Extrapolate"
+        },
+        {
+          "keyword": "RelErrControl",
+          "line": 32,
+          "text": "RelErrControl"
+        },
+        {
+          "argument": "6",
+          "keyword": "Digits",
+          "line": 33,
+          "text": "Digits=6"
+        },
+        {
+          "argument": "1.0e8",
+          "keyword": "ErrRef",
+          "line": 34,
+          "text": "ErrRef(Electron)=1.0e8"
+        },
+        {
+          "argument": "1.0e8",
+          "keyword": "ErrRef",
+          "line": 35,
+          "text": "ErrRef(Hole)=1.0e8"
+        },
+        {
+          "argument": "25",
+          "keyword": "Iterations",
+          "line": 36,
+          "text": "Iterations=25"
+        },
+        {
+          "argument": "100",
+          "keyword": "NotDamped",
+          "line": 37,
+          "text": "NotDamped=100"
+        },
+        {
+          "argument": "4",
+          "keyword": "NumberOfThreads",
+          "line": 38,
+          "parsed": 4,
+          "text": "NumberOfThreads=4"
+        },
+        {
+          "keyword": "ExitOnFailure",
+          "line": 39,
+          "text": "ExitOnFailure"
+        }
+      ],
+      "verdict": {
+        "accepted": true,
+        "exit_code": 0,
+        "fatal_ids": []
+      },
+      "warnings": []
+    },
+    "singledevice_sentaurus2018/singledevice_sdevice.cmd": {
+      "controls": [],
+      "errors": [],
+      "math_source": [],
+      "verdict": {
+        "accepted": false,
+        "exit_code": 1,
+        "fatal_ids": [
+          "E101",
+          "E102"
+        ]
+      },
+      "warnings": []
+    },
+    "transportmodels_sentaurus2022/pp6_des.cmd": {
+      "controls": [
+        {
+          "argument": "Blocked",
+          "control": "method",
+          "evidence": "warnings",
+          "finding": "W102",
+          "keyword": "Method",
+          "line": 83,
+          "parsed": "Blocked",
+          "status": "blocked",
+          "text": "Method= Blocked"
+        },
+        {
+          "argument": "Pardiso",
+          "control": "submethod",
+          "evidence": "warnings",
+          "finding": "W102",
+          "keyword": "SubMethod",
+          "line": 84,
+          "parsed": "Pardiso",
+          "status": "blocked",
+          "text": "SubMethod= Pardiso"
+        }
+      ],
+      "errors": [
+        {
+          "id": "E109",
+          "line": 107,
+          "message": "Solve statement 'System(\"rm init_n6_des.plt\")' is not supported",
+          "section": "Solve",
+          "severity": "fatal",
+          "text": "System(\"rm init_n6_des.plt\")"
+        }
+      ],
+      "math_source": [
+        {
+          "keyword": "Extrapolate",
+          "line": 80,
+          "text": "Extrapolate"
+        },
+        {
+          "argument": "20",
+          "keyword": "Iterations",
+          "line": 81,
+          "text": "Iterations= 20"
+        },
+        {
+          "argument": "100",
+          "keyword": "Notdamped",
+          "line": 82,
+          "text": "Notdamped= 100"
+        },
+        {
+          "argument": "Blocked",
+          "keyword": "Method",
+          "line": 83,
+          "text": "Method= Blocked"
+        },
+        {
+          "argument": "Pardiso",
+          "keyword": "SubMethod",
+          "line": 84,
+          "text": "SubMethod= Pardiso"
+        }
+      ],
+      "verdict": {
+        "accepted": false,
+        "exit_code": 1,
+        "fatal_ids": [
+          "E109"
+        ]
+      },
+      "warnings": [
+        {
+          "id": "W116",
+          "line": 24,
+          "text": "Thermode"
+        },
+        {
+          "id": "W102",
+          "line": 83,
+          "text": "Method=Blocked"
+        },
+        {
+          "id": "W102",
+          "line": 84,
+          "text": "SubMethod=Pardiso"
+        }
+      ]
+    }
+  },
+  "schema": "vela.sdevice_keyword_matrix.v1"
+}

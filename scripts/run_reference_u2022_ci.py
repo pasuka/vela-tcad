@@ -85,6 +85,8 @@ def run_sdevice(launcher, output, stem, env, report, *, final_only=False, deep_o
     command = [str(launcher), "--physical-constants-profile", "sentaurus_u2022_12",
                "--threads", "1", "--exit-on-failure", "-q",
                *numerics_arguments(report["case"], deep_off=deep_off)]
+    if report.get("solver_via_cli"):
+        command.extend(("--linear-solver", report["linear_solver"]))
     if coupling := report.get("dg_coupling"):
         command.extend(("--dg-coupling", coupling))
     # These qualified TDX datasets report net and species fields independently.
@@ -121,6 +123,19 @@ def run_sdevice(launcher, output, stem, env, report, *, final_only=False, deep_o
                        and stage["accepted_points"] > 0 for stage in status["stages"])
             or not all((run / stage["output_state"]).is_file() for stage in plan)):
         raise RuntimeError(f"{stem}: incomplete sd-sim stage sequence")
+    if report.get("solver_via_cli"):
+        expected = report["linear_solver"]
+        selection = status["linear_solver"]
+        entry["linear_solver"] = selection
+        entry["cmd_sha256"] = status["sha256"]
+        if (selection["source"] != "cli" or selection["backend"] != expected
+                or selection["environment"] != env["VELA_LINEAR_SOLVER"]):
+            raise RuntimeError(f"{stem}: unexpected solver selection {selection}")
+        for stage in status["stages"]:
+            trace = stage["linear_solve_trace"]
+            if (trace["status"] != "matches_override" or set(trace["completed"]) != {expected}
+                    or trace["completed"][expected] <= 0):
+                raise RuntimeError(f"{stem}: missing or unexpected solver dispatch {trace}")
     if tdr_format:
         entry["tdr_output"] = require_final_tdr(status)
     return run, plan
@@ -789,6 +804,8 @@ def main():
     parser.add_argument("--launcher", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--linear-solver", required=True, choices=("pardiso_mkl", "umfpack", "sparselu"))
+    parser.add_argument("--solver-via-cli", action="store_true",
+                        help="Require the requested sd-sim CLI override and verify each stage's backend")
     parser.add_argument("--dg-coupling", choices=("outer", "monolithic_box"), default="outer")
     parser.add_argument("--vtu-ascii", action="store_true", help="write ASCII VTU arrays")
     parser.add_argument("--tdr-format", choices=("hdf5",))
@@ -814,6 +831,11 @@ def main():
     )
     env.pop("MKL_CBWR", None)
     report = {"case": args.case, "linear_solver": args.linear_solver, "status": "incomplete", "runs": []}
+    if args.solver_via_cli:
+        # The same deliberately invalid inherited backend for all runs ensures
+        # that silently discarding the command line cannot pass this test.
+        env["VELA_LINEAR_SOLVER"] = "unavailable_backend"
+        report["solver_via_cli"] = True
     if args.vtu_ascii:
         report["vtu_ascii"] = True
     if args.tdr_format:

@@ -1101,6 +1101,50 @@ raise SystemExit(code)
         self.assertEqual(len(self.calls()), 1)
         self.assertTrue((self.root / "final_des.vtu").exists())
 
+    def test_solver_selection_after_profile_qualification(self):
+        from copy import deepcopy
+        from vela_sdevice.__main__ import main
+
+        def qualify(ir, cmd, profile):
+            self.assertEqual(ir["verdict"]["fatal_ids"], ["E106"])
+            bound = deepcopy(ir)
+            bound["errors"] = []
+            bound["verdict"] = {"accepted": True, "exit_code": 0, "fatal_ids": []}
+            return bound, {}, {}
+
+        # Isolate the qualification boundary. Stop at the next file gate so
+        # this test never presents a synthetic profile to the physical solver.
+        original = self.cmd.read_text().replace("mesh.grd", "missing.grd")
+        config = self.root / "slot.json"
+        config.write_text(json.dumps({"schema": "vela.sdevice_sidecar.v1", "slot_ialmob": {
+            "dfise_grid": "mesh.grd", "reference_deck": "ref.json", "parameter_sha256": "0" * 64}}))
+        for method, expected in (("Pardiso", "E302"), ("Blocked", "E407")):
+            with self.subTest(method=method), patch("vela_sdevice.orchestrator.bind_slot_stage_inputs",
+                                                   side_effect=qualify) as binder:
+                self.cmd.write_text("Physics { Mobility(Enormal(IALMob)) }\n"
+                                    f"Math {{ Method={method} }}\n" + original)
+                code = main(["device", str(self.cmd), "--check", "--vela-config", str(config),
+                             "--linear-solver", "cmd"])
+                binder.assert_called_once()
+                self.assertEqual(code, int(expected[1]))
+                self.assertIn(expected, (self.work / "fail_report.json").read_text())
+                run = json.loads((self.work / "run_manifest.json").read_bytes())
+                self.assertEqual(run["stages"], [])
+                if method == "Pardiso":
+                    self.assertEqual(run["linear_solver"]["backend"], "pardiso_mkl")
+                    self.assertNotIn("W102", [w["id"] for w in run["input_warnings"]])
+
+    def test_explicit_solver_requires_runner_evidence(self):
+        # The legacy fake runner succeeds but has no linear solve trace.
+        self.cmd.write_text("Math { Method=Pardiso PrintLinearSolver }\n" + self.cmd.read_text())
+        result = self.call(str(self.cmd), "--linear-solver", "cmd", env={"VELA_LINEAR_SOLVER": "sparselu"})
+        self.assert_exit(5, result)
+        self.assertIn("E503", result.stderr)
+        run = json.loads((self.work / "run_manifest.json").read_bytes())
+        self.assertEqual(run["linear_solver"]["backend"], "pardiso_mkl")
+        self.assertEqual(run["stages"][0]["linear_solve_trace"]["status"], "unreported")
+        self.assertTrue(all(row["status"] == "limited" for row in run["math_keywords"]))
+
     def test_solver_threads_precedence_and_opt_in_stage_timing(self):
         self.cmd.write_text("Math { NumberOfThreads=3 NumberOfSolverThreads=4 WallClock }\n"
                             + self.cmd.read_text())
@@ -1114,6 +1158,11 @@ raise SystemExit(code)
                     self.assertEqual((call["threads"], call["solver_threads"]), ("3", expected))
                 manifest = json.loads((self.work / "run_manifest.json").read_bytes())
                 self.assertEqual(manifest["solver_threads"]["source"], origin)
+                rows = {r["control"]: r for r in manifest["math_keywords"]}
+                self.assertEqual(rows["numberofthreads"]["effective"], 3)
+                self.assertEqual(rows["numberofsolverthreads"]["effective"], expected)
+                self.assertEqual(rows["numberofsolverthreads"]["origin"], origin)
+                self.assertEqual(rows["wallclock"]["status"], "observed")
                 self.assertTrue(all(row["wall_time_s"] > 0 for row in manifest["stages"]))
         self.cmd.write_text(self.cmd.read_text().replace("WallClock", "-WallClock"))
         self.assert_exit(0, self.call())
@@ -1128,6 +1177,8 @@ raise SystemExit(code)
         run = json.loads((self.work / "run_manifest.json").read_text())
         trace = json.loads((self.work / run["math_resolution"]).read_text())
         self.assertEqual(trace["threads"], 1)
+        self.assertIn(("numberofthreads", "overridden", 1),
+                      [(r["control"], r["status"], r.get("effective")) for r in run["math_keywords"]])
         self.assertEqual(trace["math"]["number_of_threads"], 3)
         self.assertEqual(trace["source"][-1]["keyword"], "Extrapolate")
         for row in trace["stages"]:

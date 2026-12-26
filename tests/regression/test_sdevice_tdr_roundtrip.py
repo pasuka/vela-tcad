@@ -100,12 +100,11 @@ def write_two_material_fixture(path):
     return geometry
 
 
-class TdrFixtures:
+class Pn2dFixtures:
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.work = Path(temp.name)
-        self.importer = os.environ["VELA_SENTAURUS_IMPORT"]
         self.launcher = os.environ["VELA_SD_SIM"]
         self.source = self.work / "pn2d"
         self.source.mkdir()
@@ -118,6 +117,12 @@ class TdrFixtures:
         result = subprocess.run([executable, *map(str, arguments)], cwd=cwd, env=env,
                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class TdrFixtures(Pn2dFixtures):
+    def setUp(self):
+        super().setUp()
+        self.importer = os.environ["VELA_SENTAURUS_IMPORT"]
 
     def import_dfise(self, grid, work):
         qualification = import_grid(grid, work)

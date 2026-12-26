@@ -33,6 +33,7 @@
 #include "vela/numerics/PopulationStepControl.h"
 #include "vela/solver/UpdateDiagnostics.h"
 #include "vela/solver/LinearSystemSample.h"
+#include "vela/solver/LinearSolveTrace.h"
 #include "vela/solver/LinearSolver.h"
 #ifdef VELA_ARITHMETIC_EXTENDED80
 #include "vela/solver/ExtendedFixedBiasNewton.h"
@@ -4926,6 +4927,9 @@ int main(int argc, char** argv)
             throw std::invalid_argument("coupled_rhs_growth requires the extended80 SLOT series-resistor stage");
         validateArithmeticPrecision(cfg);
         const std::string type = cfg.value("simulation_type", cfg.contains("sweep") ? "dc_sweep" : "poisson");
+        std::optional<vela::LinearSolveTrace> linearTrace;
+        if (type == "dc_sweep" && std::getenv("VELA_TRACE_LINEAR_SOLVES"))
+            linearTrace.emplace();
         std::optional<vela::RuntimeLogSession> runnerLogSession;
         if (type != "dc_sweep" && type != "poisson")
             runnerLogSession = vela::RuntimeLogSession::fromConfig(cfg, configFile, type);
@@ -5059,6 +5063,11 @@ int main(int argc, char** argv)
         const bool converged = status.value("converged", false);
         if (runnerLogSession.has_value() && runnerLogSession->active())
             runnerLogSession->finish(converged);
+        if (linearTrace) {
+            status["linear_solve_trace"] = {
+                {"completed", linearTrace->completed},
+                {"pardiso_thread_limits", linearTrace->pardisoThreadLimits}};
+        }
         std::cout << status.dump() << '\n';
         return converged ? 0 : 1;
     } catch (const vela::LinearSystemSample::Complete&) {
