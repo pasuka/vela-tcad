@@ -1,23 +1,17 @@
 """Check full sd-sim fixtures under consistent CMD, PAR, region and terminal renaming."""
 import argparse
-import csv
-from decimal import Decimal
-import hashlib
 import json
-import math
 from pathlib import Path
 import re
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
-import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from run_reference_u2022_ci import (CASES, REFERENCE_ROOT, numerics_arguments, stage_inputs,
                                     stage_transportmodels_inputs, verify_inputs)
 from run_trenchgate_igbt_ci import stage_inputs as stage_igbt
 from vela_sdevice.cmd_parser.lexer import decode_bytes, sha256_of_text
-from vela_sdevice.vtu import read_numeric_array
+from rename_observables import accepted_points, nodal_fields, report_match, run_fixture
 
 CASES_TO_CHECK = ("bjt_m0", "bjtcurrentbc", "transportmodels_idvd", "igbt_iv", "igbt_bv")
 
@@ -76,7 +70,7 @@ def measure(launcher, case, root, renamed, check):
             "--plot-final-only", "--physical-constants-profile", "sentaurus_u2022_12", *controls]
     if check:
         args.append("--check")
-    subprocess.run([*args, cmd.name], cwd=root, check=True)
+    run_fixture([*args, cmd.name], root)
     work = root / (cmd.stem + "_vela")
     def read(name):
         return json.loads((work / name).read_bytes())
@@ -101,16 +95,7 @@ def measure(launcher, case, root, renamed, check):
         result["decks"].append({k: deck[k] for k in ("contacts", "solver", "sweep")})
         if check:
             continue
-        columns = ["bias_V", "iterations"]
-        for contact in contacts:
-            columns.extend(f"contact_{aliases.get(contact, contact)}_{carrier}_A_per_um"
-                           for carrier in ("electron", "hole", "total"))
-        with (work / stage["csv"]).open(newline="") as stream:
-            points = [tuple(Decimal(row[key]) for key in columns)
-                      for row in csv.DictReader(stream) if row["converged"] == "1"]
-        if not points or not all(v.is_finite() for row in points for v in row):
-            raise ValueError("Missing or non-finite accepted points")
-        curves.append(points)
+        curves.append(accepted_points(work / stage["csv"], [aliases.get(c, c) for c in contacts]))
     if not check:
         if [s["accepted_points"] for s in manifest["stages"]] != list(map(len, curves)):
             raise ValueError("Inconsistent stage counts")
@@ -122,21 +107,8 @@ def measure(launcher, case, root, renamed, check):
                 raise ValueError(f"{case} stage {index} ended before its expected goal or stop")
         result["curves"] = curves
         result["endpoints"] = [s["reached_voltages_V"] for s in manifest["stages"]]
-        grid = ET.parse(root / read("output_index.json")["final_vtu"]).getroot()
-        fields = {}
-        piece, = grid.findall(".//Piece")
-        count = int(piece.attrib["NumberOfPoints"])
-        for array in piece.findall("./PointData/DataArray"):
-            name = array.get("Name")
-            values = read_numeric_array(array, grid)
-            components = int(array.get("NumberOfComponents", "1"))
-            if (not name or name in fields or count <= 0 or len(values) != count * components
-                    or not all(map(math.isfinite, values))):
-                raise ValueError(f"Invalid or duplicate nodal array {name}")
-            fields[name] = (array.get("type"), components, hashlib.sha256(values.tobytes()).hexdigest())
-        if not fields:
-            raise ValueError("No final nodal arrays")
-        result["fields"] = fields
+        result["fields"] = nodal_fields(root / read("output_index.json")["final_vtu"])
+        result["stops"] = [s.get("stop_criterion_reached") for s in manifest["stages"]]
     return canonical(result, reverse)
 
 
@@ -153,6 +125,9 @@ def main():
         for key in before:
             if before[key] != after[key]:
                 raise ValueError(f"{args.case} mismatch in {key}")
+        if not args.check:
+            report_match(args.case, before["curves"], before["fields"],
+                         final_V=before["endpoints"][-1], stops=before["stops"])
         print(args.case, "matched stages", len(before["stages"]), "accepted points",
               sum(map(len, before.get("curves", []))), "fields", len(before.get("fields", {})))
 

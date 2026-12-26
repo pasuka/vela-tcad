@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..device_policy import gate_topology, voltage_goals
 from ..cmd_parser.solve import electron_initialization_stage
 
 THERMIONIC = "thermionic silicon diode"
@@ -88,20 +89,14 @@ def select_voltage_strategies(ir, solver, mesh, contacts, series_contacts, *,
         and all(stage["goal"]["contact"] in series_contacts for stage in voltage_sweeps)
         and not math_cfg.get("compute_ionization_integrals")
     )
-    # Mixed-polarity source backed by a projected conductor and an
-    # independent, doped semiconductor gate with its own Ohmic contact.
-    projected = [c for c in contacts if "bias_from" in c]
-    doped_gate = (len(semiconductor_gates) == 1 and bool(projected)
-                  and all(c["type"] == "metal_gate" and c["bias_from"] not in semiconductor_gates
-                          for c in projected)
-                  and [c["type"] for c in contacts if "bias_from" not in c] == ["ohmic"] * 3
-                  and sum(r["material"] == "Si" for r in mesh["regions"]) == 2)
+    topology = gate_topology(contacts, mesh, semiconductor_gates)
+    doped_gate = topology == "projected"
     classical_igbt = (
         not slot_context and not two_terminal
         and interface_parallel_hfs
         and solver.get("band_to_band", {}).get("model", "none") == "none"
         and solver.get("carrier_statistics", {}).get("model", "boltzmann") == "boltzmann"
-        and (doped_gate or sorted(c["type"] for c in contacts) == ["metal_gate", "ohmic", "ohmic"])
+        and topology is not None
     )
     split_electron_initialization = (
         classical_igbt and electron_initialization is not None
@@ -122,7 +117,8 @@ def select_voltage_strategies(ir, solver, mesh, contacts, series_contacts, *,
     igbt_breakdown = (
         classical_igbt and (classical_voltage_stages or reduced_bv) and len(series_contacts) == 1
         and all(stage["goal"]["contact"] in series_contacts for stage in voltage_sweeps)
-        and all(contact["type"] == "ohmic" for contact in contacts if contact["name"] in series_contacts)
+        and voltage_goals(source_stages) is not None
+        and set(series_contacts) <= {c["name"] for c in contacts if c["type"] == "ohmic"}
         and solver["impact_ionization"]["model"] == "van_overstraeten"
         and solver.get("bandgap_narrowing", {}).get("model") == "old_slotboom"
         and math_cfg["aval_derivatives"] and not math_cfg.get("aval_postprocessing")

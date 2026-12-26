@@ -1,20 +1,14 @@
 """Compare the SLOT IdVd and IdSat fixtures under a permutation of terminal names."""
 import argparse
-import csv
-from decimal import Decimal
-import hashlib
 import json
-import math
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
-import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from vela_sdevice.vtu import read_numeric_array
+from rename_observables import accepted_points, nodal_fields, report_match, run_fixture
 
 
 # Deliberately give a silicon electrode the old poly electrode's name.
@@ -39,17 +33,28 @@ def prepare(root, source, cmd_name, names, *, full=False):
     return cmd.rename(root / "renamed.cmd") if names else cmd
 
 
-def run(launcher, inputs, case, names, *, full=False):
+def run(launcher, inputs, case, names, *, full=False, check=False):
     cmd_name = "run.cmd" if case == "idvd" else "idsat.cmd"
     with TemporaryDirectory(prefix="slot-roles-") as tmp:
         root = Path(tmp) / "case"
-        cmd = prepare(root, inputs, cmd_name, names, full=full)
-        subprocess.run([launcher, "--threads", "1", "--exit-on-failure", "--keep-intermediate",
-                        "--log-level", "debug", "--default-par", "defaults.par", cmd.name],
-                       cwd=root, check=True)
+        cmd = prepare(root, inputs, cmd_name, names, full=full or check)
+        run_fixture([launcher, *(["--check"] if check else []), "--threads", "1",
+                     "--exit-on-failure", "--keep-intermediate", "--log-level", "debug",
+                     "--default-par", "defaults.par", cmd.name], root)
         work = root / (cmd.stem + "_vela")
         manifest = json.loads((work / "run_manifest.json").read_bytes())
         stages = json.loads((work / "stage_plan.json").read_bytes())["stages"]
+        if check:
+            if len(stages) != 4 or manifest.get("bandgap_narrowing_default") != "bennett_wilson":
+                raise ValueError("Unexpected SLOT plan or default BGN")
+            reverse = {v: k for k, v in names.items()}
+            plan = []
+            for stage in stages:
+                deck = json.loads((work / stage["deck"]).read_bytes())
+                sweep = deck["sweep"]
+                port = sweep.get("contact")
+                plan.append((deck["solver"], reverse.get(port, port), sweep.get("stop")))
+            return {"plan": plan}
         if (manifest.get("bandgap_narrowing_default") != "bennett_wilson" or len(stages) != 4
                 or len(manifest["stages"]) != 4 or not all(s["goal_reached"] for s in manifest["stages"])):
             raise ValueError("Missing default BGN or incomplete SLOT sweep")
@@ -69,26 +74,17 @@ def run(launcher, inputs, case, names, *, full=False):
             if solver.get("extended80_stage_profile") != "slot_population_phumob_fixed_bias_v1":
                 raise ValueError("Unexpected extended stage model")
             profiles.append(solver)
-            columns = ["bias_V", "iterations"]
-            for terminal in ALIASES:
-                key = names.get(terminal, terminal)
-                columns.extend(f"contact_{key}_{carrier}_A_per_um" for carrier in ("electron", "hole", "total"))
-            with (work / stage["csv"]).open(newline="") as stream:
-                points = [tuple(Decimal(row[k]) for k in columns)
-                          for row in csv.DictReader(stream) if row["converged"] == "1"]
-            if not points or not all(v.is_finite() for point in points for v in point):
-                raise ValueError("Missing or non-finite SLOT observables")
-            curves.append(points)
+            curves.append(accepted_points(work / stage["csv"], [names.get(k, k) for k in ALIASES]))
+        if [s["accepted_points"] for s in manifest["stages"]] != list(map(len, curves)):
+            raise ValueError("Inconsistent SLOT stage counts")
+        endpoints = [{k: s["reached_voltages_V"][names.get(k, k)] for k in ALIASES}
+                     for s in manifest["stages"]]
         snapshot = json.loads((work / "output_index.json").read_bytes())["final_vtu"]
-        grid = ET.parse(root / snapshot).getroot()
-        fields = {}
-        for name in ("ElectrostaticPotential", "eDensity", "hDensity"):
-            values = read_numeric_array(grid.find(f'.//PointData/DataArray[@Name="{name}"]'), grid)
-            if len(values) != 13881 or not all(map(math.isfinite, values)):
-                raise ValueError(f"Invalid nodal values for {name}")
-            fields[name] = hashlib.sha256(values.tobytes()).hexdigest()
-        print(case, cmd.name, "seeds", seeds, "points", list(map(len, curves)), "fields", fields, flush=True)
-        return {"solvers": profiles, "seeds": seeds, "currents": curves, "fields": fields}
+        fields = nodal_fields(root / snapshot, expected_nodes=13881)
+        if not {"ElectrostaticPotential", "eDensity", "hDensity"} <= fields.keys():
+            raise ValueError("Missing SLOT nodal fields")
+        return {"solvers": profiles, "seeds": seeds, "currents": curves, "fields": fields,
+                "endpoints": endpoints, "stops": [s.get("stop_criterion_reached") for s in manifest["stages"]]}
 
 
 def main():
@@ -97,15 +93,20 @@ def main():
     parser.add_argument("--launcher", type=Path, required=True)
     parser.add_argument("--baseline-launcher", type=Path)
     parser.add_argument("--case", choices=("idsat", "idvd"), required=True)
-    parser.add_argument("--full", action="store_true", help="Keep original bias targets and step controls")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="Compare full plans without solving")
+    mode.add_argument("--full", action="store_true", help="Keep original bias targets and step controls")
     args = parser.parse_args()
     launcher = args.launcher.resolve()
-    baseline = run((args.baseline_launcher or launcher).resolve(), args.inputs, args.case, {}, full=args.full)
+    baseline = run((args.baseline_launcher or launcher).resolve(), args.inputs, args.case, {}, full=args.full, check=args.check)
     for names in ([{}, ALIASES] if args.baseline_launcher else [ALIASES]):
-        current = run(launcher, args.inputs, args.case, names, full=args.full)
+        current = run(launcher, args.inputs, args.case, names, full=args.full, check=args.check)
         for key in baseline:
             if baseline[key] != current[key]:
                 raise ValueError(f"{args.case} mismatch in {key}")
+    if not args.check:
+        report_match("slot_" + args.case, baseline["currents"], baseline["fields"],
+                     final_V=baseline["endpoints"][-1], stops=baseline["stops"])
     print(args.case, "contact-role regression passed")
 
 

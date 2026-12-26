@@ -1,15 +1,14 @@
 """Bind the original STI silicon IALMob deck to its audited projected geometry."""
 
-from copy import deepcopy
 from decimal import Decimal
 from hashlib import sha256
 import json
 
 from sentaurus_parameter_ir import parse_parameter_ir
 
-from ..transport_controls import bind_terminal_roles
+from ..device_policy import contact_adjacency, sti_breakdown_roles
 from .support import RunError
-from .slot_ialmob import _blocks, _require, ialmob_family_coefficients
+from .ialmob import _blocks, _require, ialmob_family_coefficients, qualify_ialmob, require_native_ialmob
 
 _MODELS = {
     "EffectiveIntrinsicDensity.OldSlotboom",
@@ -27,28 +26,18 @@ _NATIVE_MODELS = {
 
 
 def sti_terminal_roles(ir, profile):
-    required = ("drain", "source", "gate", "substrate", "Psub")
-    mapping = profile.get("terminal_roles", {key: key for key in required})
     try:
-        roles = bind_terminal_roles(ir, required, mapping)
+        return sti_breakdown_roles(ir, profile)
     except ValueError as error:
         raise RunError("E407", str(error)) from error
-    drain = roles["drain"]
-    contacts = {e["name"]: e for e in ir["electrodes"]}
-    _require(all(e["voltage_V"] == 0 for e in contacts.values()) and
-             contacts[drain]["attributes"] == {"resist_ohm_um": 1e12} and
-             all(not e["attributes"] for name, e in contacts.items() if name != drain),
-             "STI BV requires the audited electrodes and drain series resistance")
-    stages = [stage for stage in ir["stages"] if stage["kind"] == "sweep"]
-    _require(len(stages) == 1 and stages[0].get("goal", {}).get("contact") == drain and
-             not stages[0].get("additional_goals") and
-             stages[0]["goal"].get("voltage_V", 0) > 0, "STI BV requires one positive drain voltage sweep")
-    return roles
 
 
 def validate_sti_terminals(binding, mesh):
     """Verify the role map on the projected device, after metal reduction."""
-    adjacency = {contact["name"]: set(contact["adjacent_materials"]) for contact in mesh["contacts"]}
+    try:
+        adjacency = contact_adjacency(mesh)
+    except ValueError as error:
+        raise RunError("E407", str(error)) from error
     for role, name in binding["terminal_roles"].items():
         expected = {"SiO2"} if role == "gate" else {"Si"}
         _require(adjacency.get(name) == expected, f"STI {role} does not match projected terminal {name}")
@@ -58,8 +47,9 @@ def bind_sti_ialmob(ir, cmd, profile):
     physics = ir["physics"]
     math = ir["math"]
     scope = physics["scoped"]
-    _require(ir["verdict"]["fatal_ids"] == ["E106"] and len(ir["errors"]) == 1 and
-             ir["errors"][0]["text"] == "Enormal(IALMob)", "STI IALMob expects only its IALMob input gate")
+    message = "STI IALMob expects only its IALMob input gate"
+    require_native_ialmob(ir, message)
+    _require(ir["verdict"]["fatal_ids"] == ["E106"] and len(ir["errors"]) == 1, message)
     _require(physics["temperature_K"] == 300 and not physics["fixed_charges"] and
              not physics["global"] and len(scope) == 1 and scope[0]["scope"] == "Material" and
              scope[0]["target"] == "Silicon", "STI IALMob requires one 300 K silicon physics scope")
@@ -108,12 +98,7 @@ def bind_sti_ialmob(ir, cmd, profile):
         ial[field] = {name: {key: float(value) for key, value in coefficients.items()}
                       for name, coefficients in values.items()}
         ial["decimal_coefficients"][field] = values
-    qualified = deepcopy(ir)
-    model = next(m for m in qualified["physics"]["effective"] if m["key"] == "Mobility.Enormal")
-    model.update(status="supported", vela="solver.mobility.model=ialmob")
-    model.pop("finding_id")
-    qualified["errors"] = []
-    qualified["verdict"] = {"accepted": True, "exit_code": 0, "fatal_ids": []}
+    qualified = qualify_ialmob(ir)
     return qualified, {
         "terminal_roles": roles,
         "mobility": {"model": "ialmob", "high_field_driving_force": "quasi_fermi_gradient",
