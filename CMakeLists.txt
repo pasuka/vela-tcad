@@ -735,7 +735,7 @@ target_link_libraries(vela_example_runner PRIVATE vela_core)
 
 # Each runner links a single arithmetic implementation. Keep both core builds
 # on the same dependency, compiler-option and source configuration.
-option(VELA_ENABLE_EXTENDED80_LINEAR "Enable extended80 SparseLU panels and exact EFT reuse" OFF)
+option(VELA_ENABLE_EXTENDED80_LINEAR "Enable extended80 SparseLU panels and exact EFT reuse" ON)
 option(VELA_ENABLE_SLOT_BVDS_P0 "Enable the extended80 SLOT BVDS performance candidate" OFF)
 include(CheckCXXSourceCompiles)
 check_cxx_source_compiles([=[

@@ -4,8 +4,9 @@ Enable the optional candidate with `-DVELA_ENABLE_SLOT_BVDS_P0=ON` when configur
 the extended80 runner. The default is OFF. The candidate applies to the
 `slot_population_bvds_v1` external-resistor Newton sweep. It does not change
 the precision, stopping criteria, circuit model, ordering or correction budget.
-With only the SLOT candidate enabled at build time, set `VELA_SLOT_BVDS_P0=0` for a stock control in the
-same executable. Leave the variable unset (or set it to 1) for the candidate.
+To disable the SLOT candidate at runtime, set `VELA_SLOT_BVDS_P0=0`.
+Leave the variable unset (or set it to 1) for the candidate. The generic
+linear controls below remain independent of this runtime switch.
 
 - IALMob uses buffered cell and edge evaluation with ordered reduction.
   Automatic selection takes at most four physical cores. Explicit
@@ -31,17 +32,20 @@ Do not attribute shared-host timing variation to one optimization.
 
 ## Extended80 linear optimizations across device profiles
 
-Configure with `-DVELA_ENABLE_EXTENDED80_LINEAR=ON` to opt in for published
+New CMake builds default to `VELA_ENABLE_EXTENDED80_LINEAR=ON` for published
 extended80 stages, including cold start, fixed bias and external circuits.
-This option defaults to OFF. It does not enable parallel assembly, terminal
-current reuse, a different linear solver, or a different defect method.
+Existing build directories keep their cached choice. Pass
+`-DVELA_ENABLE_EXTENDED80_LINEAR=ON` to update a cached OFF value.
+The option leaves binary64, parallel assembly, terminal current reuse,
+linear solver selection and the defect method unchanged.
 For an isolated linear comparison leave `VELA_ENABLE_SLOT_BVDS_P0=OFF`.
 When both build options are ON, the generic linear controls take precedence
 for the two linear features. The SLOT flag still selects the other SLOT
 optimizations. With the generic option OFF the previous SLOT switch applies.
 
 Each runtime control defaults to 1 in the generic build. Use 0 to disable.
-Other values are rejected.
+Other values are rejected. For a stock control build, set both CMake options
+`VELA_ENABLE_EXTENDED80_LINEAR` and `VELA_ENABLE_SLOT_BVDS_P0` to OFF.
 
 | Environment variable | Applies to |
 | --- | --- |
