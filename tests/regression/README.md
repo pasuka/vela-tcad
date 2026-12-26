@@ -711,7 +711,7 @@ Without h5py the comparison is skipped (77).
 
 The enabled BJT M0, BJT current boundary, TransportModels IdVd and TrenchGate
 IGBT IV/BV reference suites register matching `sdevice_rename_*` tests. Run
-`ctest --test-dir build -R '^sdevice_rename_' --no-tests=error --output-on-failure`
+`ctest --test-dir build -L '^rename-check$' --no-tests=error --output-on-failure`
 to compare original and renamed plans. Each run checks its own normalized CMD
 digest before comparing contact names, solver controls and sweep settings.
 
@@ -732,7 +732,42 @@ the regional PN case.
 For STI with the prepared finite-metal input directory and h5py, run
 `python tests/regression/check_sti_contact_roles.py --launcher build/sd-sim --inputs <inputs>`.
 It changes only a private copy, tests stale grid rejection and checks the
-rebound finite-metal deck without a breakdown sweep.
+rebound finite-metal deck without a breakdown sweep. Add `--short` for two
+2 V runs or `--full` for the original and renamed breakdown sweeps. The full
+test preserves the native current bracket, 0.1% BV gate, load-line tolerance
+and first-crossing snapshot checks in [sti_ldmos_bv.py](sti_ldmos_bv.py).
+
+For SLOT use [check_slot_contact_roles.py](check_slot_contact_roles.py) with
+`--launcher build/sd-sim --inputs <inputs> --case idvd` or `--case idsat`.
+The input directory contains `run.cmd`, `idsat.cmd`, `defaults.par`, the
+parameter files and `mesh/slot_msh.{grd,dat}`. Use `--check` for the original
+plans, `--full` for the original ramps, or neither for the 0.01 V smoke test.
+The renamed case deliberately gives a silicon contact the old gate name.
+
+To register all eight numerical pairs in a configured Linux reference build,
+enable the corresponding real-device suites and supply both private directories.
+The two external groups can also be enabled independently. Solves default to off.
+
+```bash
+cmake -S . -B build -DVELA_ENABLE_SDEVICE_RENAME_SOLVES=ON \
+  -DVELA_ENABLE_REFERENCE_U2022_CI=ON -DVELA_ENABLE_BJTCURRENTBC_CI=ON \
+  -DVELA_ENABLE_TRANSPORTMODELS_IDVD_CI=ON -DVELA_ENABLE_TRENCHGATE_IGBT_CI=ON \
+  -DVELA_RENAME_SLOT_INPUT_DIR=/path/to/slot -DVELA_RENAME_STI_INPUT_DIR=/path/to/sti
+cmake --build build --target sd-sim
+ctest --test-dir build -N -L '^rename-'
+ctest --test-dir build -L '^rename-check$' --no-tests=error --output-on-failure
+ctest --test-dir build -L '^rename-solve$' --no-tests=error --output-on-failure --output-junit rename.xml
+```
+
+A complete registration has eight plan checks and eight solves. Check the
+inventory when enabling only a subset. Use the U-2022.12 constants and MKL
+runtime for the reference suites, UMFPACK for IGBT when available and the
+fixed extended80 profiles for SLOT and STI. Use local temporary storage for
+long solves. Each successful solve prints `RENAME_RESULT=` with per-stage
+accepted point counts, field count and the largest absolute sum of terminal
+total currents in A/µm. The sum is diagnostic. Both traces must agree exactly
+after reverse mapping, including the printed per-terminal currents from which
+the sum is computed. This does not set a new absolute KCL tolerance.
 
 ## SLOT LDMOS device regressions
 

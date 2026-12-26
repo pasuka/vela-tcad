@@ -12,6 +12,7 @@ import math
 from pathlib import Path
 import re
 
+from ..device_policy import sti_population_eligible
 from .. import schema_validator as sv
 from ..cmd_parser.solve import active_bank_rose_threshold
 from ..cmd_parser.syntax import SourceNumber
@@ -480,10 +481,8 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                       "Use independently exported clipped IALMob source shares")
     element_transport = any(interface_ref.values()) or (
         clipped_avalanche and avalanche["model"] != "none" and not ialmob_source)
-    sti_bv = bool(sti_binding) or (metal_reduction is not None and solver.get("arithmetic_precision") == "extended80"
-              and clipped_avalanche and all(interface_ref.get(carrier, 0) > 0 for carrier in ("electron", "hole"))
-              and solver_overrides.get("state_variables") == "potential_density"
-              and solver_overrides.get("primary_variable_coordinates") == "unit")
+    sti_bv = sti_population_eligible(sti_binding, metal_reduction, solver, clipped_avalanche,
+                                     interface_ref, solver_overrides)
     if sti_bv:
         slot_profile = _STI_BV_PROFILE
         fixed_slot_bias = True

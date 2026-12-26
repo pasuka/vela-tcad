@@ -4,12 +4,37 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
-from sti_ldmos_bv import INPUTS, copy_inputs, read_json, require
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from rename_observables import accepted_points, nodal_fields, report_match
+from sti_ldmos_bv import INPUTS, check_curve, check_input, copy_inputs, read_json, require, run_cli, short_cmd
 
 # Leave room for the string terminator in the fixed-width TDR attributes.
 ROLES = {"source": "low", "gate": "ctl", "drain": "out", "substrate": "bulk", "Psub": "pad"}
+
+
+EXTRA = ("outer_voltage_V", "inner_voltage_V", "load_line_residual_V", "current_total_A_per_um")
+
+
+def measure(args, run, roles):
+    cmd = run / INPUTS[0]
+    if args.short:
+        # Apply the audited shortening before substituting the drain alias.
+        raw = short_cmd((args.inputs / cmd.name).read_bytes())
+        for role, name in roles.items():
+            raw = raw.replace(f'"{role}"'.encode(), f'"{name}"'.encode())
+        cmd.write_bytes(raw)
+    run_cli(args, run, [cmd.name, "--vela-config", "pp2574_des.vela.json", "--finite-metal", "metal.json"])
+    work = run / "pp2574_des_vela"
+    case = "short" if args.short else "full"
+    check_input(work, case, drain=roles["drain"])
+    summary = check_curve(work, case)
+    curves = [accepted_points(work / f"stage{i:02d}.csv", roles.values(), EXTRA) for i in (0, 1)]
+    fields = nodal_fields(run / read_json(work / "output_index.json")["final_vtu"])
+    print("STI", case, roles["drain"], summary, flush=True)
+    return {"summary": summary, "curves": curves, "fields": fields}
 
 
 def main():
@@ -18,7 +43,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--launcher", type=Path, required=True)
     parser.add_argument("--inputs", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--full", action="store_true", help="Compare both full breakdown curves")
+    mode.add_argument("--short", action="store_true", help="Compare both 2 V smoke sweeps")
     args = parser.parse_args()
+    args.sd_sim = args.launcher
     with TemporaryDirectory(prefix="sti-roles-") as tmp:
         run = Path(tmp)
         copy_inputs(args.inputs, run, INPUTS)
@@ -61,6 +90,15 @@ def main():
         require(deck["solver"]["mobility"]["ialmob"]["effective_electrodes"] ==
                 [ROLES[key] for key in ("drain", "source", "Psub", "substrate")], "Wrong IALMob terminals")
         require(deck["sweep"]["external_circuit"]["resistance_ohm_um"] == 1e12, "Lost drain series resistance")
+        if args.full or args.short:
+            with TemporaryDirectory(prefix="sti-original-") as original:
+                copy_inputs(args.inputs, Path(original), INPUTS)
+                before = measure(args, Path(original), {k: k for k in ROLES})
+            after = measure(args, run, ROLES)
+            for key in before:
+                require(before[key] == after[key], f"STI mismatch in {key}")
+            report_match("sti_short" if args.short else "sti_bv", before["curves"], before["fields"],
+                         extra=EXTRA, **before["summary"])
         print("STI renamed TDR, series resistance and stale binding checks passed")
 
 

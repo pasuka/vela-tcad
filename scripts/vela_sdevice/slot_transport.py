@@ -3,7 +3,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 from .physics_selection import model_parameters
-from .transport_controls import polysilicon_gate
+from .device_policy import slot_phumob_eligible as _is_slot_idvd_profile
 
 
 def _require(condition, message):
@@ -86,19 +86,3 @@ class SlotTransport:
                      impact.get("current_approximation") == "ialmob_element_density_grad_qf" and
                      impact.get("source_mapping_mode") == "element_vertex_box_measure",
                      "SLOT avalanche Math controls require the prepared BVDS discretization")
-
-
-def _is_slot_idvd_profile(ir, mesh):
-    keys = {entry["key"] for entry in ir["physics"]["effective"]}
-    if not {"Fermi", "Mobility.PhuMob", "Mobility.Enormal", "Mobility.HighFieldSaturation",
-            "Recombination.SRH", "Recombination.Auger"} <= keys:
-        return False
-    names = [e["name"] for e in ir["electrodes"]]
-    gate = polysilicon_gate(mesh, names)
-    if gate is None:
-        return False
-    goals = [stage["goal"] for stage in ir.get("stages", []) if stage.get("goal")]
-    idsat = (len(goals) == 2 and goals[0]["contact"] in names and goals[0]["contact"] != gate
-             and goals[1]["contact"] == gate
-             and all("voltage_V" in goal for goal in goals))
-    return "Recombination.Avalanche" in keys or idsat

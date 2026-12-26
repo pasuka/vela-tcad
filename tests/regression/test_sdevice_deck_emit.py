@@ -204,15 +204,51 @@ class SectionBoundaryTests(unittest.TestCase):
         mesh = {"contacts": [{"name": n, "adjacent_materials": ["SiO2" if n == "g" else "Si"]}
                              for n in roles.values()]}
         validate_sti_terminals(profile, mesh)
+        with self.assertRaisesRegex(RunError, "duplicate projected terminal"):
+            validate_sti_terminals(profile, {"contacts": mesh["contacts"] + mesh["contacts"][:1]})
         with self.assertRaisesRegex(RunError, "projected terminal"):
             validate_sti_terminals({"terminal_roles": dict(roles, gate="s", source="g")}, mesh)
-        for bad in ({}, {"terminal_roles": dict(roles, gate="s")},
+        for bad in ({}, {"terminal_roles": None}, {"terminal_roles": list(roles)},
+                    {"terminal_roles": dict(roles, gate=["g"])},
+                    {"terminal_roles": dict(roles, gate="s")},
                     {"terminal_roles": dict(roles, source="out", drain="s")}):
             with self.assertRaisesRegex(RunError, "E407"):
                 sti_terminal_roles(ir, bad)
         ir["stages"][0]["additional_goals"] = [{"contact": "s", "voltage_V": 1}]
         with self.assertRaisesRegex(RunError, "E407"):
             sti_terminal_roles(ir, profile)
+
+    def test_unverified_ialmob_diagnostics_cannot_be_consumed(self):
+        from vela_sdevice.orchestrator.ialmob import qualify_ialmob, require_native_ialmob
+
+        finding = {"severity": "fatal", "id": "E106", "text": "Enormal(IALMob)"}
+        warning = {"severity": "warning", "id": "W101", "text": "unrelated"}
+        ir = {"errors": [finding, warning], "preprocessor_findings": [],
+              "physics": {"effective": [{"key": "Mobility.Enormal", "finding_id": "E106"}]}}
+        require_native_ialmob(ir, "expected IALMob")
+        result = qualify_ialmob(ir)
+        self.assertEqual(result["errors"], [warning])
+        self.assertEqual(ir["errors"], [finding, warning])
+        for other in (dict(ir, errors=[finding, dict(finding, id="E118")]),
+                      dict(ir, errors=[dict(finding, text="Other")]),
+                      dict(ir, preprocessor_findings=["unknown"])):
+            with self.assertRaisesRegex(RunError, "expected IALMob"):
+                require_native_ialmob(other, "expected IALMob")
+            with self.assertRaisesRegex(RunError, "E407"):
+                qualify_ialmob(other)
+
+    def test_trenchgate_dc_policy_requires_the_complete_box_bundle(self):
+        from vela_sdevice.device_policy import trenchgate_dc_policy
+
+        decks = [{"discretization": {"poisson_charge_volume_policy": "material_local_box"},
+                  "sweep": {"mode": "iv"}} for _ in range(5)]
+        self.assertEqual(trenchgate_dc_policy(decks), "mos")
+        self.assertEqual(trenchgate_dc_policy(decks[:3]), "diode")
+        with self.assertRaisesRegex(ValueError, "sequence"):
+            trenchgate_dc_policy(decks[:4])
+        decks[-1]["discretization"].clear()
+        with self.assertRaisesRegex(ValueError, "material-local"):
+            trenchgate_dc_policy(decks)
 
     def test_legacy_balance_profiles_bind_actual_contacts_before_fingerprinting(self):
         for profile, names in (("bjt-m0-v1", ["low", "drive", "probe"]),
@@ -1108,6 +1144,13 @@ Solve { Coupled { Poisson Electron Hole } }
         idsat["stages"] = [{"goal": {"contact": contact, "voltage_V": value}}
                            for contact, value in (("drain", 20), ("gate", 5))]
         self.assertTrue(_is_slot_idvd_profile(idsat, mesh))
+        for extra in ({"additional_goals": [{"contact": "source", "voltage_V": 0.1}]},
+                      {"current_mode_contacts": ["source"]},
+                      {"goal": {"contact": "unknown", "voltage_V": 20}}):
+            other = deepcopy(idsat)
+            other["stages"][0].update(extra)
+            self.assertFalse(_is_slot_idvd_profile(other, mesh))
+        self.assertFalse(_is_slot_idvd_profile(ir, dict(mesh, contacts=mesh["contacts"] * 2)))
         # A silicon terminal can even be named "gate". Only the poly contact controls the gate.
         aliases = {"source": "gate", "substrate": "body", "gate": "ctrl", "drain": "output"}
         renamed_mesh = deepcopy(mesh)
@@ -1461,6 +1504,17 @@ Material="Silicon" {
         self.assertTrue(select().igbt_breakdown)
         self.assertFalse(select().bvmethods)
         self.assertFalse(select(()).split_electron)
+        self.assertFalse(select(("missing",)).igbt_breakdown)
+        self.assertFalse(select(("gate", "gate")).igbt_breakdown)
+        for target in ("gate", "missing", "projected"):
+            contacts[-1]["bias_from"] = target
+            self.assertFalse(select().igbt_breakdown)
+        contacts[-1]["bias_from"] = "source"
+        ir["stages"][-1]["additional_goals"] = [{"contact": "source", "voltage_V": 1}]
+        self.assertFalse(select().igbt_breakdown)
+        del ir["stages"][-1]["additional_goals"]
+        contacts.reverse()
+        self.assertTrue(select().igbt_breakdown)
         solver["impact_ionization"]["driving_force"] = "electric_field"
         self.assertFalse(select().split_electron)
         self.assertFalse(select().igbt_breakdown)

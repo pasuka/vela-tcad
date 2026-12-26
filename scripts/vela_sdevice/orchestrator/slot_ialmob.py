@@ -8,47 +8,14 @@ import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from sentaurus_parameter_ir import active_blocks, parameter_number_lexemes, parse_parameter_ir
+from sentaurus_parameter_ir import active_blocks, parse_parameter_ir
 
 from ..mesh_import import _load_dfise, _load_tdr
 from ..physics_selection import bind_physics
 from ..materials import bennett_coefficient_literals, evaluate_semiconductor, project_material_arithmetic
 from ..slot_transport import SlotTransport
+from .ialmob import _blocks, _require, ialmob_family_coefficients, qualify_ialmob, require_native_ialmob
 from .support import RunError
-
-
-def _require(condition, message):
-    if not condition:
-        raise RunError("E407", message)
-
-
-def _blocks(par, name, material, section, variant=None):
-    entries = [block for block in active_blocks(par) if block["section"] == section
-               and block["scope"] == {"kind": "material", "name": material}
-               and block.get("variant") == variant]
-    label = f'{section} "{variant}"' if variant is not None else f"base {section}"
-    _require(len(entries) == 1, f"{name} requires one {material}.{label} block")
-    return {entry["raw_name"]: parameter_number_lexemes(entry) for entry in entries[0]["parameters"]}
-
-
-def ialmob_family_coefficients(par, auto_orientation):
-    """Read exact Si IALMob literals for the orientation selected by the deck."""
-    families = ("100", "110", "111")
-    result = {"electron": {}, "hole": {}}
-    for family in families:
-        low = _blocks(par, "IALMob check", "Silicon", "IALMob", family if auto_orientation else None)
-        _require([Decimal(x) for x in low.get("EnormMinimum", [])] == [0],
-                 "IALMob requires zero EnormMinimum")
-        masses = [low.get(key, []) for key in ("me_over_m0", "mh_over_m0")]
-        _require(all(len(mass) == 1 for mass in masses), "IALMob requires both scalar carrier masses")
-        fields = sorted(set(low) - {"me_over_m0", "mh_over_m0", "EnormMinimum"})
-        _require(all(len(low[key]) == 2 for key in fields), "IALMob requires electron/hole parameter pairs")
-        for index, carrier in enumerate(result):
-            result[carrier][family] = {
-                **{key: low[key][index] for key in fields},
-                "mass": masses[index][0], "other_mass": masses[1 - index][0],
-            }
-    return result
 
 
 def _path(reference, value):
@@ -66,10 +33,7 @@ def _topology(mesh):
 def check_slot_ialmob(ir, cmd, grid, reference, fixed_bias=False):
     # The generic emitter continues to reject unsupported physics. This
     # entry proves a frozen, explicitly prepared SLOT contract without solving.
-    fatal = [entry for entry in ir["errors"] if entry["severity"] == "fatal"]
-    _require(not ir["preprocessor_findings"] and len(fatal) == 1 and
-             fatal[0]["id"] == "E106" and fatal[0]["text"] == "Enormal(IALMob)",
-             "SLOT IALMob check expects the native Enormal(IALMob) command")
+    require_native_ialmob(ir, "SLOT IALMob check expects the native Enormal(IALMob) command")
     physics = ir["physics"]
     models = [*physics["global"], *(model for scope in physics["scoped"] for model in scope["models"])]
     mobility = [m for m in models if m["model"].lower() == "mobility"]
@@ -338,11 +302,7 @@ def bind_slot_stage_inputs(ir, cmd, profile):
     report["input_groups"] = _input_groups(report["inputs"])
     report["stage_profile"] = transport.stage_profile
     source_coefficients = _select_material_models(transport, solver, report, coefficients)
-    qualified["errors"] = [e for e in qualified["errors"] if e["id"] != "E106"]
-    qualified["verdict"] = {"accepted": True, "exit_code": 0, "fatal_ids": []}
-    model = next(m for m in qualified["physics"]["effective"] if m["key"] == "Mobility.Enormal")
-    model.update(status="supported", vela="solver.mobility.model=ialmob")
-    model.pop("finding_id", None)
+    qualified = qualify_ialmob(qualified)
     return qualified, report, {"reference": deck, "load_states": seeds,
                                "avalanche_volume_policy": report["avalanche_volume_policy"],
                                "stage_profile": transport.stage_profile,

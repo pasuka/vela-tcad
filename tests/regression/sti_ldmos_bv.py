@@ -39,7 +39,7 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def check_input(work, case):
+def check_input(work, case, *, drain="drain"):
     for i in (0, 1):
         deck = read_json(work / f"simulation_stage{i:02d}.json")
         solver = deck["solver"]
@@ -59,7 +59,7 @@ def check_input(work, case):
         require(math.isclose(sweep[key], expected), f"{key}: {sweep[key]}")
     require(sweep["external_circuit"]["resistance_ohm_um"] == 1e12 and
             sweep["breakdown"]["current_abs_A_per_um"] == CURRENT and
-            sweep["breakdown"]["current_contact"] == "drain", "wrong load or threshold")
+            sweep["breakdown"]["current_contact"] == drain, "wrong load or threshold")
     for name in ("finite_metal_layout.json", "sti_ialmob_binding.json", "doping.csv"):
         require((work / name).stat().st_size > 0, name)
 

@@ -38,7 +38,7 @@ from ..output_metadata import accepted_records, resolve_plot_fields, vtu_metadat
 from .extended_stage import control_decimal, read_accepted_extended_stage, verify_extended_stage_parent
 from .arithmetic_input import collect_effective_doping, collect_input, collect_slot_input
 from .sti_ialmob import bind_sti_ialmob, validate_sti_terminals
-from ..slot_transport import _is_slot_idvd_profile
+from ..device_policy import slot_phumob_eligible as _is_slot_idvd_profile, trenchgate_dc_policy
 from .slot_ialmob import (_slot_idvd_ohmic_polarity, bind_slot_stage_inputs, check_slot_effective_doping,
                           stage_slot_decimal_material)
 from .pn2d_obtuse import allow_obtuse_reference, classify as classify_pn2d_obtuse
@@ -859,12 +859,12 @@ class DeviceRun:
         self._record_solver_threads()
         if getattr(self.options, "trenchgate_nmos_dc", False):
             decks = self.result.decks
-            if len(decks) not in (3, 5) or decks[-1]["sweep"].get("mode") != "iv":
-                raise RunError("E407", "Expected the TrenchGate diode or MOS DC stage sequence")
-            if len(decks) == 5:
+            try:
+                policy = trenchgate_dc_policy(decks)
+            except ValueError as error:
+                raise RunError("E407", str(error)) from error
+            if policy == "mos":
                 for deck in decks:
-                    if deck["discretization"].get("poisson_charge_volume_policy") != "material_local_box":
-                        raise RunError("E407", "Expected material-local Poisson charge")
                     deck["solver"]["recombination_volume_policy"] = "material_local_box"
             decks[-1]["sweep"].update(vtk_box_transport=True, vtk_average_box_electric_field=True)
         if self.finite_metal_layout:

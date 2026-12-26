@@ -1,46 +1,7 @@
 """Shared CMD checks for the explicit silicon population and box transport choices."""
 from copy import deepcopy
 
-
-def terminal_names(ir, count):
-    """Preserve declaration order, rejecting missing or ambiguous terminal bindings."""
-    names = tuple(e["name"] for e in ir["electrodes"])
-    if len(names) != count or len(set(names)) != count or not all(names):
-        raise ValueError(f"Expected {count} distinct electrodes")
-    return names
-
-
-def bind_terminal_roles(ir, roles, mapping):
-    """Bind an audited role set explicitly. Never guess among equivalent Si ports."""
-    names = terminal_names(ir, len(roles))
-    if set(mapping) != set(roles) or set(mapping.values()) != set(names):
-        raise ValueError("Terminal roles must map one-to-one onto the declared electrodes")
-    return {role: mapping[role] for role in roles}
-
-
-def polysilicon_gate(mesh, electrodes):
-    """Resolve one poly gate and three Si terminals, ignoring passive dielectric boundaries."""
-    names = set(electrodes)
-    if len(electrodes) != 4 or len(names) != 4 or not {"Si", "PolySilicon"} <= set(mesh["materials"]):
-        return None
-    gate = None
-    seen = set()
-    for contact in mesh.get("contacts", ()):
-        name = contact["name"]
-        if name in seen:
-            return None
-        seen.add(name)
-        layers = set(contact.get("adjacent_materials", ()))
-        if name not in names:
-            if not layers or not layers <= {"SiO2", "Nitride"}:
-                return None
-            continue
-        names.remove(name)
-        if layers == {"PolySilicon"} and gate is None:
-            gate = name
-        elif layers != {"Si"}:
-            return None
-    return gate if not names else None
+from .device_policy import bind_terminal_roles, polysilicon_gate, terminal_names
 
 
 def group_stages(stages, *, split_electron_initialization):
