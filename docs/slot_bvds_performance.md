@@ -4,7 +4,7 @@ Enable the optional candidate with `-DVELA_ENABLE_SLOT_BVDS_P0=ON` when configur
 the extended80 runner. The default is OFF. The candidate applies to the
 `slot_population_bvds_v1` external-resistor Newton sweep. It does not change
 the precision, stopping criteria, circuit model, ordering or correction budget.
-With a candidate build, set `VELA_SLOT_BVDS_P0=0` for a stock control in the
+With only the SLOT candidate enabled at build time, set `VELA_SLOT_BVDS_P0=0` for a stock control in the
 same executable. Leave the variable unset (or set it to 1) for the candidate.
 
 - IALMob uses buffered cell and edge evaluation with ordered reduction.
@@ -28,3 +28,38 @@ archived cold state. Check accepted and rejected trials, CSV, archive state
 words, threshold crossing and linear errors. With `VELA_PROFILE_EXTENDED_SLOT=1`,
 compare continuity assemblies, EFT calls and numerical factorizations separately.
 Do not attribute shared-host timing variation to one optimization.
+
+## Extended80 linear optimizations across device profiles
+
+Configure with `-DVELA_ENABLE_EXTENDED80_LINEAR=ON` to opt in for published
+extended80 stages, including cold start, fixed bias and external circuits.
+This option defaults to OFF. It does not enable parallel assembly, terminal
+current reuse, a different linear solver, or a different defect method.
+For an isolated linear comparison leave `VELA_ENABLE_SLOT_BVDS_P0=OFF`.
+When both build options are ON, the generic linear controls take precedence
+for the two linear features. The SLOT flag still selects the other SLOT
+optimizations. With the generic option OFF the previous SLOT switch applies.
+
+Each runtime control defaults to 1 in the generic build. Use 0 to disable.
+Other values are rejected.
+
+| Environment variable | Applies to |
+| --- | --- |
+| `VELA_EXTENDED80_PANELS` | x87 scheduling and memcpy left packing during ExtendedSparseLu compute and factorize |
+| `VELA_EXTENDED80_EFT_REUSE` | Duplicate EFT audit after unchanged independent constraint restoration |
+
+The Eigen layout and platform checks above still apply. Unsupported panels
+use stock Eigen without disabling EFT reuse. The extended runner reports
+`extended80_linear` in its stage JSON. Check actual `x87_tiles` and
+`memcpy_packs` rather than relying on `panels_requested`. The counters
+`eft_evaluations` and `eft_reuses` count full and skipped bordered-system
+EFT evaluations. No defect is cached across solves or Newton updates.
+A changed direction, including a signed zero change, forces reevaluation.
+Coupled restoration and refinement always reevaluate. MP100 is unaffected.
+
+Run `test_extended80_local_contract "[extended_linear]"`. Compare the four
+combinations of the controls in the same executable with identical inputs
+and thread settings. For the finite-metal STI fixture run
+`ctest --test-dir <build> -R "^sti_ldmos_bv_short$" --no-tests=error --output-on-failure`
+with both controls set to 0 and again to 1. Compare the accepted CSV, attempt
+history, and HDF5 state words. See the [fixture setup](../tests/regression/README.md#sti-ldmos-off-state-bv).

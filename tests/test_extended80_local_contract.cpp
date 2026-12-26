@@ -36,7 +36,7 @@
 #include "vela/simulation/ExtendedBorderedLoadLine.h"
 #include "vela/simulation/CoupledLoadLine.h"
 #include "vela/solver/ConstraintElimination.h"
-#include "vela/solver/detail/ExtendedPanel.h"
+#include "vela/solver/detail/ExtendedLinearPolicy.h"
 #include <boost/math/quadrature/gauss_kronrod.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -1554,8 +1554,8 @@ TEST_CASE("The physical load line retains low bits in the RHS and voltage column
     CHECK(LoadLineResidual::evaluate(1., static_cast<Real>(1.L+low), 1., -1., 0.).voltage_V == 0.);
 }
 
-#ifdef VELA_SLOT_X87_PANELS
-TEST_CASE("SLOT panel scheduling preserves packed products including odd edges", "[extended80][slot_p0]") {
+#ifdef VELA_EXTENDED80_X87_PANELS
+TEST_CASE("Extended panel scheduling preserves packed products including odd edges", "[extended80][slot_p0][extended_linear]") {
     using Matrix = Eigen::Matrix<long double, Eigen::Dynamic, Eigen::Dynamic>;
     const int rows = GENERATE(64, 67);
     Matrix left(rows + 3, 53), right(53, 39);
@@ -1586,7 +1586,51 @@ TEST_CASE("SLOT panel scheduling preserves packed products including odd edges",
 }
 #endif
 
-TEST_CASE("The scaled bordered matrix preserves a voltage increment below double precision", "[extended80]") {
+TEST_CASE("Extended SparseLU dispatch is local to factorization and preserves low bits", "[extended80][extended_linear]") {
+    constexpr int size = 193;
+    ExtendedSparseMatrix a(size, size);
+    ExtendedVector rhs(size);
+    for (int j = 0; j < size; ++j) {
+        rhs[j] = (j % 11 - 5) / 7.L + low;
+        for (int i = 0; i < size; ++i)
+            a.insert(i, j) = i == j ? 64.L : ((i + 5*j) % 17 - 8) / 31.L + low;
+    }
+    a.makeCompressed();
+    const auto reference = solveExtendedSparseLu(a, rhs);
+    REQUIRE(detail::ExtendedLinearScope::current == nullptr);
+    {
+        detail::ExtendedLinearScope scope({true, false});
+        const auto direct = solveExtendedSparseLu(a, rhs);
+        CHECK(direct == reference);
+        CHECK((a * direct - rhs).cwiseAbs().maxCoeff() < 1.e-16L);
+        const auto tiles = scope.panels.tiles;
+        const auto packs = scope.panels.packs;
+        ExtendedSparseLu factors;
+        factors.analyzePattern(a);
+        factors.factorize(a);
+        CHECK(factors.solve(rhs) == reference);
+#ifdef VELA_EXTENDED80_X87_PANELS
+        CHECK(tiles > 0);
+        CHECK(packs > 0);
+        CHECK(scope.panels.tiles > tiles);
+        CHECK(scope.panels.packs > packs);
+#else
+        CHECK(tiles == 0);
+        CHECK(packs == 0);
+#endif
+        CHECK(detail::panel::current == nullptr);
+        {
+            detail::ExtendedLinearScope stock({false, true});
+            CHECK(solveExtendedSparseLu(a, rhs) == reference);
+            CHECK(stock.panels.tiles == 0);
+            CHECK(stock.panels.packs == 0);
+        }
+        CHECK(detail::ExtendedLinearScope::current == &scope);
+    }
+    CHECK(detail::ExtendedLinearScope::current == nullptr);
+}
+
+TEST_CASE("The scaled bordered matrix preserves a voltage increment below double precision", "[extended80][extended_linear]") {
     ExtendedSparseMatrix device(1,1);
     device.insert(0,0) = 1.L;
     const ExtendedVector residual = ExtendedVector::Constant(1,-1.L);
@@ -1616,9 +1660,26 @@ TEST_CASE("The scaled bordered matrix preserves a voltage increment below double
     restored[1] = -0.L;
     CHECK(restoreIndependentConstraintRows(system->rawAugmented, zeroRhs, prescribed, restored));
     CHECK_FALSE(std::signbit(restored[1]));
-    detail::panel::Scope candidate(true);
+    const bool reuse = GENERATE(false, true);
+    detail::ExtendedLinearScope candidate({!reuse, reuse});
     const auto eft = solveExtendedBorderedSystem(*system, {}, prescribed, 2,
         ExtendedLinearAccuracyGoal{1e-10L, 1e-10L}, ExtendedLinearDefectMethod::eft);
+    CHECK(candidate.eftEvaluations == (reuse ? 1 : 2));
+    CHECK(candidate.eftReuses == (reuse ? 1 : 0));
+    auto changed = *system;
+    changed.rhs[1] = 0.L; // Deliberately stale scaled constraint, corrected from the raw equation.
+    const auto repaired = solveExtendedBorderedSystem(changed, {}, prescribed, 0,
+        std::nullopt, ExtendedLinearDefectMethod::eft);
+    CHECK(repaired.update[1] == low);
+    CHECK(repaired.backwardError < repaired.backwardErrorBeforeRestoration);
+    CHECK(candidate.eftEvaluations == (reuse ? 3 : 4));
+    CHECK(candidate.eftReuses == (reuse ? 1 : 0));
+    const std::vector<int> coupled{0};
+    const auto restoredBlock = solveExtendedBorderedSystem(*system, {}, prescribed, 0,
+        std::nullopt, ExtendedLinearDefectMethod::eft, coupled);
+    CHECK(restoredBlock.update == retained.update);
+    CHECK(candidate.eftEvaluations == (reuse ? 5 : 7));
+    CHECK(candidate.eftReuses == (reuse ? 2 : 0));
     CHECK(eft.update == retained.update);
     CHECK(eft.backwardError == 0.L);
     CHECK(eft.backwardErrorBeforeRestoration == retained.backwardErrorBeforeRestoration);

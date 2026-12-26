@@ -88,7 +88,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
         slotCandidate = !value || std::string_view(value) == "1";
     }
 #endif
-    detail::panel::Scope panelScope(slotCandidate);
+    detail::ExtendedLinearScope linearScope(detail::ExtendedLinearPolicy::forStage(publish, slotCandidate));
     std::size_t ialAssemblyThreads = 1;
     const char* assembly = std::getenv("VELA_EXTENDED_IAL_ASSEMBLY");
     const std::string_view policy = assembly ? assembly : (slotCandidate ? "buffered" : "serial");
@@ -1575,10 +1575,18 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
     }
     out["accepted_points"] = rows.size();
     out["points"] = rows.size();
+#ifdef VELA_EXTENDED80_LINEAR
+    out["extended80_linear"] = {{"panels_requested", linearScope.policy.panels},
+                                {"eft_reuse_enabled", linearScope.policy.reuseEft},
+                                {"x87_tiles", linearScope.panels.tiles},
+                                {"memcpy_packs", linearScope.panels.packs},
+                                {"eft_evaluations", linearScope.eftEvaluations},
+                                {"eft_reuses", linearScope.eftReuses}};
+#endif
     if (slotCandidate) {
         out["slot_bvds_p0"] = {{"assembly_threads", ialAssemblyThreads},
-                              {"x87_tiles", panelScope.counts.tiles},
-                              {"memcpy_packs", panelScope.counts.packs}};
+                              {"x87_tiles", linearScope.panels.tiles},
+                              {"memcpy_packs", linearScope.panels.packs}};
     }
     out["accepted_extended80_state"] = {
         {"schema", "vela.extended80-stage-state.v1"}, {"role", "accepted"}, {"archive", outputArchive},

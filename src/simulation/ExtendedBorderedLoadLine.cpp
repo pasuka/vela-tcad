@@ -3,7 +3,7 @@
 
 #include "vela/simulation/BorderedLoadLineSystem.h"
 #include "vela/solver/ConstraintElimination.h"
-#include "vela/solver/detail/ExtendedPanel.h"
+#include "vela/solver/detail/ExtendedLinearPolicy.h"
 #include "vela/solver/LinearRefinement.h"
 #include <cmath>
 #include <limits>
@@ -118,12 +118,15 @@ ExtendedBorderedDirection solveWithAvailableFactors(
     if (defectMethod == ExtendedLinearDefectMethod::mp100 &&
         (!retainedIndependentRows.empty() || (!goal && refinementCorrections > 0)))
         preparedDefect.emplace(system.rawAugmented);
+    auto* const linear = detail::ExtendedLinearScope::current;
     const auto evaluateDefect = [&] {
         if (reused && !direction.allFinite())
             throw std::runtime_error("Nonfinite direction from reused extended factors");
         ScopedPerformanceTimer defectTimer("slot.extended.linear_defect");
-        if (defectMethod == ExtendedLinearDefectMethod::eft)
+        if (defectMethod == ExtendedLinearDefectMethod::eft) {
+            if (linear) ++linear->eftEvaluations;
             return linear_refinement::extendedEftDefect(system.rawAugmented, residual, direction);
+        }
         if (preparedDefect)
             return preparedDefect->evaluate(residual, direction);
         return linear_refinement::computeHighPrecisionDefect(system.rawAugmented, residual, direction);
@@ -136,7 +139,9 @@ ExtendedBorderedDirection solveWithAvailableFactors(
             // The full raw-system audit remains valid for an exactly unchanged direction.
             const bool changed = restoreIndependentConstraintRows(
                 system.rawAugmented, system.rawRhs, retainedIndependentRows, direction);
-            if (changed || !detail::panel::current || defectMethod != ExtendedLinearDefectMethod::eft)
+            if (!changed && linear && linear->policy.reuseEft && defectMethod == ExtendedLinearDefectMethod::eft)
+                ++linear->eftReuses;
+            else
                 defect = evaluateDefect();
         }
         if (!coupledRestorationRows.empty()) {
