@@ -765,7 +765,7 @@ runtime for the reference suites, UMFPACK for IGBT when available and the
 fixed extended80 profiles for SLOT and STI. Use local temporary storage for
 long solves. Each successful solve prints `RENAME_RESULT=` with per-stage
 accepted point counts, field count and the largest absolute sum of terminal
-total currents in A/µm. The sum is diagnostic. Both traces must agree exactly
+total currents in A/um. The sum is diagnostic. Both traces must agree exactly
 after reverse mapping, including the printed per-terminal currents from which
 the sum is computed. This does not set a new absolute KCL tolerance.
 
