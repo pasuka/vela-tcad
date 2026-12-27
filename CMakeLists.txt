@@ -735,6 +735,7 @@ target_link_libraries(vela_example_runner PRIVATE vela_core)
 
 # Each runner links a single arithmetic implementation. Keep both core builds
 # on the same dependency, compiler-option and source configuration.
+option(VELA_ENABLE_EXTENDED80_LINEAR "Enable extended80 SparseLU panels and exact EFT reuse" ON)
 option(VELA_ENABLE_SLOT_BVDS_P0 "Enable the extended80 SLOT BVDS performance candidate" OFF)
 include(CheckCXXSourceCompiles)
 check_cxx_source_compiles([=[
@@ -763,8 +764,13 @@ if(VELA_HAS_EXTENDED80)
     target_compile_definitions(vela_core_extended80 PUBLIC VELA_ARITHMETIC_EXTENDED80=1)
     if(VELA_ENABLE_SLOT_BVDS_P0)
         target_compile_definitions(vela_core_extended80 PUBLIC VELA_SLOT_BVDS_P0=1)
-        include(cmake/SlotExtendedPanels.cmake)
-        vela_slot_extended_panels(vela_core_extended80)
+    endif()
+    if(VELA_ENABLE_EXTENDED80_LINEAR)
+        target_compile_definitions(vela_core_extended80 PUBLIC VELA_EXTENDED80_LINEAR=1)
+    endif()
+    if(VELA_ENABLE_EXTENDED80_LINEAR OR VELA_ENABLE_SLOT_BVDS_P0)
+        include(cmake/Extended80Panels.cmake)
+        vela_extended80_panels(vela_core_extended80)
     endif()
     add_executable(vela_example_runner_extended80 src/tools/vela_example_runner.cpp)
     target_link_libraries(vela_example_runner_extended80 PRIVATE vela_core_extended80)
@@ -2874,6 +2880,11 @@ add_test(NAME sentaurus_bv_modeling
 set_tests_properties(sentaurus_bv_modeling PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     DEPENDS reference_sde_cases)
 vela_set_windows_msys2_test_path(sentaurus_bv_modeling)
+
+add_test(NAME ctest_coverage
+    COMMAND ${Python3_EXECUTABLE} -m unittest tests.regression.test_ctest_coverage)
+set_tests_properties(ctest_coverage PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+vela_set_windows_msys2_test_path(ctest_coverage)
 
 add_test(NAME sde_p6_package
     COMMAND ${Python3_EXECUTABLE} -m unittest tests.regression.test_sde_p6_package)

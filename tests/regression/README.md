@@ -115,6 +115,22 @@ and interface ownership, and solves both returned PN2D meshes.
 The fixture adapter exercises two-dimensional nodal input exchange.
 Neither test needs Sentaurus executables or a native TDR conversion license.
 
+## Checking full CTest coverage
+
+After building the test binaries, capture the inventory and the JUnit report
+from the same build and configuration. For example, in a Linux shell run
+
+```bash
+ctest --test-dir build --show-only=json-v1 > build/inventory.json
+ctest --test-dir build --no-tests=error --output-on-failure --output-junit "$PWD/build/suite.xml"
+python3 scripts/ctest_coverage.py build/inventory.json build/suite.xml build/coverage.json
+```
+
+Keep the CTest exit status as well as the coverage result. The checker
+counts all occurrences of repeated test names. An empty report, missing
+or extra occurrences, skipped tests and failures all fail this strict check.
+For a subset, apply the same selection to both CTest invocations.
+
 ## PN2D Release regression
 
 The `CI` workflow includes PN2D in the full Release CTest run on every push and

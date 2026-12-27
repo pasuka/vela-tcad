@@ -3,6 +3,7 @@
 #include "vela/core/PerformanceProfiler.h"
 
 #include "vela/solver/SparseLuFactors.h"
+#include "vela/solver/detail/ExtendedLinearPolicy.h"
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -38,6 +39,7 @@ ExtendedSparseLu::ExtendedSparseLu(const ExtendedSparseMatrix& matrix)
             analyzePattern(input);
             factorize(input);
         } else {
+            detail::panel::Scope panels(detail::ExtendedLinearScope::factorPanels());
             impl_->solver.compute(input);
         }
     };
@@ -68,6 +70,7 @@ void ExtendedSparseLu::factorize(const ExtendedSparseMatrix& matrix)
         impl_->sample = std::make_unique<ExtendedSparseMatrix>(matrix);
     else
         impl_->sample.reset();
+    detail::panel::Scope panels(detail::ExtendedLinearScope::factorPanels());
     impl_->solver.factorize(matrix);
     if (impl_->solver.info() != Eigen::Success)
         throw std::runtime_error("Extended SparseLU factorization failed: " +

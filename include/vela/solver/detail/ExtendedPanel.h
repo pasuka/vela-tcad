@@ -20,12 +20,13 @@ class Scope {
 public:
     Counters counts;
     explicit Scope(bool enable) { current = enable ? &counts : nullptr; }
+    explicit Scope(Counters* counters) { current = counters; }
     Scope(const Scope&) = delete;
     Scope& operator=(const Scope&) = delete;
     ~Scope() { current = previous_; }
 };
 
-#ifdef VELA_SLOT_X87_PANELS
+#ifdef VELA_EXTENDED80_X87_PANELS
 // Eigen packs each pair of rows in depth order, followed by an optional
 // single row. Copy complete long double objects without converting them.
 [[gnu::noinline]] inline void packLeft(long double* dst, const long double* src,
