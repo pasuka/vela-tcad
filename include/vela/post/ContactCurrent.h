@@ -122,6 +122,9 @@ public:
     ContactCurrentDetailedResult computeDetailed(const DDSolution& solution,
                                                  const std::string& contactName,
                                                  const ContactCurrentEdgeOverrides& overrides) const;
+    /// Integrate one compensated population state over all contacts.
+    std::unordered_map<std::string, ContactCurrentDetailedResult>
+    computeCompensatedContacts(const DDSolution& solution) const;
     ContactCurrentResult computeFromResidual(const CoupledDDAssembler& assembler,
                                              const VectorXd& x,
                                              const std::string& contactName) const;

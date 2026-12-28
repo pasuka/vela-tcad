@@ -1,4 +1,5 @@
 #include "CoupledDDTransport.h"
+#include "vela/core/PerformanceProfiler.h"
 #include "vela/equation/EdgeAvalanche.h"
 #include <cmath>
 #include <stdexcept>
@@ -125,6 +126,42 @@ CoupledDDAssembler::TransportState::TransportState(
             dd.mobilityConfig_, dd.mesh_, dd.edgeCells_, dd.cellMaterials_, psi, fieldFactor);
 }
 
+void CoupledDDAssembler::TransportState::PhuMobCells::prepare(const CoupledDDAssembler& dd,
+    const VectorXd& n, const VectorXd& p, const VectorXd& psi, const VectorXd& phin, const VectorXd& phip)
+{
+    if (dd.mobilityConfig_.edgeAveraging != "element_box_phumob")
+        return;
+    // The arithmetic of each vertex average is independent of the edge.
+    // Finish both tables before workers read them. Perturbed Jacobian
+    // evaluations and frozen mobility probes never see this storage.
+    ScopedPerformanceTimer timer("dd.prepare_phumob_cells");
+    detail::EdgeMobilityCarrierState state;
+    state.electrons = &n;
+    state.holes = &p;
+    state.phin = &phin;
+    state.phip = &phip;
+    for (auto carrier : {CarrierType::Electron, CarrierType::Hole}) {
+        auto& table = values[carrier == CarrierType::Electron ? 0 : 1];
+        table.resize(dd.mesh_.numCells());
+        std::vector<detail::PhuMobNodeSample> samples(dd.mesh_.numNodes());
+        for (Index id = 0; id < dd.mesh_.numCells(); ++id) {
+            const auto& mat = dd.cellMaterials_[id];
+            if (mat.ni <= 0. && mat.mun <= 0. && mat.mup <= 0.)
+                continue;
+            table[id] = detail::elementBoxCellMobility(dd.mesh_, dd.doping_, *dd.mobility_,
+                mat, id, carrier, &dd.mobilityConfig_, &state, &psi, nullptr, &samples);
+        }
+    }
+}
+
+Real CoupledDDAssembler::TransportState::PhuMobCells::edge(
+    const CoupledDDAssembler& dd, Index id, CarrierType carrier) const
+{
+    const auto& table = values[carrier == CarrierType::Electron ? 0 : 1];
+    return detail::elementBoxEdgeMobility(dd.edgeCells_, dd.mesh_, dd.doping_, *dd.mobility_,
+        dd.cellMaterials_, id, carrier, dd.mobilityConfig_, nullptr, nullptr, &table);
+}
+
 CoupledDDAssembler::TransportState::EdgeValues
 CoupledDDAssembler::TransportState::edge(Index id) const
 {
@@ -156,6 +193,8 @@ Real CoupledDDAssembler::TransportState::mobility(Index id, CarrierType carrier,
     const bool electron = carrier == CarrierType::Electron;
     const Real drive = electron ? values.electronDrive : values.holeDrive;
     const auto* cell = dd.vectorQfMobilityEnabled_ ? (electron ? &electronDrive : &holeDrive) : nullptr;
+    if (evaluation == MobilityEvaluation::Assembly && phuMobCells.ready())
+        return phuMobCells.edge(dd, id, carrier);
     if (evaluation == MobilityEvaluation::Assembly)
         return dd.cachedEdgeMobility(id, carrier, drive, &psi, n(i), n(j), p(i), p(j),
                                      &n, &p, &phin, &phip, cell);

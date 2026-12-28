@@ -773,6 +773,30 @@ TEST_CASE("Compensated Fermi SG retains a sub-ULP drive at a biased contact",
     SparseMatrixd jacobian;
     const auto positive = assembler.compensatedPopulationDiagnostics(psi, n, p, tail, {}, false, &jacobian);
     const auto negative = assembler.compensatedPopulationDiagnostics(psi, n, p, -tail, {}, false);
+    // The high part of psi is unchanged. Both terminals must see the low
+    // part of this particular state, including after reversal.
+    ContactCurrent ports(mesh, materials, doping, mobilityModelConfig("constant"),
+                         300., scale, {}, statistics);
+    DDSolution sample;
+    sample.psi = psi;
+    sample.n = n;
+    sample.p = p;
+    sample.populationLow = tail;
+    const auto forward = ports.computeCompensatedContacts(sample);
+    sample.populationLow = -tail;
+    const auto reversed = ports.computeCompensatedContacts(sample);
+    REQUIRE(forward.size() == mesh.numContacts());
+    for (const auto& contact : mesh.contacts()) {
+        Real flux = 0.;
+        for (auto i : contact.node_ids)
+            flux += positive.residual[2*count+i] - positive.residual[count+i];
+        const Real current = forward.at(contact.name).totals.totalCurrent;
+        const Real expected = constants::q * assembler.continuityResidualScale() *
+            scale.currentDensityLineIntegralFactor * flux;
+        REQUIRE(current == Catch::Approx(expected).epsilon(1e-12));
+        REQUIRE(reversed.at(contact.name).totals.totalCurrent == Catch::Approx(-current).epsilon(1e-12));
+    }
+    REQUIRE(forward.at("anode").totals.totalCurrent != 0.);
     const auto electrons = positive.residual.segment(count, count);
     const auto holes = positive.residual.tail(count);
     REQUIRE(electrons[0] < 0.);
@@ -876,6 +900,23 @@ TEST_CASE("PN2D direct population columns follow field mobility and avalanche re
     fields.phip = (VectorXd(count) << .02, -.03, .01, .04, -.015).finished();
     const auto x = qf.pack(fields);
     const auto y = density.packPopulation(fields.psi, qf.electronDensity(x), qf.holeDensity(x));
+    SECTION("Compensated avalanche contributes to the accepted residual only") {
+        auto scaled = scaling;
+        scaled.enabled = true;
+        scaled.V0 = constants::Vt_300;
+        CoupledDDAssembler coupled(mesh, materials, doping, constants::Vt_300,
+            mobility, recombination, bgn, impact, {}, {}, scaled);
+        const auto n = qf.electronDensity(x);
+        const auto p = qf.holeDensity(x);
+        const VectorXd tail = VectorXd::LinSpaced(3 * count, -1e-19, 1e-19);
+        SparseMatrixd a, b;
+        const auto accepted = coupled.compensatedPopulationDiagnostics(fields.psi,n,p,tail,{},true);
+        const auto full = coupled.compensatedPopulationDiagnostics(fields.psi,n,p,tail,{},true,&a);
+        const auto transportOnly = coupled.compensatedPopulationDiagnostics(fields.psi,n,p,tail,{},false,&b);
+        CHECK((accepted.residual.array() == full.residual.array()).all());
+        CHECK((a - b).norm() == 0.);
+        CHECK((full.residual - transportOnly.residual).norm() > 0.);
+    }
     CoupledDDBoundaryConditions boundary;
     boundary.psi[0] = -.07;
     boundary.phin[0] = .01;
@@ -7520,6 +7561,17 @@ TEST_CASE("NewtonSolver: closure reporting and final enforcement do not change m
     requireSameTrajectory(reported);
     REQUIRE(reported.finalGlobalContinuityClosure.enabled);
     REQUIRE_FALSE(reported.finalGlobalContinuityClosure.enforced);
+
+    if (compiledArithmeticPrecision == ArithmeticPrecision::Double &&
+        !std::getenv("VELA_NEWTON_SHARE_CONTINUITY_TERMS")) {
+        auto both = reportCfg;
+        both.carrierRowConvergence.mode = "report";
+        PerformanceProfiler profiler({true, "unused.json"});
+        ActivePerformanceProfilerScope active(&profiler);
+        requireSameTrajectory(runNewton(mesh, matdb, doping, biases, both));
+        const auto counters = profiler.toJson().at("counters");
+        CHECK(counters.value("newton.continuity_shared_natural_hits", 0) > 0);
+    }
 
     NewtonConfig enforceCfg = baseCfg;
     enforceCfg.globalContinuityClosure.mode = "enforce";

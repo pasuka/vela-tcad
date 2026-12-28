@@ -307,11 +307,15 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
         const auto sg = [&](CarrierType carrier, const VectorXd& density,
                             const VectorXd& correction, const std::vector<Real>& fields) {
             const bool electron = carrier == CarrierType::Electron;
-            const Real field = static_cast<Real>(std::abs(qfMobilityEnabled_ ? qfDrop(electron,i,j) : dpsi)) * factor;
+            // A prepared vector drive always uses the cell callback or the
+            // contact electric field. Avoid two unused compensated log ratios.
+            const Real field = !electricDriveCells_.empty() ? 0. :
+                static_cast<Real>(std::abs(qfMobilityEnabled_ ? qfDrop(electron,i,j) : dpsi)) * factor;
             const std::function<Real(Index)> cellDrive = [&](Index cell) { return fields[cell]; };
             const auto* fieldSource = vectorQfMobilityEnabled_ ? &cellDrive : nullptr;
             const detail::EdgeMobilityCarrierState mobilityState{
-                n(i), n(j), p(i), p(j), &n, &p, nullptr, nullptr, fieldSource};
+                n(i), n(j), p(i), p(j), &n, &p, nullptr, nullptr, fieldSource, false,
+                electricDriveCells_.empty() ? nullptr : &electricDriveCells_};
             const Real mu = compensatedSurfaceMobility
                 ? detail::edgeMobility(edgeCells_, mesh_, doping_, *mobility_, cellMaterials_,
                     id, carrier, field, &mobilityConfig_, &psi, &mobilityState, &low)
@@ -433,6 +437,7 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
 
     phase.emplace("compensated_population.avalanche");
     if (evaluateAvalanche) {
+        incrementPerformanceCounter("compensated_population.avalanche_assemblies");
         const Real scale = sourceFactor / continuityScale;
         const auto evaluateCell = [&](Index id) {
             const Cell& cell = mesh_.getCell(id);

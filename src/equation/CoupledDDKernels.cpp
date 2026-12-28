@@ -342,7 +342,8 @@ Real CoupledDDAssembler::cachedEdgeMobility(
     const std::function<Real(Index)>* cellHighField) const
 {
     const detail::EdgeMobilityCarrierState state{
-        electron0, electron1, hole0, hole1, electrons, holes, phin, phip, cellHighField};
+        electron0, electron1, hole0, hole1, electrons, holes, phin, phip, cellHighField,
+        false, electricDriveCells_.empty() ? nullptr : &electricDriveCells_};
     if (!boxMasettiCells_.empty())
         return preparedBoxMasettiMobility(edgeId, carrier, drivingField, psi, state);
     if (mobilityConfig_.model == "ialmob")

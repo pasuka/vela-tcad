@@ -393,6 +393,12 @@ CoupledDDAssembler::CoupledDDAssembler(
     qfMobilityEnabled_ =
         mobilityConfig_.highFieldDrivingForce == "quasi_fermi_gradient";
     vectorQfMobilityEnabled_ = mobilityConfig_.usesCellLocalHighField();
+    if (vectorQfMobilityEnabled_ && highFieldMobilityEnabled_) {
+        electricDriveCells_.resize(mesh_.numCells(), false);
+        if (mobilityConfig_.useElectricFieldAtGradQfContacts())
+            for (const auto& cell : mesh_.cells())
+                electricDriveCells_[cell.id] = detail::cellTouchesContact(cell, contactNodes_);
+    }
     transportMobilityDerivativeEnabled_ =
         transportMobilityDependsOnPotentials(mobilityConfig_);
     if (mobilityConfig_.dopingConcentrationBasis == "total_impurity") {
@@ -610,7 +616,9 @@ VectorXd CoupledDDAssembler::residualImpl(
         }
     }
 
-    const TransportState fields(*this, state, x, substitution);
+    TransportState fields(*this, state, x, substitution);
+    if (!frozenTransportMobility && !fields.usesElementCurrent())
+        fields.phuMobCells.prepare(*this, fields.n, fields.p, fields.psi, fields.phin, fields.phip);
     const auto& n = fields.n;
     const auto& p = fields.p;
     const auto& psi = fields.psi;

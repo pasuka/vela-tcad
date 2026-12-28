@@ -350,9 +350,9 @@ NewtonResult NewtonSolver::solveCompensatedPopulation(const DDSolution& initial)
         }
         return error;
     };
-    const auto evaluate = [&](const VectorXd& x, const VectorXd& tails, SparseMatrixd* jacobian = nullptr) {
+    const auto evaluate = [&](const VectorXd& x, const VectorXd& tails) {
         return assembler->compensatedPopulationDiagnostics(
-            x.head(count),x.segment(count,count),x.tail(count),tails,boundary,true,jacobian);
+            x.head(count),x.segment(count,count),x.tail(count),tails,boundary,true);
     };
     const auto blockInfo = [&](const VectorXd& residual) {
         const auto blocks = ResidualNorm::computeBlocks(residual,count);
@@ -389,9 +389,12 @@ NewtonResult NewtonSolver::solveCompensatedPopulation(const DDSolution& initial)
         if (iteration == cfg_.maxIter)
             break;
 
-        // Evaluate the current transport coefficients before forming the correction.
+        // physical already holds the full residual at this exact (state, low)
+        // pair. The transport tangent has no avalanche derivatives. Do not
+        // evaluate the GSS-Laux source again or replace the accepted residual.
         SparseMatrixd jacobian;
-        physical = evaluate(state,low,&jacobian);
+        assembler->compensatedPopulationDiagnostics(state.head(count), state.segment(count,count),
+            state.tail(count), low, boundary, false, &jacobian);
         VectorXd rowMax = VectorXd::Zero(state.size());
         for (int column = 0; column < jacobian.outerSize(); ++column)
             for (SparseMatrixd::InnerIterator it(jacobian,column); it; ++it)

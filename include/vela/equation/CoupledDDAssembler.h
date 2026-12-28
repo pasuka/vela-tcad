@@ -882,6 +882,9 @@ private:
     std::vector<std::vector<Index>> cellEdges_;
     std::vector<std::vector<Index>> nodeEdges_;
     std::vector<bool> contactNodes_;
+    // One entry per cell for vector high-field mobility. Only the choice
+    // of drive is static. The field itself may be a Jacobian perturbation.
+    std::vector<bool> electricDriveCells_;
     std::vector<EdgeAssemblyKernel> edgeAssemblyKernels_;
     // Only allocated for heterogeneous saturation. Each list follows its
     // carrier's positive low-field samples, including every Masetti vertex.

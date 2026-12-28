@@ -94,6 +94,7 @@ struct EdgeMobilityCarrierState {
     // that cannot be represented by a rounded global quasi-Fermi vector.
     const std::function<Real(Index)>* cellHighField = nullptr;
     bool overrideCellHighField = false;
+    const std::vector<bool>* electricDriveCells = nullptr;
 };
 
 template <class ValueAt>
@@ -128,15 +129,13 @@ inline Real cellHighFieldDrive(const MobilityModelConfig& config,
                                const EdgeMobilityCarrierState* state,
                                const VectorXd* psi = nullptr)
 {
-    if (!config.usesCellLocalHighField() || !usesHighFieldMobility(config) ||
-        (state && state->overrideCellHighField))
+    if (state && state->overrideCellHighField)
         return edgeDrive;
-    if (psi && config.useElectricFieldAtGradQfContacts() &&
-        std::any_of(mesh.contacts().begin(), mesh.contacts().end(), [&](const auto& contact) {
-            return std::any_of(cell.node_ids.begin(), cell.node_ids.end(), [&](Index node) {
-                return std::find(contact.node_ids.begin(), contact.node_ids.end(), node) != contact.node_ids.end();
-            });
-        }))
+    const auto* prepared = state ? state->electricDriveCells : nullptr;
+    if (!prepared && (!config.usesCellLocalHighField() || !usesHighFieldMobility(config)))
+        return edgeDrive;
+    if (psi && (prepared ? (*prepared)[cell.id] :
+                config.useElectricFieldAtGradQfContacts() && cellTouchesContact(mesh, cell)))
         return localHighFieldMagnitude(mesh, cell, [&](Index node) {
             return (*psi)(static_cast<Eigen::Index>(node));
         }, config.surface.coordinateFieldFactor);
@@ -181,11 +180,19 @@ inline PhuMobLogDensityDerivatives edgePhuMobLogDensityDerivatives(
     return result;
 }
 
+// Scratch owned by a single assembly, one table per carrier. The same node
+// may belong to cells at different temperatures. Never reuse its field limit.
+struct PhuMobNodeSample {
+    Real temperature = std::numeric_limits<Real>::quiet_NaN();
+    Real mobility = 0.;
+};
+
 /// Return vertex-weighted mobility in one transport triangle.
 inline Real elementBoxCellMobility(const DeviceMesh& mesh,const DopingModel& doping,
     const MobilityModel& mobility,const Material& material,Index cid,CarrierType carrier,
     const MobilityModelConfig* config=nullptr,const EdgeMobilityCarrierState* populations=nullptr,
-    const VectorXd* psi=nullptr, Real* masettiFieldDerivative=nullptr)
+    const VectorXd* psi=nullptr, Real* masettiFieldDerivative=nullptr,
+    std::vector<PhuMobNodeSample>* nodeSamples=nullptr)
 {
     if (config && std::find(config->constantMaterials.begin(), config->constantMaterials.end(), material.name)
             != config->constantMaterials.end())
@@ -228,14 +235,24 @@ inline Real elementBoxCellMobility(const DeviceMesh& mesh,const DopingModel& dop
     return static_cast<Real>(tri3VertexAverage<ArithmeticReal, ArithmeticReal>(measures, [&](std::size_t k) {
         const Index node=cell.node_ids[k];
         const Real impurity=doping.totalImpurity(node);
-        Real mu=phumob
-            ? ((carrier==CarrierType::Electron ? material.mun : material.mup)<=0.0 ? 0.0 :
-                evaluatePhuMobScalar(carrier,{doping.donors(node),doping.acceptors(node),
-                    (*populations->electrons)(node),(*populations->holes)(node),
-                    material.temperature_K.value_or(300.0)},config->phuMob).mobility)
-            : carrier==CarrierType::Electron
-            ? mobility.electronMobility(material,impurity,0.,0.)
-            : mobility.holeMobility(material,impurity,0.,0.);
+        const auto baseMobility = [&]() -> Real {
+            if (!phumob)
+                return carrier == CarrierType::Electron
+                    ? mobility.electronMobility(material, impurity, 0., 0.)
+                    : mobility.holeMobility(material, impurity, 0., 0.);
+            if ((carrier == CarrierType::Electron ? material.mun : material.mup) <= 0.)
+                return 0.;
+            const Real temperature = material.temperature_K.value_or(300.);
+            auto* sample = nodeSamples ? &(*nodeSamples)[node] : nullptr;
+            if (sample && sample->temperature == temperature)
+                return sample->mobility;
+            const Real value = evaluatePhuMobScalar(carrier, {doping.donors(node), doping.acceptors(node),
+                (*populations->electrons)(node), (*populations->holes)(node), temperature}, config->phuMob).mobility;
+            if (sample)
+                *sample = {temperature, value};
+            return value;
+        };
+        Real mu = baseMobility();
         if(config && usesElementDistanceLombardi(*config)) {
             if(!psi || config->surface.nodeDistances.size()!=mesh.numNodes())throw std::invalid_argument("Element Lombardi requires live potential and vertex distances");
             const Real field=liveSurfaceNormalFieldForCell(*config,mesh,*psi,cid);
@@ -256,7 +273,8 @@ inline Real elementBoxCellMobility(const DeviceMesh& mesh,const DopingModel& dop
 inline Real elementBoxEdgeMobility(const std::vector<std::vector<Index>>& edgeCells,
     const DeviceMesh& mesh,const DopingModel& doping,const MobilityModel& mobility,
     const std::vector<Material>& cellMaterials,Index edgeId,CarrierType carrier,
-    const MobilityModelConfig& config,const EdgeMobilityCarrierState* populations=nullptr,const VectorXd* psi=nullptr)
+    const MobilityModelConfig& config,const EdgeMobilityCarrierState* populations=nullptr,const VectorXd* psi=nullptr,
+    const std::vector<Real>* cellValues=nullptr)
 {
     const bool supported=usesElementDistanceLombardi(config) || (config.edgeAveraging=="element_box_phumob" && config.model=="phumob") ||
         (config.edgeAveraging=="element_box" && (config.model=="constant" || config.model=="masetti")) ||
@@ -269,7 +287,10 @@ inline Real elementBoxEdgeMobility(const std::vector<std::vector<Index>>& edgeCe
         if(material.ni<=0 && material.mun<=0 && material.mup<=0) continue;
         const Real g=cellBoxEdgeCoefficient(mesh,cid,edgeId);
         if(g==0) continue;
-        weighted+=(vela::ArithmeticReal)g*elementBoxCellMobility(mesh,doping,mobility,material,cid,carrier,&config,populations,psi);geometry+=g;
+        const Real value = cellValues ? (*cellValues)[cid]
+            : elementBoxCellMobility(mesh,doping,mobility,material,cid,carrier,&config,populations,psi);
+        weighted += static_cast<vela::ArithmeticReal>(g) * value;
+        geometry += g;
     }
     return geometry>0?static_cast<Real>(weighted/geometry):0.;
 }

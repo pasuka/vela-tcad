@@ -1334,9 +1334,11 @@ NewtonResult NewtonSolver::solveClassicalWithFrozenElectronQuantumPotential(
     // For the standard assembler the optional natural view is captured before
     // the prescribed rows are replaced, using the same state and sources.
     const char* shareContinuity = std::getenv("VELA_NEWTON_SHARE_CONTINUITY_TERMS");
+    // Without a row consumer the natural view alone needs no second copy.
+    const bool shareRequested = shareContinuity ? std::string_view(shareContinuity) == "1"
+        : cfg_.carrierRowConvergence.mode != "off" || cfg_.continuityRowScaling.enabled;
     const bool shareNaturalTerms = compiledArithmeticPrecision == ArithmeticPrecision::Double &&
-        shareContinuity && std::string_view(shareContinuity) == "1" &&
-        !splitRuntime && !assembler.usesBvMethodsOperator() && !assembler.usesPopulationState() &&
+        shareRequested && !splitRuntime && !assembler.usesBvMethodsOperator() && !assembler.usesPopulationState() &&
         cfg_.globalContinuityClosure.mode != "off";
     detail::ContinuityTermCache continuityTerms(assembler, bcs, shareNaturalTerms);
     const auto continuityAt = [&](const VectorXd& state) -> const auto& {

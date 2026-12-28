@@ -2227,7 +2227,12 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             ? *preparedContactCurrent : contactCurrent;
         const Real fieldFactor = sweep.scaling.unitSystem().fieldFromCoordinateDeltaFactor();
         std::unordered_map<std::string, ContactCurrentDetailedResult> detailedByContact;
+        const bool shareCompensated = sol.populationLow.size() &&
+            (!sweep.diagnostics.contactCurrentQfFloor.enabled ||
+             attempt.contactCurrentOverrides.holeQuasiFermiDropByEdge.empty());
         auto detailedForContact = [&](const std::string& contactName) -> const ContactCurrentDetailedResult& {
+            if (shareCompensated && detailedByContact.empty())
+                detailedByContact = recordContactCurrent.computeCompensatedContacts(sol);
             auto it = detailedByContact.find(contactName);
             if (it == detailedByContact.end()) {
                 auto inserted = detailedByContact.emplace(
@@ -2269,7 +2274,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
         if (converged && solverMethod != SolverMethod::PoissonOnly &&
             (solverMethod != SolverMethod::FrozenState ||
              sweep.frozenStateComputeCurrent)) {
-            if (sweep.diagnostics.contactEdge.enabled ||
+            if (shareCompensated || sweep.diagnostics.contactEdge.enabled ||
                 sweep.diagnostics.terminalBalance.enabled) {
                 currentDetailed = detailedForContact(sweep.currentContact);
                 current = currentDetailed.totals;
@@ -2466,7 +2471,8 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                         ? current
                         : sweep.dopingWellCurrent
                             ? terminalForContact(contact.name, detailedForContact(contact.name).totals)
-                            : recordContactCurrent.compute(sol, contact.name);
+                            : shareCompensated ? detailedForContact(contact.name).totals
+                                               : recordContactCurrent.compute(sol, contact.name);
                 point.contactCurrents.emplace_back(
                     contact.name,
                     std::array<Real, 3>{contactResult.electronCurrent, contactResult.holeCurrent,

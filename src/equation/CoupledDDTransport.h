@@ -110,6 +110,13 @@ struct CoupledDDAssembler::TransportState {
     VectorXd n, p, psi, phinIncrement, phipIncrement, phin, phip;
     bool substitutedQf = false;
     std::vector<Real> electronCellFields, holeCellFields, contactFields;
+    struct PhuMobCells {
+        std::array<std::vector<Real>, 2> values;
+        void prepare(const CoupledDDAssembler& dd, const VectorXd& n, const VectorXd& p,
+                     const VectorXd& psi, const VectorXd& phin, const VectorXd& phip);
+        bool ready() const { return !values[0].empty(); }
+        Real edge(const CoupledDDAssembler& dd, Index id, CarrierType carrier) const;
+    } phuMobCells;
     const std::function<Real(Index)> electronDrive, holeDrive;
 
     TransportState(const CoupledDDAssembler& dd, const VectorXd& state, const VectorXd& x,

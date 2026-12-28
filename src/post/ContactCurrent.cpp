@@ -204,12 +204,44 @@ ContactCurrentResult ContactCurrent::computeFromResidual(
     result.totalCurrent = result.electronCurrent - result.holeCurrent;
     return result;
 }
+std::unordered_map<std::string, ContactCurrentDetailedResult>
+ContactCurrent::computeCompensatedContacts(const DDSolution& solution) const
+{
+    ScopedPerformanceTimer timer("post.contact_current");
+    auto coordinates = scaling_;
+    coordinates.stateVariables = "potential_density";
+    RecombinationModelConfig none;
+    none.mechanisms.clear();
+    CoupledDDAssembler assembler(mesh_,matdb_,doping_,thermalVoltage_,mobilityConfig_,none,
+        bandgapConfig_,ImpactIonizationModelConfig{},{},{},coordinates,{},carrierStatistics_,
+        electronQuantumPotentialConfig_);
+    const auto transport = assembler.compensatedPopulationDiagnostics(
+        solution.psi,solution.n,solution.p,solution.populationLow,{},false);
+    std::unordered_map<std::string, ContactCurrentDetailedResult> results;
+    for (const auto& contact : mesh_.contacts()) {
+        vela::ArithmeticReal electron = 0., hole = 0.;
+        for (Index node : contact.node_ids) {
+            electron += transport.unconstrainedTerms[node].electronFlux;
+            hole += transport.unconstrainedTerms[node].holeFlux;
+        }
+        const Real factor = -constants::q * assembler.continuityResidualScale() *
+            scaling_.currentDensityLineIntegralFactor;
+        auto& result = results[contact.name];
+        result.totals.electronCurrent = static_cast<Real>(electron*factor);
+        result.totals.holeCurrent = static_cast<Real>(hole*factor);
+        result.totals.totalCurrent = static_cast<Real>((electron-hole)*factor);
+        result.precision.electronCurrentCompensated = result.totals.electronCurrent;
+        result.precision.holeCurrentCompensated = result.totals.holeCurrent;
+        result.precision.totalCurrentCompensated = result.totals.totalCurrent;
+    }
+    return results;
+}
+
 ContactCurrentDetailedResult ContactCurrent::computeDetailed(
     const DDSolution& solution,
     const std::string& contactName,
     const ContactCurrentEdgeOverrides& overrides) const
 {
-    ScopedPerformanceTimer timer("post.contact_current");
     const Contact* contact = nullptr;
     for (const Contact& candidate : mesh_.contacts()) {
         if (candidate.name == contactName) {
@@ -219,35 +251,12 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
     }
     if (contact == nullptr)
         throw std::invalid_argument("ContactCurrent: unknown contact '" + contactName + "'.");
-
     if (solution.populationLow.size()) {
         if (!overrides.holeQuasiFermiDropByEdge.empty())
             throw std::invalid_argument("Compensated population current does not support edge overrides");
-        auto coordinates = scaling_;
-        coordinates.stateVariables = "potential_density";
-        RecombinationModelConfig none;
-        none.mechanisms.clear();
-        CoupledDDAssembler assembler(mesh_,matdb_,doping_,thermalVoltage_,mobilityConfig_,none,
-            bandgapConfig_,ImpactIonizationModelConfig{},{},{},coordinates,{},carrierStatistics_,
-            electronQuantumPotentialConfig_);
-        const auto transport = assembler.compensatedPopulationDiagnostics(
-            solution.psi,solution.n,solution.p,solution.populationLow,{},false);
-        vela::ArithmeticReal electron = 0., hole = 0.;
-        for (Index node : contact->node_ids) {
-            electron += transport.unconstrainedTerms[node].electronFlux;
-            hole += transport.unconstrainedTerms[node].holeFlux;
-        }
-        const Real factor = -constants::q * assembler.continuityResidualScale() *
-            scaling_.currentDensityLineIntegralFactor;
-        ContactCurrentDetailedResult result;
-        result.totals.electronCurrent = static_cast<Real>(electron*factor);
-        result.totals.holeCurrent = static_cast<Real>(hole*factor);
-        result.totals.totalCurrent = static_cast<Real>((electron-hole)*factor);
-        result.precision.electronCurrentCompensated = result.totals.electronCurrent;
-        result.precision.holeCurrentCompensated = result.totals.holeCurrent;
-        result.precision.totalCurrentCompensated = result.totals.totalCurrent;
-        return result;
+        return computeCompensatedContacts(solution).at(contactName);
     }
+    ScopedPerformanceTimer timer("post.contact_current");
     if(scaling_.coupledOperator=="bvmethods_tri3_qf") {
         if(!overrides.holeQuasiFermiDropByEdge.empty() || solution.packedLow.size()!=0)
             throw std::invalid_argument("BVMethods contact current overrides/split state unqualified");

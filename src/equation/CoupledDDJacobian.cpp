@@ -451,6 +451,9 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
     const bool cellContactMobility = vectorQfMobilityEnabled_ &&
         mobilityConfig_.useElectricFieldAtGradQfContacts();
     const bool elementBoxPhuMob = mobilityConfig_.edgeAveraging == "element_box_phumob";
+    TransportState::PhuMobCells phuMobCells;
+    if (elementBoxPhuMob && !elementQfCurrent)
+        phuMobCells.prepare(*this, n, p, psi, phinState, phipState);
     const bool stablePhuMobDerivative = (mobilityConfig_.model == "phumob" || usesElementDistanceLombardi(mobilityConfig_)) &&
         (mobilityConfig_.edgeAveraging == "legacy" || mobilityConfig_.edgeAveraging == "auto" || elementBoxPhuMob) && !usesFermiDirac_;
     // The plain PhuMob branch adds stable carrier chain terms separately.
@@ -1812,8 +1815,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             if (!detail::isTransportMaterial(cellMaterials_[cellId]) || !gradients.valid[cellId])
                 continue;
             const auto& cell = mesh_.getCell(cellId);
-            if (mobilityConfig_.useElectricFieldAtGradQfContacts() &&
-                detail::cellTouchesContact(cell, contactNodes))
+            if (!electricDriveCells_.empty() && electricDriveCells_[cellId])
                 continue;
             const Real field = fields[cellId];
             if (!(field > 0.0))
@@ -2026,13 +2028,18 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 }
             }
         };
+        const auto unperturbedMobility = [&](CarrierType carrier, Real field) {
+            if (phuMobCells.ready())
+                return phuMobCells.edge(*this, e, carrier);
+            const auto* cellDrive = vectorQfMobility
+                ? (carrier == CarrierType::Electron ? &electronCellDrive : &holeCellDrive) : nullptr;
+            return cachedEdgeMobility(e, carrier, field, &psi,
+                n(i), n(j), p(i), p(j), &n, &p, &phinState, &phipState, cellDrive);
+        };
         if (separateSgBands) {
             const auto addCarrier = [&](CarrierType carrier, Real field, const VectorXd& density) {
                 const bool electron = carrier == CarrierType::Electron;
-                const auto* cellDrive = vectorQfMobility
-                    ? (electron ? &electronCellDrive : &holeCellDrive) : nullptr;
-                const Real mu = cachedEdgeMobility(e, carrier, field, &psi,
-                    n(i), n(j), p(i), p(j), &n, &p, &phinState, &phipState, cellDrive);
+                const Real mu = unperturbedMobility(carrier, field);
                 if (mu <= 0.0)
                     return;
                 markCarrier(carrier, i, j);
@@ -2070,11 +2077,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 ? std::log(bands_.ni[j] / bands_.ni[i]) : 0.0;
             const auto addCarrier = [&](CarrierType carrier, Real field, Real qfDrop,
                                         const VectorXd& density) {
-                const auto* cellDrive = vectorQfMobility
-                    ? (carrier == CarrierType::Electron ? &electronCellDrive : &holeCellDrive)
-                    : nullptr;
-                const Real mu = cachedEdgeMobility(e, carrier, field, &psi,
-                    n(i), n(j), p(i), p(j), &n, &p, &phinState, &phipState, cellDrive);
+                const Real mu = unperturbedMobility(carrier, field);
                 if (mu <= 0.0)
                     return;
                 markCarrier(carrier, i, j);
@@ -2137,10 +2140,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                        p);
             return;
         }
-        const Real mun = elementQfCurrent ? 0.0 : cachedEdgeMobility(
-            e, CarrierType::Electron, electronMobilityField, &psi,
-            n(i), n(j), p(i), p(j), &n, &p, &phinState, &phipState,
-            vectorQfMobility ? &electronCellDrive : nullptr);
+        const Real mun = elementQfCurrent ? 0.0 : unperturbedMobility(CarrierType::Electron, electronMobilityField);
         if (mun > 0.0) {
             if (elementBoxPhuMob && usesFermiDirac_)
                 addBoxCarrierChain(CarrierType::Electron, edgeElectronTransportFlux(
@@ -2327,10 +2327,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
 
         }
 
-        const Real mup = elementQfCurrent ? 0.0 : cachedEdgeMobility(
-            e, CarrierType::Hole, holeMobilityField, &psi,
-            n(i), n(j), p(i), p(j), &n, &p, &phinState, &phipState,
-            vectorQfMobility ? &holeCellDrive : nullptr);
+        const Real mup = elementQfCurrent ? 0.0 : unperturbedMobility(CarrierType::Hole, holeMobilityField);
         if (mup > 0.0) {
             if (elementBoxPhuMob && usesFermiDirac_)
                 addBoxCarrierChain(CarrierType::Hole, edgeHoleTransportFlux(

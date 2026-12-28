@@ -106,6 +106,13 @@ TEST_CASE("Box partial layer projects boundary fields and weights the selected s
         detail::prepareCarrierFieldProjectors(cfg, mesh, cells, materials);
         REQUIRE(field(CarrierType::Electron) == Catch::Approx(6e4));
         REQUIRE(field(CarrierType::Hole) == Catch::Approx(6e4));
+        const std::vector<bool> contactCells{true, false};
+        state.electricDriveCells = &contactCells;
+        REQUIRE(field(CarrierType::Electron) == Catch::Approx(6e4));
+        psi[2] *= 2.;
+        REQUIRE(field(CarrierType::Hole) == Catch::Approx(1.2e5));
+        state.overrideCellHighField = true;
+        REQUIRE(field(CarrierType::Electron) == 0.);
     }
     auto mesh = pairMesh(.9, false, false, .65);
     mesh.buildBoxGeometry(options());
@@ -958,6 +965,17 @@ TEST_CASE("PhuMob box assembly retains a weak third-vertex column and port conse
     ContactCurrent port(mesh,db,doping,cfg,300.,scaling());
     const auto actual=port.compute(solution,"test"),reference=port.computeFromResidual(assembler,x,"test");
     REQUIRE(std::abs(actual.totalCurrent/reference.totalCurrent-1)<2e-12);
+    // The independent port calculation does not use the residual's table.
+    // A neighboring carrier change must invalidate both nodal and cell data.
+    auto shifted = state;
+    shifted.phin[3] += .025;
+    const auto updated = assembler.pack(shifted);
+    solution.phin = shifted.phin;
+    solution.n = assembler.electronDensity(updated);
+    const Real live = port.compute(solution,"test").totalCurrent;
+    REQUIRE(live != actual.totalCurrent);
+    REQUIRE(live == Catch::Approx(port.computeFromResidual(assembler,updated,"test").totalCurrent).epsilon(2e-12));
+    REQUIRE(port.computeFromResidual(assembler,x,"test").totalCurrent == reference.totalCurrent);
     REQUIRE_THROWS(assembler.transportEdgeJacobianDiagnostics(x,{},1e-6));
 }
 
