@@ -38,7 +38,11 @@ def validate_regional_stage(solver, sweep):
     temperature = solver.get("temperature_K", 300)
     require(isfinite(temperature) and temperature > 0, "a positive finite temperature")
     _check_values("transport", solver)
-    require(solver.get("arithmetic_precision", "double") == "double", "double precision")
+    precision = solver.get("arithmetic_precision", "double")
+    require(precision == "double" or (
+        precision == "extended80" and solver.get("require_end_to_end_precision") is False
+        and "extended80_stage_profile" not in solver),
+        "double precision or explicit --allow-mixed-extended80 without a specialized profile")
     require(solver.get("carrier_statistics", {}).get("model", "boltzmann") == "boltzmann",
             "Boltzmann statistics")
     require(not solver.get("electron_quantum_potential", {}).get("enabled"), "classical transport")

@@ -521,7 +521,12 @@ class DeviceRun:
                     self._require_extended80(runner)
                 elif precision == "extended80":
                     audit = self.manifest["arithmetic"]
-                    record_extended80_capabilities(runner, self.work, audit)
+                    capabilities = record_extended80_capabilities(runner, self.work, audit)
+                    if mixed_policy == "regional_qf_mixed":
+                        scope = capabilities.get(mixed_policy)
+                        if (not isinstance(scope, dict) or scope.get("source_laws") != "extended80"
+                                or scope.get("source_reduction") != "extended80"):
+                            raise RunError("E202", "Selected runner lacks extended80 regional QF source support")
                     audit["capability_check"] = mixed_policy
                     self.log("INFO", f"{mixed_policy} uses extended arithmetic with the mixed-precision linear solver and state path")
                 self.publisher = OutputPublisher(self.cmd.parent, self.work, self.result)
@@ -1006,7 +1011,10 @@ class DeviceRun:
                     errors.put(error)
                     return
         reader = threading.Thread(target=read_output, daemon=True)
-        writer = None if strict else threading.Thread(target=publish, daemon=True)
+        regional_mixed = self.manifest["arithmetic"]["capability_check"] == "regional_qf_mixed"
+        # A capability probe cannot confirm the precision of an individual solve.
+        # Keep output private until its stage summary agrees with the request.
+        writer = None if strict or regional_mixed else threading.Thread(target=publish, daemon=True)
         reader.start()
         if writer:
             writer.start()
@@ -1052,7 +1060,7 @@ class DeviceRun:
                     summary = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(summary, dict) and summary.get("config") == stage["deck"]:
+                if isinstance(summary, dict) and summary.get("config") in (stage["deck"], deck_path):
                     reported_precision = summary.get("arithmetic_precision")
                     accepted_summary = summary
         if runner_log.exists():
@@ -1062,6 +1070,12 @@ class DeviceRun:
                     self.log("WARNING", "W202: " + line)
         if not errors.empty():
             raise RunError("E602", f"Output writer failed: {errors.get()}")
+        if regional_mixed and reported_precision != "extended80" and not self.interrupted:
+            if self.proc.returncode == 0 or (self.proc.returncode == 1 and
+                                             accepted_records(self.work / stage["csv"])):
+                self.manifest["arithmetic"]["capability_check"] = "failed"
+                raise RunError("E202", f"Regional QF stage {index} did not confirm extended80 "
+                               f"arithmetic (reported {reported_precision!r})")
         if strict and not self.interrupted:
             records = accepted_records(self.work / stage["csv"])
             if records:

@@ -117,6 +117,8 @@ struct RecombinationModelConfig {
     std::string volumePolicy = "legacy_node"; ///< SRH/Auger only; independent of charge/avalanche.
     RegionRecombinationMap regions;
     std::vector<std::string> activeMaterials; ///< Empty: all; otherwise restrict nodal SRH/Auger.
+    // Set by RegionalRecombination for resolved side laws only.
+    bool regionalArithmetic = false;
 };
 
 /// One node in internal solver units. SRH may see a different electron

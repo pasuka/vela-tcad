@@ -114,6 +114,9 @@ nlohmann::json arithmeticCapabilities()
     nlohmann::json result{{"arithmetic_precision", vela::arithmeticPrecisionName(vela::compiledArithmeticPrecision)},
         {"radix", Format::radix}, {"significand_bits", Format::digits}, {"max_exponent", Format::max_exponent},
         {"scope", extended ? "mixed" : "binary64"}, {"end_to_end_linear_backends", nlohmann::json::array()}};
+    if (extended)
+        result["regional_qf_mixed"] = {{"source_laws", "extended80"}, {"source_reduction", "extended80"},
+                                       {"state", "double"}, {"linear_system", "double"}};
 #if defined(VELA_ARITHMETIC_EXTENDED80) && defined(VELA_ENABLE_HDF5_STATE)
     result["scoped_extended80_profiles"][extendedSlotStageProfile] = {
         {"linear_backends", {"sparse_lu"}},

@@ -78,10 +78,15 @@ def mixed_population_policy(math_cfg, options):
     legacy = getattr(options, "pn2d_population", False)
     generic = getattr(options, "two_terminal_population", False)
     if getattr(options, "allow_mixed_extended80", False):
+        if (precision == "extended80" and not generic and not legacy
+                and not getattr(options, "compensated_population", False)):
+            # Region overrides from PAR are known only after material binding.
+            # emit() must reject this choice if it did not bind regional laws.
+            return "regional_qf_mixed"
         if (not generic or legacy or not getattr(options, "compensated_population", False)
                 or precision != "extended80"):
             raise DeckEmitError("E407", detail="--allow-mixed-extended80 requires ExtendedPrecision(80), "
-                                "--two-terminal-population and --compensated-population")
+                                "regional QF or compensated two-terminal population")
         return "two_terminal_mixed_reference"
     if generic and precision != "double":
         raise DeckEmitError("E407", detail="--two-terminal-population requires double precision unless "

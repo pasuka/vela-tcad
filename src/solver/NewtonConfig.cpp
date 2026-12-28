@@ -2030,8 +2030,13 @@ NewtonConfig newtonConfigFromJson(const nlohmann::json& json, UnitScalingConfig 
     validatePopulationNumerics(cfg);
     validateNumericalPrecisionOptions(cfg);
     if (json.contains("region_physics")) {
-        if (json.value("arithmetic_precision", "double") != "double")
-            throw std::invalid_argument("region_physics requires double precision");
+        const auto precision = json.value("arithmetic_precision", "double");
+        if (precision != "double" &&
+            (precision != "extended80" || compiledArithmeticPrecision != ArithmeticPrecision::Extended80 ||
+             json.value("require_end_to_end_precision", true) || json.contains("extended80_stage_profile")))
+            throw std::invalid_argument(
+                "region_physics requires double or the extended80 runner with explicit "
+                "require_end_to_end_precision=false and no specialized stage profile");
         parseRegionPhysics(json, cfg, scaling);
     }
     return cfg;

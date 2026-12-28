@@ -14,6 +14,7 @@ RegionalRecombination::RegionalRecombination(
 
     RecombinationModelConfig base = config;
     base.regions.clear();
+    base.regionalArithmetic = true;
     for (const auto& [name, law] : config.regions) {
         const auto count = std::count_if(mesh.regions().begin(), mesh.regions().end(),
             [&](const Region& r) { return r.name == name; });
@@ -66,10 +67,9 @@ Real RegionalRecombination::localRate(
     const GeneralizedSrhCarrierState* srh, const GeneralizedSrhCarrierState* auger) const
 {
     if (empty()) return fallback.localRate(point, srh, auger);
-    Real rate = 0;
-    for (const Share& term : shares(node))
-        rate += term.fraction * model(term.region).localRate(point, srh, auger);
-    return rate;
+    return integrate<1>(node, [&](const auto& law) {
+        return std::array{law.localRate(point, srh, auger)};
+    })[0];
 }
 
 } // namespace vela::detail

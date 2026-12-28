@@ -107,7 +107,7 @@ HighFieldDependence {{
     return cmd
 
 
-def silicon_slab(root, right_mu=500):
+def silicon_slab(root, right_mu=500, *, right_hole_mu=None):
     """Two equal-length silicon resistors with a shared vertical mesh edge."""
     cmd = inputs(root)
     nodes = {2*x+y: (float(x), float(y)) for x in range(3) for y in range(2)}
@@ -126,7 +126,7 @@ Scharfetter {{
 }}
 Region = "right" {{
 ConstantMobility {{
- mumax = {right_mu}, {right_mu * 0.4}
+ mumax = {right_mu}, {right_mu * 0.4 if right_hole_mu is None else right_hole_mu}
 }}
 Auger {{
  A = 1e-31, 2e-31
@@ -704,6 +704,139 @@ Scharfetter {
             self.assertAlmostEqual(b / a, -1., delta=1.e-4)
             currents.append(a)
         self.assertGreater(currents[1], 2 * currents[0])
+
+    def test_regional_mixed_precision_requires_opt_in_and_capability(self):
+        cmd = silicon_slab(self.root)
+        flag = "--allow-mixed-extended80"
+        self.assert_exit(4, self.call(str(cmd), "--check", flag))
+        cmd.write_text("Math { ExtendedPrecision(80) }\n" + cmd.read_text())
+        strict = self.call(str(cmd), "--check")
+        self.assert_exit(4, strict)
+        self.assertIn(flag, strict.stderr)
+        self.assert_exit(0, self.call(str(cmd), "--check", flag))
+        manifest = json.loads((self.work / "run_manifest.json").read_text())
+        stages = manifest["arithmetic"]["planned_stages"]
+        self.assertTrue(stages)
+        self.assertTrue(all(s["requested"] == "extended80" and not s["require_end_to_end"] for s in stages))
+        self.assertEqual(self.calls(), [])
+        previous = self.root / "previous.py"
+        previous.write_text('import json, sys\nassert sys.argv[1:] == ["--arithmetic-capabilities"]\n'
+                            'print(json.dumps(dict(arithmetic_precision="extended80", radix=2, '
+                            'significand_bits=64, max_exponent=16384)))\n')
+        old = self.call(str(cmd), flag, env={"VELA_EXAMPLE_RUNNER_EXTENDED80": str(previous)})
+        self.assert_exit(2, old)
+        self.assertIn("lacks extended80 regional QF source support", old.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_regional_mixed_stage_must_confirm_requested_precision(self):
+        cmd = silicon_slab(self.root)
+        cmd.write_text("Math { ExtendedPrecision(80) }\n" + cmd.read_text())
+        stub = self.root / "wrong_precision.py"
+        for reported in ("double", None):
+            with self.subTest(reported=reported):
+                stub.write_text(
+                    "import json, sys\n"
+                    "if sys.argv[1:] == ['--arithmetic-capabilities']:\n"
+                    "    print(json.dumps(dict(arithmetic_precision='extended80', radix=2, "
+                    "significand_bits=64, max_exponent=16384, regional_qf_mixed=dict("
+                    "source_laws='extended80', source_reduction='extended80'))))\n"
+                    "else:\n"
+                    "    import runpy\n"
+                    f"    runpy.run_path({str(FAKE)!r})['main']()\n"
+                    "    print(json.dumps(dict(config=sys.argv[2], "
+                    f"arithmetic_precision={reported!r})))\n")
+                result = self.call(str(cmd), "--allow-mixed-extended80",
+                                   env={"VELA_EXAMPLE_RUNNER_EXTENDED80": str(stub)})
+                self.assert_exit(2, result)
+                self.assertIn("did not confirm extended80", result.stderr)
+                manifest = json.loads((self.work / "run_manifest.json").read_text())
+                self.assertEqual(manifest["arithmetic"]["capability_check"], "failed")
+                self.assertEqual(manifest["stages"], [])
+                self.assertFalse((self.root / "current_des.plt").exists())
+
+    def test_regional_double_and_extended80_fields_and_currents(self):
+        runner = os.environ.get("VELA_EXAMPLE_RUNNER")
+        wide = os.environ.get("VELA_TEST_REGIONAL_RUNNER")
+        if not runner or not wide:
+            self.skipTest("Both runner targets required")
+        env = {"VELA_EXAMPLE_RUNNER": runner, "VELA_EXAMPLE_RUNNER_EXTENDED80": wide}
+        for case in ("balanced", "slab", "forward", "reverse"):
+            with self.subTest(case=case):
+                # Matched mobility ratios yield zero splitting. Change just the hole
+                # mobility to get nonzero SRH and Auger rates for a relative check.
+                slab = case in ("balanced", "slab")
+                cmd = (silicon_slab(self.root, right_hole_mu=100 if case == "slab" else 200)
+                       if slab else nonlinear_junction(self.root))
+                source = cmd.read_text()
+                if case == "forward":
+                    source = source.replace("Physics {", "Physics { Temperature=350")
+                fields = ["eLifetime", "hLifetime", "eMobility", "hMobility", "SRHRecombination",
+                          "AugerRecombination", "TotalRecombination"]
+                if case == "balanced":
+                    fields += ["eQuasiFermi", "hQuasiFermi"]
+                if case == "reverse":
+                    source = source.replace("Voltage=0.2", "Voltage=-3").replace(
+                        "SRH(DopingDep)", "SRH(DopingDep) Avalanche(ElectricField)")
+                    fields += ["AvalancheGeneration", "eAlphaAvalanche", "hAlphaAvalanche"]
+                source = ('CurrentPlot { eLifetime(Average(Region="left")) '
+                          'eMobility(Average(Region="right")) }\nPlot { ' + " ".join(fields) + " }\n" + source)
+                results = []
+                for extended in (False, True):
+                    cmd.write_text(("Math { ExtendedPrecision(80) }\n" if extended else "") + source)
+                    args = ["--allow-mixed-extended80"] if extended else []
+                    self.assert_exit(0, self.call(str(cmd), *args, env=env))
+                    if extended:
+                        audit = json.loads((self.work / "run_manifest.json").read_text())["arithmetic"]
+                        self.assertEqual(audit["capability_check"], "regional_qf_mixed")
+                        self.assertEqual(audit["reported_capabilities"]["significand_bits"], 64)
+                    _, rows = read_plt_document((self.root / "current_des.plt").read_text())
+                    a, b = (rows[-1][name]["total_current_A_per_um"] for name in ("anode", "cathode"))
+                    self.assertGreater(-a if case == "reverse" else a, 0)
+                    self.assertAlmostEqual(b / a, -1., delta=1.e-4)
+                    doc = ET.parse(self.root / "final_des.vtu").getroot()
+                    arrays = {x.attrib["Name"]: read_numeric_array(x, doc)
+                              for x in doc.findall(".//FieldData/DataArray")
+                              if x.attrib.get("Name", "").startswith("RegionPoint:")}
+                    self.assertTrue(arrays)
+                    sampled = json.loads((self.work / "current_plot.json").read_text())
+                    self.assertEqual(sampled["unavailable"], 0)
+                    sample = sampled["stages"][-1]["samples"][-1]["values"]
+                    self.assertEqual([v["unit"] for v in sample], ["s", "cm^2/(V*s)"])
+                    if case == "balanced":
+                        e, h = (read_numeric_array(doc.find(f'.//PointData/DataArray[@Name="{c}QuasiFermiPotential"]'),
+                                                   doc) for c in ("e", "h"))
+                        self.assertEqual(len(e), 6)
+                        self.assertLessEqual(max(abs(x-y) for x, y in zip(e, h, strict=True)), 64 * math.ulp(0.01))
+                    if slab:
+                        self.assertTrue(math.isclose(sample[0]["value"], 2.e-8, rel_tol=1.e-12))
+                        self.assertTrue(math.isclose(sample[1]["value"], 500., rel_tol=1.e-12))
+                    results.append((a, arrays, [v["value"] for v in sample]))
+                (current, reference, samples), (other, actual, measurements) = results
+                self.assertTrue(math.isclose(current, other, rel_tol=1.e-6), (current, other))
+                for x, y in zip(samples, measurements, strict=True):
+                    self.assertTrue(math.isclose(x, y, rel_tol=1.e-8))
+                self.assertEqual(reference.keys(), actual.keys())
+                required = {"eLifetime", "hLifetime", "eMobility", "hMobility", "srhRecombination",
+                            "TotalRecombination"}
+                if slab:
+                    required.add("AugerRecombination")
+                if case == "reverse":
+                    required.update(("AvalancheGeneration", "eAlphaAvalanche", "hAlphaAvalanche"))
+                self.assertLessEqual(required, {name.split(":")[-1] for name in reference})
+                for name, values in reference.items():
+                    self.assertTrue(all(map(math.isfinite, values + actual[name])))
+                    scale = max(map(abs, values))
+                    if slab and name.endswith("Recombination"):
+                        if case == "balanced":
+                            # Zero source has no relative scale. Even 1 cm^-3 s^-1
+                            # in a 1 um^3 region contributes only 1.61e-31 A.
+                            self.assertEqual(len(values), 4)
+                            self.assertEqual(len(actual[name]), 4)
+                            self.assertLess(max(map(abs, values + actual[name])), 1.)
+                            continue
+                        self.assertGreater(scale, 0., name)
+                    error = max(abs(x - y) for x, y in zip(values, actual[name], strict=True))
+                    self.assertLessEqual(error, 1.e-6 * scale, (name, error, scale))
 
     def test_region_lifetime_and_mobility_from_real_runner(self):
         runner = os.environ.get("VELA_EXAMPLE_RUNNER")

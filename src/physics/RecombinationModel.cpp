@@ -211,24 +211,50 @@ static Scalar lifetimeAtTemperature(Scalar base, const SRHDopingDependenceConfig
     return base * std::pow(Scalar(cfg.temperature_K) / cfg.referenceTemperature_K, Scalar(exponent));
 }
 
+// Keep non-regional QF paths on their original arithmetic. Regional
+// parameters and node states enter as Real, then each law is evaluated
+// in the runner's arithmetic before returning to the QF state boundary.
+template<class Evaluate>
+static auto sourceArithmetic(const RecombinationModelConfig& config, Evaluate evaluate)
+{
+    if constexpr (compiledArithmeticPrecision == ArithmeticPrecision::Extended80) {
+        if (config.regionalArithmetic) return evaluate.template operator()<ArithmeticReal>();
+    }
+    return evaluate.template operator()<Real>();
+}
+
+template<class Scalar>
+static Scalar sourceLifetime(const RecombinationModelConfig& config, Scalar doping, bool electron)
+{
+    const auto& cfg = config.srhDopingDependence;
+    const Scalar base = cfg.enabled
+        ? dopingDependentLifetime(doping, electron ? cfg.electron : cfg.hole)
+        : Scalar(electron ? config.taun : config.taup);
+    return lifetimeAtTemperature(base, cfg, electron ? cfg.electronTemperatureExponent
+                                                    : cfg.holeTemperatureExponent);
+}
+
 Real RecombinationModel::electronLifetime(Real dopingConcentration) const
 {
-    const Real base = config_.srhDopingDependence.enabled
-        ? dopingDependentLifetime(
-            dopingConcentration, config_.srhDopingDependence.electron)
-        : config_.taun;
-    const auto& cfg = config_.srhDopingDependence;
-    return lifetimeAtTemperature(base, cfg, cfg.electronTemperatureExponent);
+    return sourceArithmetic(config_, [&]<class Scalar>() -> Real {
+        return sourceLifetime(config_, Scalar(dopingConcentration), true);
+    });
 }
 
 Real RecombinationModel::holeLifetime(Real dopingConcentration) const
 {
-    const Real base = config_.srhDopingDependence.enabled
-        ? dopingDependentLifetime(
-            dopingConcentration, config_.srhDopingDependence.hole)
-        : config_.taup;
-    const auto& cfg = config_.srhDopingDependence;
-    return lifetimeAtTemperature(base, cfg, cfg.holeTemperatureExponent);
+    return sourceArithmetic(config_, [&]<class Scalar>() -> Real {
+        return sourceLifetime(config_, Scalar(dopingConcentration), false);
+    });
+}
+
+template<class Scalar>
+static auto srhTerms(const RecombinationModelConfig& config, Scalar doping,
+                     Scalar n, Scalar p, Scalar n1, Scalar p1, Scalar gn, Scalar gp)
+{
+    const Scalar taun = sourceLifetime(config, doping, true);
+    const Scalar taup = sourceLifetime(config, doping, false);
+    return std::array{taup * (n + gn * n1) + taun * (p + gp * p1), taun, taup};
 }
 
 Real RecombinationModel::srhDopingConcentration(
@@ -251,10 +277,10 @@ Real RecombinationModel::srhGeneralizedDenominator(
     Real electronDegeneracy, Real holeDegeneracy,
     Real dopingConcentration) const
 {
-    return holeLifetime(dopingConcentration)
-            * (n + electronDegeneracy * n1)
-         + electronLifetime(dopingConcentration)
-            * (p + holeDegeneracy * p1);
+    return sourceArithmetic(config_, [&]<class Scalar>() -> Real {
+        return srhTerms<Scalar>(config_, dopingConcentration, n, p, n1, p1,
+                                electronDegeneracy, holeDegeneracy)[0];
+    });
 }
 
 Real RecombinationModel::srhRate(
@@ -286,12 +312,13 @@ Real RecombinationModel::srhRateGeneralizedFromExcessProduct(
 {
     if (!srhEnabled_)
         return 0.0;
-    const Real den = srhGeneralizedDenominator(
-        n, p, n1, p1, electronDegeneracy, holeDegeneracy,
-        dopingConcentration);
-    if (std::abs(den) < 1.0e-100)
-        return 0.0;
-    return limitedExcessValue(excessProduct) / den;
+    return sourceArithmetic(config_, [&]<class Scalar>() -> Real {
+        const auto [den, taun, taup] = srhTerms<Scalar>(
+            config_, dopingConcentration, n, p, n1, p1, electronDegeneracy, holeDegeneracy);
+        if (std::abs(den) < 1.0e-100)
+            return 0.0;
+        return limitedExcessValue(excessProduct) / den;
+    });
 }
 
 Real RecombinationModel::augerRate(Real n, Real p, Real ni) const
@@ -305,13 +332,15 @@ Real RecombinationModel::augerRateFromExcessProduct(Real excessProduct,
 {
     if (!augerEnabled_ || (!config_.augerWithGeneration && excessProduct <= 0.0))
         return 0.0;
-    const auto& a = config_.augerDensityDependence;
-    const auto electron = augerCarrierFactor(n, config_.augerCn,
-        a.enabled ? a.electronEnhancement : 0.0, a.electronReferenceDensity);
-    const auto hole = augerCarrierFactor(p, config_.augerCp,
-        a.enabled ? a.holeEnhancement : 0.0, a.holeReferenceDensity);
-    return (electron.first + hole.first) *
-           limitedExcessValue(excessProduct);
+    return sourceArithmetic(config_, [&]<class Scalar>() -> Real {
+        const auto& a = config_.augerDensityDependence;
+        const auto electron = augerCarrierFactor<Scalar>(n, config_.augerCn,
+            a.enabled ? a.electronEnhancement : 0.0, a.electronReferenceDensity);
+        const auto hole = augerCarrierFactor<Scalar>(p, config_.augerCp,
+            a.enabled ? a.holeEnhancement : 0.0, a.holeReferenceDensity);
+        return (electron.first + hole.first) *
+               limitedExcessValue(excessProduct);
+    });
 }
 
 Real RecombinationModel::totalRate(
@@ -392,23 +421,24 @@ RecombinationModel::srhRateGeneralizedDerivativesFromExcessProduct(
     if (!srhEnabled_)
         return derivatives;
 
-    const Real den = srhGeneralizedDenominator(
-        n, p, n1, p1, electronDegeneracy, holeDegeneracy,
-        dopingConcentration);
-    if (std::abs(den) < 1.0e-100)
-        return derivatives;
+    return sourceArithmetic(config_, [&]<class Scalar>() -> GeneralizedRecombinationRateDerivatives {
+        const auto [den, taun, taup] = srhTerms<Scalar>(
+            config_, dopingConcentration, n, p, n1, p1, electronDegeneracy, holeDegeneracy);
+        if (std::abs(den) < 1.0e-100)
+            return derivatives;
 
-    const Real limitedExcess = limitedExcessValue(excessProduct);
-    const Real invDen = 1.0 / den;
-    const Real common = -limitedExcess * invDen * invDen;
-    derivatives.dRateDExcess = std::abs(excessProduct) < kMaxAugerCarrier*kMaxAugerCarrier ? invDen : 0.0;
-    derivatives.dRateDn = common * holeLifetime(dopingConcentration);
-    derivatives.dRateDp = common * electronLifetime(dopingConcentration);
-    derivatives.dRateDElectronDegeneracy =
-        common * holeLifetime(dopingConcentration) * n1;
-    derivatives.dRateDHoleDegeneracy =
-        common * electronLifetime(dopingConcentration) * p1;
-    return derivatives;
+        const Scalar limitedExcess = limitedExcessValue(excessProduct);
+        const Scalar invDen = 1.0 / den;
+        const Scalar common = -limitedExcess * invDen * invDen;
+        derivatives.dRateDExcess = std::abs(excessProduct) < kMaxAugerCarrier*kMaxAugerCarrier ? invDen : 0.0;
+        derivatives.dRateDn = common * taup;
+        derivatives.dRateDp = common * taun;
+        derivatives.dRateDElectronDegeneracy =
+            common * taup * n1;
+        derivatives.dRateDHoleDegeneracy =
+            common * taun * p1;
+        return derivatives;
+    });
 }
 
 RecombinationRateDerivatives
@@ -422,16 +452,18 @@ RecombinationModel::augerRateDerivativesFromExcessProduct(
     if (!augerEnabled_ || (!config_.augerWithGeneration && excessProduct <= 0.0))
         return derivatives;
 
-    const auto& a = config_.augerDensityDependence;
-    const auto electron = augerCarrierFactor(n, config_.augerCn,
-        a.enabled ? a.electronEnhancement : 0.0, a.electronReferenceDensity);
-    const auto hole = augerCarrierFactor(p, config_.augerCp,
-        a.enabled ? a.holeEnhancement : 0.0, a.holeReferenceDensity);
-    const Real limitedExcess = limitedExcessValue(excessProduct);
-    derivatives.dRateDExcess = std::abs(excessProduct) < kMaxAugerCarrier*kMaxAugerCarrier ? electron.first + hole.first : 0.0;
-    derivatives.dRateDn = electron.second * limitedExcess;
-    derivatives.dRateDp = hole.second * limitedExcess;
-    return derivatives;
+    return sourceArithmetic(config_, [&]<class Scalar>() -> RecombinationRateDerivatives {
+        const auto& a = config_.augerDensityDependence;
+        const auto electron = augerCarrierFactor<Scalar>(n, config_.augerCn,
+            a.enabled ? a.electronEnhancement : 0.0, a.electronReferenceDensity);
+        const auto hole = augerCarrierFactor<Scalar>(p, config_.augerCp,
+            a.enabled ? a.holeEnhancement : 0.0, a.holeReferenceDensity);
+        const Scalar limitedExcess = limitedExcessValue(excessProduct);
+        derivatives.dRateDExcess = std::abs(excessProduct) < kMaxAugerCarrier*kMaxAugerCarrier ? electron.first + hole.first : 0.0;
+        derivatives.dRateDn = electron.second * limitedExcess;
+        derivatives.dRateDp = hole.second * limitedExcess;
+        return derivatives;
+    });
 }
 
 BoltzmannRecombinationLinearization RecombinationModel::boltzmannPopulationLinearization(

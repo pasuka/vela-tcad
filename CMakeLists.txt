@@ -1378,6 +1378,10 @@ vela_catch_discover_tests(test_element_box_transport)
 vela_catch_discover_tests(test_sg_flux)
 if(TARGET vela_core_extended80)
     add_executable(test_extended80_local_contract tests/test_extended80_local_contract.cpp)
+    add_executable(test_extended80_region_physics tests/test_region_physics.cpp)
+    target_link_libraries(test_extended80_region_physics PRIVATE vela_core_extended80 Catch2::Catch2WithMain)
+    add_test(NAME extended80_region_physics COMMAND test_extended80_region_physics)
+    vela_set_windows_msys2_test_path(extended80_region_physics)
     target_link_libraries(test_extended80_local_contract PRIVATE vela_core_extended80 Catch2::Catch2WithMain)
     vela_catch_discover_tests(test_extended80_local_contract)
 endif()
@@ -2260,6 +2264,10 @@ set_property(TEST sdevice_orchestrator APPEND PROPERTY ENVIRONMENT
     "VELA_EXAMPLE_RUNNER=$<TARGET_FILE:vela_example_runner>"
     "VELA_LAUNCHER=$<TARGET_FILE:vela>"
     "VELA_BIN=${CMAKE_CURRENT_BINARY_DIR}/bin")
+if(TARGET vela_example_runner_extended80)
+    set_property(TEST sdevice_orchestrator APPEND PROPERTY ENVIRONMENT
+        "VELA_TEST_REGIONAL_RUNNER=$<TARGET_FILE:vela_example_runner_extended80>")
+endif()
 if(TARGET sentaurus_import)
     set_property(TEST sdevice_orchestrator APPEND PROPERTY ENVIRONMENT
         "VELA_SENTAURUS_IMPORT=$<TARGET_FILE:sentaurus_import>")

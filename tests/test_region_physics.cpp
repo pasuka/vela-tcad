@@ -51,6 +51,49 @@ nlohmann::json localSolver()
 
 } // namespace
 
+TEST_CASE("Regional mixed arithmetic requires an explicit compatible runner", "[region_physics]")
+{
+    auto solver = localSolver();
+    solver["arithmetic_precision"] = "extended80";
+    REQUIRE_THROWS_AS(newtonConfigFromJson(solver), std::invalid_argument);
+    solver["require_end_to_end_precision"] = true;
+    REQUIRE_THROWS_AS(newtonConfigFromJson(solver), std::invalid_argument);
+    solver["require_end_to_end_precision"] = false;
+    if constexpr (compiledArithmeticPrecision == ArithmeticPrecision::Extended80)
+        REQUIRE(newtonConfigFromJson(solver).regionalRecombination.size() == 2);
+    else
+        REQUIRE_THROWS_AS(newtonConfigFromJson(solver), std::invalid_argument);
+    solver["extended80_stage_profile"] = "unsupported";
+    REQUIRE_THROWS_AS(newtonConfigFromJson(solver), std::invalid_argument);
+    solver.erase("extended80_stage_profile");
+    solver["arithmetic_precision"] = "other";
+    REQUIRE_THROWS_AS(newtonConfigFromJson(solver), std::invalid_argument);
+}
+
+TEST_CASE("Regional SRH retains sub-ulp trap terms before rounding the rate and slope", "[region_physics]")
+{
+    auto solver = localSolver();
+    auto& row = solver["region_physics"][0];
+    row["tau_n_s"] = row["tau_p_s"] = 1.;
+    const auto cfg = newtonConfigFromJson(solver);
+    const auto mesh = twoRegions();
+    const detail::RegionalRecombination local(mesh, cfg.sourceConfig());
+    const auto& law = local.model(0);
+    // Both carrier densities are one. Adding half a binary64 ulp to
+    // each density rounds away in double, but affects the final reciprocal.
+    constexpr Real trap = 0x1p-53;
+    const auto expected = compiledArithmeticPrecision == ArithmeticPrecision::Extended80
+        ? std::nextafter(0.5, 0.) : 0.5;
+    CHECK(law.srhRateGeneralizedFromExcessProduct(1., 1., 1., trap, trap, 1., 1., 0.) == expected);
+    const auto tangent = law.srhRateGeneralizedDerivativesFromExcessProduct(
+        1., 1., 1., trap, trap, 1., 1., 0.);
+    CHECK(tangent.dRateDExcess == expected);
+    // Global QF law remains on its original arithmetic in both binaries.
+    auto global = cfg.sourceConfig();
+    global.taun = global.taup = 1.;
+    CHECK(RecombinationModel(global).srhRateFromExcessProduct(1., 1., 1., trap, 0.) == 0.5);
+}
+
 TEST_CASE("Regional source integration preserves asymmetric cell measures and local laws", "[region_physics]")
 {
     const auto mesh = twoRegions();

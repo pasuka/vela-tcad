@@ -46,13 +46,13 @@ CoupledDDAssembler::nodeRecombinationDifferential(Index i,const VectorXd& x,Real
 {
     if (regionalSources_.empty())
         return localRecombinationDifferential(recombination_, i, x, nValue, pValue, populationColumns);
+    const auto terms = regionalSources_.integrate<4>(i, [&](const auto& law) {
+        const auto local = localRecombinationDifferential(law, i, x, nValue, pValue, populationColumns);
+        return std::array{local.rate, local.derivative[0], local.derivative[1], local.derivative[2]};
+    });
     NodeRecombinationDifferential total;
-    for (const auto& share : regionalSources_.shares(i)) {
-        const auto local = localRecombinationDifferential(
-            regionalSources_.model(share.region), i, x, nValue, pValue, populationColumns);
-        total.rate += share.fraction * local.rate;
-        for (int k = 0; k < 3; ++k) total.derivative[k] += share.fraction * local.derivative[k];
-    }
+    total.rate = terms[0];
+    for (int k = 0; k < 3; ++k) total.derivative[k] = terms[k + 1];
     return total;
 }
 

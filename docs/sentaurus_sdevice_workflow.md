@@ -1107,6 +1107,17 @@ schema 之外、golden 夹具所依赖的确定性规则：
    该组合沿用混合精度线性求解和状态接口，仍有 binary64 环节。
    运行时能力检查通过后标记为 `two_terminal_mixed_reference`，各阶段
    `require_end_to_end` 为 false。该选项与 `--check-arithmetic-input` 互斥。
+   对[分区硅模型](config_schema.md#independent-silicon-regions)，在 CMD 中设置
+   `Math { ExtendedPrecision(80) }`，运行 `sd-sim device.cmd --allow-mixed-extended80`。
+   必须有实际生效的区域模型或 PAR 区域覆盖。此时沿用准费米势 Newton 求解，
+   无需添加双端口浓度求解选项。执行时在 `run_manifest.json` 中核查
+   `arithmetic.capability_check` 为 `regional_qf_mixed`。
+   混合精度分区求解在每个阶段结束后核对实际精度，再发布该阶段的结果。
+   若成功阶段未报告 `extended80`，返回 `E202` 并停止后续阶段。
+   分区 SRH 寿命、SRH 和 Auger 速率与偏导数公式、节点源项与 Jacobian 的分区加权求和
+   使用扩展算术。输入参数、载流子状态、过剩载流子乘积、各侧返回值、迁移率、
+   雪崩、全局线性系统和 VTU 仍有双精度边界。可用字段与常规 DD 相同。
+   省略显式混合选项时，分区模型不接受端到端扩展精度请求。
    旧入口 `--pn2d-population` 继续保留原有接触名和混合精度规则。
    `--check` 可以检查生成的各阶段配置，求解器能力标为 `not_evaluated`。
    对启用 `ExtendedPrecision` 的 DF-ISE GRD/DAT 输入，还可通过

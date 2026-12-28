@@ -428,6 +428,11 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         ir["physics"], mesh, report, solver,
         special_profile=slot_context or slot_idvd_population or bvmethods_strategy or two_terminal
         or igbt_breakdown or electron_initialization or sidecar)
+    if mixed_policy == "regional_qf_mixed":
+        if not regional:
+            raise DeckEmitError("E407", detail="--allow-mixed-extended80 requires effective regional Physics "
+                                "or compensated two-terminal population")
+        solver["require_end_to_end_precision"] = False
     population_strategy = None if regional else strategies.population
     if regional:
         if math_cfg.get("break_at_ion_integral") and not math_cfg.get("compute_ionization_integrals"):

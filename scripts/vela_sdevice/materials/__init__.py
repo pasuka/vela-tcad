@@ -578,6 +578,12 @@ def emit_materials(par_path: Path, *, active_models: Sequence[str], temperature_
                             exp = next((p for p in merged[section].values() if p.raw_name == "Exponent"), None)
                             powers = _arithmetic_operand(exp)["literals"] if exp else ["2.2", "2.2"]
                             entry[field] = decimal_mobility(literals, powers, extended80_temperature_literal)
+                            # The material reader checks exact binary64 compatibility.
+                            # Evaluating pow twice at different precision can differ by an ulp.
+                            for carrier, value in zip(("electron", "hole"), entry[field], strict=True):
+                                key = carrier + "_mobility_cm2_per_V_s"
+                                if key in entry:
+                                    entry[key] = float(value)
                         else:
                             entry[field] = literals[0]
         materials_out.append(entry)

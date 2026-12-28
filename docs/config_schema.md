@@ -6271,11 +6271,21 @@ Region = "right" {
 ```
 
 - The supported path uses a silicon-only Tri3 mesh with barycentric volumes,
-  one uniform lattice temperature, double precision, Boltzmann statistics, edge SG mobility and
+  one uniform lattice temperature, Boltzmann statistics, edge SG mobility and
   coupled Newton in quasi-Fermi coordinates. Poisson initialization is
   supported. Tunneling, quantum corrections, surface mobility,
   population operators, sidecars and special device profiles are excluded.
   Uniform decks retain the existing strategy selection.
+- The default arithmetic is double. For regional QF, `Math { ExtendedPrecision(80) }`
+  together with `--allow-mixed-extended80` selects `regional_qf_mixed`.
+  Direct JSON requires the extended80 runner, `solver.arithmetic_precision`
+  set to `"extended80"` and an explicit `solver.require_end_to_end_precision=false`.
+  The regional SRH lifetime, SRH and Auger rate and partial derivative formulas
+  and the volume-weighted reduction of rates and Jacobian columns use extended
+  arithmetic. Model inputs, carrier states, excess products, per-side results,
+  mobility and avalanche calculations, the global linear system and VTU
+  storage retain binary64 boundaries. Strict requests and specialized stage
+  profiles are rejected for this path.
 - Inspect `simulation_stageNN.json` for `solver.region_physics`. Each row
   names a unique mesh region via `name`. Its optional `recombination` is
   a subset of the global list (`srh`, `auger`, both or empty). Omitted

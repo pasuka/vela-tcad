@@ -440,6 +440,7 @@ class FailClosedTest(unittest.TestCase):
                 decimal_mu = si["decimal_mobility_cm2_per_V_s"]
                 for i, (carrier, mu, power) in enumerate((("electron", 1417, 2.5), ("hole", 470.5, 2.2))):
                     self.assertAlmostEqual(float(decimal_mu[i]) / (mu * (300 / temperature)**power), 1., delta=1e-12)
+                    self.assertEqual(float(decimal_mu[i]), si[carrier + "_mobility_cm2_per_V_s"])
                     expected = mu * math.exp(-power * math.log(temperature / 300))
                     self.assertAlmostEqual(si[carrier + "_mobility_cm2_per_V_s"] / expected, 1., delta=1e-10)
 
