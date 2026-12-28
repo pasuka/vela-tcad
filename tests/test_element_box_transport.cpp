@@ -990,8 +990,7 @@ TEST_CASE("PhuMob tangents respect different cell temperatures at shared vertice
     state.holes = &p;
     for (const auto carrier : {CarrierType::Electron, CarrierType::Hole}) {
         detail::PhuMobNodeTable table;
-        table.samples.resize(4);
-        table.slopes.resize(4);
+        table.resize(4, cfg, true);
         for (Index c = 0; c < 2; ++c)
             detail::elementBoxCellMobility(mesh, doping, *model, materials[c], c, carrier,
                 &cfg, &state, nullptr, nullptr, &table);
@@ -1007,6 +1006,86 @@ TEST_CASE("PhuMob tangents respect different cell temperatures at shared vertice
                 CHECK(expected[k].node == actual[k].node);
                 CHECK(expected[k].electrons == actual[k].electrons);
                 CHECK(expected[k].holes == actual[k].holes);
+            }
+        }
+    }
+}
+
+TEST_CASE("Element mobility follows the live bias and local temperature on a fixed interface",
+          "[phumob_box][element_lombardi][element_hfs]")
+{
+    const auto mesh = surfaceMesh();
+    const auto edges = detail::buildEdgeCellMap(mesh);
+    MaterialDatabase db;
+    auto materials = detail::buildCellMaterials(mesh, db, 300.);
+    DopingModel doping(5);
+    for (Index i = 0; i < 5; ++i)
+        doping.setNodeDoping(i, 1e23 * (1 + i), 3e21);
+    auto cfg = elementLombardiConfig();
+    const std::string driveMode = GENERATE("surface_only", "electric_field_parallel_to_interface", "quasi_fermi_gradient");
+    if (driveMode == "surface_only") {
+        // Element high-field saturation is qualified only at 300 K.
+        materials[1].temperature_K = 355.;
+    } else {
+        cfg.model = "phumob_field_lombardi";
+        cfg.highFieldGradientDiscretization = "element_vertex_partial_layer";
+        cfg.highFieldDrivingForce = driveMode;
+        if (!cfg.usesInterfaceParallelHighField()) {
+            cfg.gradQfContactField = GradQfContactField::QuasiFermiGradient;
+            cfg.electronInterfaceHfsRefDensity = 5e22;
+            cfg.holeInterfaceHfsRefDensity = 7e21;
+        }
+    }
+    const auto model = makeMobilityModel(cfg);
+    auto shared = cfg;
+    detail::prepareSurfaceMobilityGeometry(shared, mesh, edges, &materials);
+    REQUIRE(shared.surface.cellNormalFields.empty());
+    const VectorXd qf = VectorXd::LinSpaced(5, -.02, .04);
+    for (Real bias : {.03, .16}) {
+        const VectorXd psi = VectorXd::LinSpaced(5, 0., bias);
+        const VectorXd n = VectorXd::LinSpaced(5, bias * 1e23, 2e23);
+        const VectorXd p = VectorXd::LinSpaced(5, 4e22, bias * 1e22);
+        const detail::EdgeMobilityCarrierState state{0., 0., 0., 0., &n, &p, &qf, &qf};
+        auto fresh = cfg;
+        detail::updateSurfaceMobilityCellGeometry(fresh, mesh, edges, psi, 1., &materials);
+        detail::updateSurfaceMobilityCellGeometry(shared, mesh, edges, psi, 1., &materials);
+        REQUIRE(shared.surface.cellNormalFields == fresh.surface.cellNormalFields);
+        for (auto carrier : {CarrierType::Electron, CarrierType::Hole}) {
+            const bool electron = carrier == CarrierType::Electron;
+            detail::PhuMobNodeTable table;
+            table.resize(5, shared, true);
+            for (Index c : {0, 0, 1, 0}) {
+                const Real temperature = *materials[c].temperature_K;
+                const Real normal = detail::liveSurfaceNormalFieldForCell(fresh, mesh, psi, c);
+                const auto direct = [&](std::size_t k) {
+                    const auto i = mesh.getCell(c).node_ids[k];
+                    const Real bulk = evaluatePhuMobScalar(carrier, {doping.donors(i),
+                        doping.acceptors(i), n(i), p(i), temperature}, fresh.phuMob).mobility;
+                    const auto surface = evaluateElementLombardi(bulk, normal, fresh.surface.nodeDistances[i],
+                        doping.totalImpurity(i), temperature, electron ? fresh.electronLombardi : fresh.holeLombardi, fresh);
+                    if (driveMode == "surface_only") return surface.mobility;
+                    const auto drive = detail::elementHighFieldDrive(fresh, mesh, c, psi, &qf,
+                        electron ? n(i) : p(i), fresh.interfaceHfsRefDensity(carrier));
+                    return evaluateElementCanali(surface.mobility, drive.field,
+                        electron ? fresh.electronField : fresh.holeField, fresh.elementHighFieldCutoff()).mobility;
+                };
+                const Real expected = static_cast<Real>(detail::tri3VertexAverage<ArithmeticReal, ArithmeticReal>(
+                    detail::cellBoxNodeMeasures(mesh, c), direct));
+                CHECK(detail::elementBoxCellMobility(mesh, doping, *model, materials[c], c, carrier,
+                    &shared, &state, &psi, nullptr, &table) == expected);
+            }
+            for (Index e = 0; e < mesh.numEdges(); ++e) {
+                const auto plain = detail::elementBoxPhuMobDerivatives(
+                    edges, mesh, doping, materials, e, carrier, fresh, n, p, &psi, &qf, &qf);
+                const auto cached = detail::elementBoxPhuMobDerivatives(
+                    edges, mesh, doping, materials, e, carrier, shared, n, p, &psi, &qf, &qf, &table);
+                REQUIRE(cached.size() == plain.size());
+                for (std::size_t k = 0; k < cached.size(); ++k) {
+                    CHECK(cached[k].electrons == plain[k].electrons);
+                    CHECK(cached[k].holes == plain[k].holes);
+                    CHECK(cached[k].potential == plain[k].potential);
+                    CHECK(cached[k].quasiFermi == plain[k].quasiFermi);
+                }
             }
         }
     }

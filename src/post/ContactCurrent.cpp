@@ -315,10 +315,8 @@ ContactCurrentDetailedResult ContactCurrent::computeDetailed(
     auto [electronQf, holeQf] = contactQuasiFermi(solution);
     const bool hasReferencedElectronQf = solution.phinIncrement.size() == solution.phin.size();
     const bool hasReferencedHoleQf = solution.phipIncrement.size() == solution.phip.size();
-    MobilityModelConfig liveMobilityConfig = evaluatedMobilityConfig;
-    updateIalTransportState(liveMobilityConfig,mesh_,doping_,solution.psi,
+    updateIalTransportState(evaluatedMobilityConfig,mesh_,doping_,solution.psi,
         solution.n,solution.p,electronQf,holeQf);
-    evaluatedMobilityConfig = liveMobilityConfig;
     const bool vectorQfMobility = mobilityConfig_.usesCellLocalHighField();
     const std::vector<Real> electronVectorMobilityFields = vectorQfMobility
         ? detail::cellReferencedHighFieldMagnitudes(

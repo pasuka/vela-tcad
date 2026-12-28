@@ -6,6 +6,7 @@
 #include "vela/physics/DopingModel.h"
 #include "vela/physics/FieldMobility.h"
 #include "vela/physics/ElementLombardi.h"
+#include "vela/physics/PreparedElementLombardi.h"
 #include <bit>
 #include <cstdint>
 #include <optional>
@@ -192,6 +193,13 @@ struct PhuMobNodeSample {
 struct PhuMobNodeTable {
     std::vector<PhuMobNodeSample> samples;
     std::vector<PhuMobLogDensityDerivatives> slopes;
+    std::vector<PreparedElementLombardi> lombardi;
+
+    void resize(Index count, const MobilityModelConfig& config, bool derivatives = false) {
+        samples.resize(count);
+        if (derivatives) slopes.resize(count);
+        if (usesElementDistanceLombardi(config)) lombardi.resize(count);
+    }
 };
 
 /// Return vertex-weighted mobility in one transport triangle.
@@ -239,9 +247,24 @@ inline Real elementBoxCellMobility(const DeviceMesh& mesh,const DopingModel& dop
         }
         return static_cast<Real>(value);
     }
+    const bool electron = carrier == CarrierType::Electron;
+    const bool surface = config && usesElementDistanceLombardi(*config);
+    const bool highField = config && usesElementHighField(*config);
+    if (surface && (!psi || config->surface.nodeDistances.size() != mesh.numNodes()))
+        throw std::invalid_argument("Element Lombardi requires live potential and vertex distances");
+    const Real temperature = material.temperature_K.value_or(300.);
+    const Real normal = surface ? liveSurfaceNormalFieldForCell(*config, mesh, *psi, cid) : 0.;
+    LombardiCellPowers powers;
+    // Interface interpolation can depend on the individual vertex population.
+    const Real reference = highField ? config->interfaceHfsRefDensity(carrier) : 0.;
+    const bool vertexDrive = reference > 0. && !config->usesInterfaceParallelHighField();
+    const auto* qf = highField ? (electron ? populations->phin : populations->phip) : nullptr;
+    const Real commonDrive = highField && !vertexDrive
+        ? elementHighFieldDrive(*config, mesh, cid, *psi, qf).field : 0.;
     return static_cast<Real>(tri3VertexAverage<ArithmeticReal, ArithmeticReal>(measures, [&](std::size_t k) {
         const Index node=cell.node_ids[k];
         const Real impurity=doping.totalImpurity(node);
+        auto* prepared = surface && nodes && !nodes->lombardi.empty() ? &nodes->lombardi[node] : nullptr;
         const auto baseMobility = [&]() -> Real {
             if (!phumob)
                 return carrier == CarrierType::Electron
@@ -249,10 +272,12 @@ inline Real elementBoxCellMobility(const DeviceMesh& mesh,const DopingModel& dop
                     : mobility.holeMobility(material, impurity, 0., 0.);
             if ((carrier == CarrierType::Electron ? material.mun : material.mup) <= 0.)
                 return 0.;
-            const Real temperature = material.temperature_K.value_or(300.);
             auto* sample = nodes ? &nodes->samples[node] : nullptr;
             if (sample && sample->temperature == temperature)
                 return sample->mobility;
+            if (prepared)
+                *prepared = prepareElementLombardi(config->surface.nodeDistances[node], impurity,
+                    temperature, electron ? config->electronLombardi : config->holeLombardi, *config);
             const PhuMobScalarState state{doping.donors(node), doping.acceptors(node),
                 (*populations->electrons)(node), (*populations->holes)(node), temperature};
             if (nodes && !nodes->slopes.empty()) {
@@ -267,18 +292,19 @@ inline Real elementBoxCellMobility(const DeviceMesh& mesh,const DopingModel& dop
             return value;
         };
         Real mu = baseMobility();
-        if(config && usesElementDistanceLombardi(*config)) {
-            if(!psi || config->surface.nodeDistances.size()!=mesh.numNodes())throw std::invalid_argument("Element Lombardi requires live potential and vertex distances");
-            const Real field=liveSurfaceNormalFieldForCell(*config,mesh,*psi,cid);
-            mu=evaluateElementLombardi(mu,field,config->surface.nodeDistances[node],impurity,
-                material.temperature_K.value_or(300.),carrier==CarrierType::Electron?config->electronLombardi:config->holeLombardi,*config).mobility;
+        if (surface) {
+            const auto& params = electron ? config->electronLombardi : config->holeLombardi;
+            mu = prepared
+                ? evaluatePreparedElementLombardi(mu, normal, *prepared, params, *config, &powers, electron).mobility
+                : evaluateElementLombardi(mu, normal, config->surface.nodeDistances[node],
+                    impurity, temperature, params, *config).mobility;
         }
-        if(config && usesElementHighField(*config)) {
-            const bool electron = carrier == CarrierType::Electron;
-            const auto* density = electron ? populations->electrons : populations->holes;
-            const auto drive=elementHighFieldDrive(*config,mesh,cid,*psi,
-                electron?populations->phin:populations->phip,(*density)(node),config->interfaceHfsRefDensity(carrier));
-            mu=evaluateElementCanali(mu,drive.field,carrier==CarrierType::Electron?config->electronField:config->holeField,config->elementHighFieldCutoff()).mobility;
+        if (highField) {
+            const Real drive = vertexDrive ? elementHighFieldDrive(*config, mesh, cid, *psi, qf,
+                (*(electron ? populations->electrons : populations->holes))(node), reference).field : commonDrive;
+            mu = static_cast<Real>(elementCanali(static_cast<ArithmeticReal>(mu),
+                static_cast<ArithmeticReal>(drive), electron ? config->electronField : config->holeField,
+                config->elementHighFieldCutoff()));
         }
         return mu;
     }));
@@ -376,23 +402,32 @@ inline std::vector<ElementBoxPhuMobDerivative> elementBoxPhuMobDerivatives(
         const auto measures=cellBoxNodeMeasures(mesh,cid);
         const vela::ArithmeticReal volume=(vela::ArithmeticReal)measures[0]+measures[1]+measures[2];
         if(!(volume>0)) throw std::invalid_argument("PhuMob cell volume must be positive.");
+        const bool surface = usesElementDistanceLombardi(config);
+        if (surface && !psi) throw std::invalid_argument("Element Lombardi Jacobian requires live potential");
+        const Real field = surface ? liveSurfaceNormalFieldForCell(config, mesh, *psi, cid) : 0.;
+        LombardiCellPowers powers;
         for(std::size_t k=0;k<3;++k) {
             const Index node=mesh.getCell(cid).node_ids[k];
             // An interface node can see two temperatures. Re-evaluate the
             // other temperature locally without mutating any worker's inputs.
             const Real temperature = mat.temperature_K.value_or(300.);
-            const auto value = nodes && !nodes->slopes.empty() &&
-                    nodes->samples[node].temperature == temperature
+            const bool cached = nodes && !nodes->slopes.empty() &&
+                nodes->samples[node].temperature == temperature;
+            const auto value = cached
                 ? PhuMobEvaluation{nodes->samples[node].mobility, nodes->slopes[node]}
                 : evaluatePhuMobWithLogDensityDerivatives(carrier,
                     {doping.donors(node), doping.acceptors(node), n(node), p(node), temperature}, config.phuMob);
             auto derivative = value.slopes;
             const vela::ArithmeticReal weight=(vela::ArithmeticReal)g*measures[k]/volume/geometry;
-            if(usesElementDistanceLombardi(config)) {
-                if(!psi)throw std::invalid_argument("Element Lombardi Jacobian requires live potential");
-                const auto& cell=mesh.getCell(cid);const Real field=liveSurfaceNormalFieldForCell(config,mesh,*psi,cid);
+            if (surface) {
+                const auto& cell = mesh.getCell(cid);
                 const Real mu = value.mobility;
-                const auto correction=evaluateElementLombardi(mu,field,config.surface.nodeDistances[node],doping.totalImpurity(node),mat.temperature_K.value_or(300.),carrier==CarrierType::Electron?config.electronLombardi:config.holeLombardi,config);
+                const bool isElectron = carrier == CarrierType::Electron;
+                const auto& params = isElectron ? config.electronLombardi : config.holeLombardi;
+                const auto correction = cached && !nodes->lombardi.empty()
+                    ? evaluatePreparedElementLombardi(mu, field, nodes->lombardi[node], params, config, &powers, isElectron)
+                    : evaluateElementLombardi(mu, field, config.surface.nodeDistances[node],
+                        doping.totalImpurity(node), temperature, params, config);
                 ElementCanaliValue hfs{correction.mobility,1.,0.};
                 if(usesElementHighField(config)) {
                     const bool electron = carrier == CarrierType::Electron;

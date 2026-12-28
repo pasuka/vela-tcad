@@ -147,9 +147,7 @@ void CoupledDDAssembler::TransportState::PhuMobCells::prepare(const CoupledDDAss
         table.resize(dd.mesh_.numCells());
         detail::PhuMobNodeTable scratch;
         auto& samples = withDerivatives ? tangents[index] : scratch;
-        samples.samples.resize(dd.mesh_.numNodes());
-        if (withDerivatives)
-            samples.slopes.resize(dd.mesh_.numNodes());
+        samples.resize(dd.mesh_.numNodes(), dd.mobilityConfig_, withDerivatives);
         for (Index id = 0; id < dd.mesh_.numCells(); ++id) {
             const auto& mat = dd.cellMaterials_[id];
             if (mat.ni <= 0. && mat.mun <= 0. && mat.mup <= 0.)

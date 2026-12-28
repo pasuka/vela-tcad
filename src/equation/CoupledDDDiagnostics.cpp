@@ -371,7 +371,9 @@ CoupledDDAssembler::carrierContinuityTermDiagnosticsImpl(
     for (Index i = 0; i < Nidx; ++i)
         terms[i].nodeId = i;
 
-    const TransportState fields(*this, state, x, substitution);
+    TransportState fields(*this, state, x, substitution);
+    if (!fields.usesElementCurrent())
+        fields.phuMobCells.prepare(*this, fields.n, fields.p, fields.psi, fields.phin, fields.phip);
     const auto& n = fields.n;
     const auto& p = fields.p;
     const auto& psi = fields.psi;

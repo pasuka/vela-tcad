@@ -1737,8 +1737,11 @@ void writeDDSolutionVTK(const std::string& filename,
         const Real holeMobilityField = holeMobilityDrive_V_m[i];
         electronHighFieldDrive_V_cm[i] = electronMobilityField * scaleToVcm;
         holeHighFieldDrive_V_cm[i] = holeMobilityField * scaleToVcm;
-        electronLowFieldMobility[i] = nodalMobility(i, CarrierType::Electron, 0.0, true);
-        holeLowFieldMobility[i] = nodalMobility(i, CarrierType::Hole, 0.0, true);
+        // Only the legacy VTK writer exports low-field mobility and its limiter.
+        if (!exportTdrVtu) {
+            electronLowFieldMobility[i] = nodalMobility(i, CarrierType::Electron, 0.0, true);
+            holeLowFieldMobility[i] = nodalMobility(i, CarrierType::Hole, 0.0, true);
+        }
         electronMobility[i] = nodalMobility(i, CarrierType::Electron, electronMobilityField, false);
         holeMobility[i] = nodalMobility(i, CarrierType::Hole, holeMobilityField, false);
         electronMobility_cm2_V_s[i] =
@@ -2239,6 +2242,10 @@ void writeDDSolutionVTK(const std::string& filename,
         std::vector<Real> weights(N), electrons(N), holes(N);
         std::vector<Real> volume(currents ? N : 0);
         std::vector<Point3> jn(volume.size(), Point3::Zero()), jp(volume.size(), Point3::Zero());
+        std::array<detail::PhuMobNodeTable, 2> samples;
+        const bool phumob = resolvedMobilityConfig.edgeAveraging == "element_box_phumob";
+        if (phumob)
+            for (auto& table : samples) table.resize(N, resolvedMobilityConfig);
         for (Index cid = 0; cid < mesh.numCells(); ++cid) {
             const Material& material = cellMaterials[cid];
             if (!detail::isTransportMaterial(material)) continue;
@@ -2250,7 +2257,8 @@ void writeDDSolutionVTK(const std::string& filename,
             auto value = [&](CarrierType carrier) {
                 const Real mu = detail::elementBoxCellMobility(
                     mesh, doping, *mobility, material, cid, carrier,
-                    &resolvedMobilityConfig, &state, &sol.psi);
+                    &resolvedMobilityConfig, &state, &sol.psi, nullptr,
+                    phumob ? &samples[carrier == CarrierType::Electron ? 0 : 1] : nullptr);
                 return units.internalMobilityToM2PerVS(mu) * 1.e4;
             };
             const Real mn = value(CarrierType::Electron), mp = value(CarrierType::Hole);

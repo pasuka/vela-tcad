@@ -290,13 +290,12 @@ inline ElementHighFieldDrive elementHighFieldDrive(const MobilityModelConfig& co
     return out;
 }
 
-inline void updateSurfaceMobilityCellGeometry(
+// Only mesh, material and interface data are shared across bias points.
+inline void prepareSurfaceMobilityGeometry(
     MobilityModelConfig& config,
     const DeviceMesh& mesh,
     const std::vector<std::vector<Index>>& edgeCells,
-    const VectorXd& psi,
-    Real fieldFactor,
-    const std::vector<Material>* cellMaterials = nullptr)
+    const std::vector<Material>* cellMaterials)
 {
     if (!isSurfaceMobilityModel(config))
         return;
@@ -361,6 +360,19 @@ inline void updateSurfaceMobilityCellGeometry(
             throw std::invalid_argument("HFS requires material geometry");
         updateElementHighFieldGeometry(config, mesh, edgeCells, *cellMaterials);
     }
+}
+
+inline void updateSurfaceMobilityCellGeometry(
+    MobilityModelConfig& config,
+    const DeviceMesh& mesh,
+    const std::vector<std::vector<Index>>& edgeCells,
+    const VectorXd& psi,
+    Real fieldFactor,
+    const std::vector<Material>* cellMaterials = nullptr)
+{
+    if (!isSurfaceMobilityModel(config))
+        return;
+    prepareSurfaceMobilityGeometry(config, mesh, edgeCells, cellMaterials);
     config.surface.cellNormalFields.assign(
         mesh.numCells(), std::numeric_limits<Real>::quiet_NaN());
     for (Index cellId = 0; cellId < mesh.numCells(); ++cellId) {

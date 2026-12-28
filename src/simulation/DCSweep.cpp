@@ -651,6 +651,10 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 throw std::invalid_argument("BVMethods VTK currently supports explicit state fields only; current and source fields remain unqualified");
         }
     }
+    // Terminal current and VTU output see the same interfaces throughout this sweep.
+    // Both still evaluate their fields from each accepted solution.
+    if (usesElementDistanceLombardi(mobilityConfig))
+        detail::prepareSurfaceMobilityGeometry(mobilityConfig, mesh, sweepEdgeCells, &sweepCellMaterials);
     ContactCurrent contactCurrent(mesh, matdb, doping, mobilityConfig, temperature_K,
                                   ddScaling, sweepBgnConfig, sweepCarrierStatistics,
                                   sweepQuantumPotential);
@@ -4510,6 +4514,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                     name + "_TotalCurrent_A_per_um",
                     currentPerInternalDepthToAPerUm(sweep.scaling, currents[2]));
             }
+            ScopedPerformanceTimer vtkTimer("dc.write_vtk");
             writeDDSolutionVTK(point.outputVtk,
                                mesh,
                                matdb,
