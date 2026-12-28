@@ -46,6 +46,7 @@
 #include "vela/post/ElectricFieldDiagnostics.h"
 #include "vela/simulation/DCSweepStepControl.h"
 #include "vela/io/VtuWriter.h"
+#include "vela/io/RegionalFields.h"
 #include "vela/simulation/CoupledLoadLine.h"
 #include "vela/core/ArithmeticStageInput.h"
 #endif

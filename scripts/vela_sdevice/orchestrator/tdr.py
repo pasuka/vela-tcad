@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 
-from ..vtu import read_numeric_array
+from ..vtu import read_numeric_array, regional_scalars
 from .support import RunError
 
 
@@ -101,8 +101,20 @@ def _snapshot(path, work, qualification, *, imported_geometry=None):
     region_nodes = {region["index"]: sorted({node for tri in region["triangles"] for node in tri})
                     for region in geometry["regions"] if region["type"] == 0}
     fields = []
+    by_name = {r["name"]: r["index"] for r in geometry["regions"] if r["type"] == 0}
+    regional = regional_scalars(document, mesh, units)
+    for name, (unit, regions) in regional.items():
+        for tag, values in regions.items():
+            region = by_name[material_names[tag]]
+            nodes = region_nodes[region]
+            if list(values) != nodes:
+                raise ValueError(f"Regional field {name} differs from TDR geometry")
+            fields.append({"name": name, "unit": unit, "region": region, "count": len(nodes),
+                           "components": 1, "values": list(values.values())})
     for field in piece.findall("PointData/DataArray"):
         name = field.attrib["Name"]
+        if name in regional:
+            continue  # Region-specific TDR datasets already contain all defined sides.
         values = read_numeric_array(field, document)
         components = int(field.get("NumberOfComponents", "1"))
         if (len(values) != len(vertices) * components or components not in (1, 2, 3)

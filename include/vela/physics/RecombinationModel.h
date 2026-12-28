@@ -152,6 +152,9 @@ public:
                    const GeneralizedSrhCarrierState* augerState = nullptr) const;
 
     Real electronLifetime(Real dopingConcentration) const;
+    std::array<ArithmeticReal, 2> populationLifetimes(
+        ArithmeticReal donors, ArithmeticReal acceptors,
+        const ArithmeticBoltzmannSourceCoefficients& coefficients) const;
     Real holeLifetime(Real dopingConcentration) const;
     Real srhDopingConcentration(Real donors, Real acceptors) const;
     Real srhRate(Real n, Real p, Real ni,

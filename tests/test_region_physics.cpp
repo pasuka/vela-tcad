@@ -1,4 +1,11 @@
 #include "vela/solver/NewtonSolver.h"
+#include "vela/io/RegionalFields.h"
+#include "vela/solver/GummelSolver.h"
+#include "vela/post/RegionalAvalanche.h"
+#include <filesystem>
+#include <fstream>
+#include <random>
+#include <sstream>
 #include "vela/equation/AvalancheGeometry.h"
 #include "vela/equation/DrivingFields.h"
 #include "vela/post/PathIonizationIntegral.h"
@@ -543,4 +550,126 @@ TEST_CASE("Si-side VTU fields are independent of insulator carrier potentials", 
             CHECK(field[i].y() == Catch::Approx(-3.));
         }
     }
+}
+
+
+TEST_CASE("SRH fields preserve interface sides and exclude inactive materials", "[region_physics][vtu]")
+{
+    auto mesh = twoRegions();
+    auto config = newtonConfigFromJson(localSolver()).sourceConfig();
+    bool rightEnabled = false;
+    SECTION("two distinct lifetimes") {
+        auto& right = config.regions.at("right");
+        right.mechanisms = {"srh"};
+        right.taun = 9.e-9;
+        rightEnabled = true;
+    }
+    SECTION("Auger only on right") {}
+    SECTION("dielectric on right") {
+        mesh = twoRegions("SiO2");
+        config.regions.clear();
+        config.taun = 2.e-9;
+    }
+    const auto materials = detail::buildCellMaterials(mesh, MaterialDatabase{}, 300.);
+    const RegionalFields fields(mesh, materials, config, [](const Region&) { return true; });
+    VtuWriter writer(mesh);
+    TdrFieldSelection selection({"eLifetime"});
+    fields.lifetimes(writer, selection, RecombinationModel(config), [](const auto& model, Index) {
+        return std::array{model.electronLifetime(0.), model.holeLifetime(0.)};
+    });
+    REQUIRE(selection.undelivered().empty());
+    REQUIRE(writer.pointArrayNames().empty());
+    const auto xml = writer.render();
+    REQUIRE(xml.find("hLifetime") == std::string::npos);
+    for (int side : {0, 1}) {
+        const auto name = "RegionPoint:" + std::to_string(side) + ":eLifetime";
+        const auto pos = xml.find("Name=\"" + name + "\"");
+        if (side && !rightEnabled) {
+            REQUIRE(pos == std::string::npos);
+            continue;
+        }
+        REQUIRE(pos != std::string::npos);
+        REQUIRE(xml.find("Unit:" + name) != std::string::npos);
+        std::istringstream values(xml.substr(xml.find('>', pos) + 1));
+        for (int vertex = 0; vertex < 3; ++vertex) {
+            double seconds = 0.;
+            REQUIRE(static_cast<bool>(values >> seconds));
+            CHECK(seconds == Catch::Approx(side == 0 ? 2.e-9 : 9.e-9));
+        }
+    }
+}
+
+
+TEST_CASE("Regional VTU exports local mobility and conserves the shared SG source", "[region_physics][vtu]")
+{
+    const auto mesh = twoRegions();
+    const auto cfg = newtonConfigFromJson(regionalAvalanche());
+    const MaterialDatabase materials;
+    const DopingModel doping(mesh.numNodes());
+    const auto count = mesh.numNodes();
+    DDSolution sol;
+    sol.psi = sol.phin = sol.phip = VectorXd::Zero(count);
+    sol.psi << .01, .02, .03, .04;
+    sol.phin << -.35, -.34, -.32, -.33;
+    sol.phip << .31, .32, .33, .30;
+    sol.n = sol.p = VectorXd::Constant(count, 1.e22);
+    const auto path = std::filesystem::temp_directory_path() /
+        ("regional-fields-" + std::to_string(std::random_device{}()) + ".vtu");
+    DDSolutionVtkOptions options;
+    options.format = "vtu";
+    options.fields = {"eMobility", "eLifetime", "AvalancheGeneration", "srhRecombination", "AugerRecombination"};
+    std::vector<std::string> skipped;
+    options.skippedFields = &skipped;
+    writeDDSolutionVTK(path.string(), mesh, materials, doping, sol, cfg.mobility, cfg.sourceConfig(),
+                       cfg.impactIonization, {}, 300., {}, {}, nullptr, false, &options);
+    std::ifstream file(path);
+    const std::string xml{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    file.close();
+    std::filesystem::remove(path);
+    REQUIRE(skipped.empty());
+    const auto values = [&](const std::string& name) {
+        const auto pos = xml.find("Name=\"" + name + "\"");
+        REQUIRE(pos != std::string::npos);
+        std::istringstream stream(xml.substr(xml.find('>', pos) + 1));
+        std::array<Real, 3> data;
+        for (auto& value : data) REQUIRE(static_cast<bool>(stream >> value));
+        return data;
+    };
+    for (auto v : values("RegionPoint:0:eMobility")) CHECK(v == Catch::Approx(1200.));
+    for (auto v : values("RegionPoint:1:eMobility")) CHECK(v == Catch::Approx(600.));
+    for (auto v : values("RegionPoint:0:eLifetime")) CHECK(v == Catch::Approx(2.e-9));
+    CHECK(xml.find("RegionPoint:1:eLifetime") == std::string::npos);
+    CHECK(xml.find("RegionPoint:1:srhRecombination") == std::string::npos);
+    CHECK(xml.find("RegionPoint:0:AugerRecombination") == std::string::npos);
+    for (auto v : values("RegionPoint:1:AvalancheGeneration")) CHECK(v == 0.);
+    const auto active = values("RegionPoint:0:AvalancheGeneration");
+    CHECK(active[0] + active[1] + active[2] > 0.);
+}
+
+TEST_CASE("Directional regional avalanche shares recover the original endpoint integrals", "[region_physics]")
+{
+    const auto mesh = twoRegions();
+    const auto edges = detail::buildEdgeCellMap(mesh);
+    const auto av = newtonConfigFromJson(regionalAvalanche()).impactIonization;
+    const auto parent = makeImpactIonizationModel(av);
+    detail::SgEdgeCurrentAvalancheSourceRecord record;
+    const auto shared = std::find_if(edges.begin(), edges.end(), [](const auto& ids) { return ids.size() == 2; });
+    REQUIRE(shared != edges.end());
+    record.edgeId = static_cast<Index>(shared - edges.begin());
+    const auto& edge = mesh.getEdge(record.edgeId);
+    record.node0 = edge.n0;
+    record.node1 = edge.n1;
+    record.electronImpactField = record.holeImpactField = 1.e4;
+    record.electronAlpha = detail::edgeIonizationCoefficient(av, *parent, edges, mesh, record.edgeId, 1.e4, true);
+    record.holeAlpha = detail::edgeIonizationCoefficient(av, *parent, edges, mesh, record.edgeId, 1.e4, false);
+    record.electronNode0SourceIntegral = 3.;
+    record.electronNode1SourceIntegral = 7.;
+    record.holeNode0SourceIntegral = 11.;
+    record.holeNode1SourceIntegral = 1.;
+    record.edgeSourceIntegral = 22.;
+    const auto parts = detail::regionalAvalancheIntegrals(mesh, edges, av, *parent, {record});
+    CHECK(parts.at({0, edge.n0}) == Catch::Approx(14.));
+    CHECK(parts.at({0, edge.n1}) == Catch::Approx(8.));
+    CHECK(parts.at({1, edge.n0}) == 0.);
+    CHECK(parts.at({1, edge.n1}) == 0.);
 }

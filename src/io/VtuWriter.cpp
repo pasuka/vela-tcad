@@ -128,6 +128,16 @@ void VtuWriter::addCellVector(const std::string& name, const std::string& unit,
     cellArrays_.push_back(std::move(array));
 }
 
+void VtuWriter::addRegionScalar(Index region, const std::string& name, const std::string& unit,
+                                std::vector<Real> values)
+{
+    const auto key = "RegionPoint:" + std::to_string(region) + ":" + name;
+    if (values.empty() || std::any_of(regionArrays_.begin(), regionArrays_.end(),
+            [&](const Array& a) { return a.name == key; }))
+        throw std::invalid_argument("Empty or duplicate regional field: " + key);
+    regionArrays_.push_back({key, unit, 1, std::move(values)});
+}
+
 void VtuWriter::addFieldValue(const std::string& name, Real value)
 {
     fieldData_.push_back({name, false, value, {}});
@@ -168,6 +178,8 @@ void VtuWriter::appendDataArray(std::string& out, const std::string& indent, con
                                 const std::vector<Real>& values) const
 {
     out += indent + "<DataArray type=\"" + type + "\" Name=\"" + xmlEscape(name) + "\"";
+    if (name.starts_with("RegionPoint:"))
+        out += " NumberOfTuples=\"" + std::to_string(values.size()) + "\"";
     if (components != 1)
         out += " NumberOfComponents=\"" + std::to_string(components) + "\"";
     out += " format=\"" + std::string(encoding_ == Encoding::Ascii ? "ascii" : "binary") + "\">\n";
@@ -245,6 +257,10 @@ std::string VtuWriter::render() const
                 "\" NumberOfTuples=\"1\" format=\"ascii\">\n        " + formatReal(entry.value) +
                 "\n      </DataArray>\n";
         }
+    }
+    for (const auto& array : regionArrays_) {
+        appendString(unitArrayName(array.name), array.unit);
+        appendDataArray(out, "      ", "Float64", array.name, 1, array.data);
     }
     for (const Array& array : pointArrays_)
         appendString(unitArrayName(array.name), array.unit);
@@ -455,6 +471,16 @@ std::vector<std::string> TdrFieldSelection::unavailable() const
 void TdrFieldSelection::markProvided(const std::string& tdrName, bool vector)
 {
     provided_.emplace_back(tdrName, vector);
+}
+
+std::vector<std::string> TdrFieldSelection::skipped() const
+{
+    std::vector<std::string> missing;
+    for (const auto& request : requests_) {
+        if (std::find(provided_.begin(), provided_.end(), request) == provided_.end())
+            missing.push_back(request.second ? request.first + "/Vector" : request.first);
+    }
+    return missing;
 }
 
 std::vector<std::string> TdrFieldSelection::undelivered() const

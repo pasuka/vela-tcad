@@ -21,10 +21,15 @@ def _vtu_arrays(path):
                 if not re.search(rb"</AppendedData>\s*</VTKFile>\s*\Z", stream.read()):
                     raise ET.ParseError("incomplete raw AppendedData")
                 break
-            if item.tag in ("PointData", "CellData"):
+            if item.tag in ("PointData", "CellData", "FieldData"):
                 domain = item.tag if event == "start" else None
             elif event == "start" and item.tag == "DataArray" and domain:
-                arrays.add((domain, item.get("Name"), item.get("NumberOfComponents", "1")))
+                name = item.get("Name", "")
+                if domain == "FieldData":
+                    if name.startswith("RegionPoint:"):
+                        arrays.add(("RegionPoint", name.split(":", 2)[-1], item.get("NumberOfComponents", "1")))
+                else:
+                    arrays.add((domain, name, item.get("NumberOfComponents", "1")))
             if event == "end":
                 item.clear()
     return arrays
@@ -45,7 +50,10 @@ def resolve_plot_fields(path, requests):
                     name, "3" if component == "vector" else "1")
         status = ("unknown" if not name else "no_snapshot" if path is None else
                   "written" if expected in arrays else "unavailable")
-        result.append({**field, "status": status})
+        if component == "scalar" and ("RegionPoint", name, "1") in arrays:
+            result.append({**field, "status": "written", "association": "region_point"})
+        else:
+            result.append({**field, "status": status})
     return result
 
 

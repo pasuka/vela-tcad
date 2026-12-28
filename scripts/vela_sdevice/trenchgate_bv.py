@@ -135,8 +135,47 @@ def verify_archive(out, runner, summary):
         raise RuntimeError("archive verification failed")
 
 
+def publish_measurements(run, count, start, stop):
+    """Join the qualified output sweep's VTUs to its CSV, independently of PLT generation."""
+    from .orchestrator.outputs import OutputPublisher
+    from .orchestrator.support import write_json
+    from .output_metadata import indexed_accepted_records, vtu_metadata
+
+    publisher = OutputPublisher(run.work, run.work, run.result)
+    records = indexed_accepted_records(run.work / "out.csv")
+    if not count or len(records) != count:
+        raise ValueError("TrenchGate accepted CSV count differs from verified archive")
+    frames = []
+    for point, row in records:
+        source = run.work / f"plot_{point+1:06d}.vtu"
+        meta = vtu_metadata(source)
+        t = (float(row["outer_voltage_V"]) - start) / (stop - start)
+        if (not meta or meta.get("PointIndex") != point or
+                not math.isclose(meta["t"], t, abs_tol=1.e-13, rel_tol=1.e-13)):
+            raise ValueError(f"Unmatched TrenchGate frame at row {point}")
+        frames.append({"source": source.name, "point_index": point, "t": meta["t"], "files": []})
+    index = len(run.manifest["stages"]) - 1
+    publisher.fields[index] = frames
+    publisher.point_indices = [point for point, _ in records]
+    publisher.curves[index] = {"file": "out.csv", "first_row": 0, "accepted_indices": list(range(count)),
+                               "t": [f["t"] for f in frames]}
+    publisher.publish_measurements(index)
+    report = publisher.current_plot
+    write_json(run.work / "output_index.json", {
+        "schema": "vela.output_index.v1", "current_plot": "current_plot.json",
+        "final_source": frames[-1]["source"], "final_vtu": None,
+        "stages": [{"stage": i, "accepted_points": stage["accepted_points"],
+                    "curve": publisher.curves.get(i), "fields": publisher.fields.get(i, [])}
+                   for i, stage in enumerate(run.manifest["stages"])]})
+    run.manifest.update(current_plot="current_plot.json", output_index="output_index.json")
+    if report["unavailable"]:
+        run.log("WARNING", f"W202: {report['unavailable']} CurrentPlot measurements unavailable, see current_plot.json")
+
+
 def run_profile(run, runner, schedule):
     """Execute the four-stage 300 K pp59 validation profile under the device lock."""
+    from .current_plot import requests
+    measurements = requests(run.ir)
     cfg = json.loads(schedule.read_text())
     work = run.work
     xy = schedule.with_name("process-cm.txt")
@@ -202,6 +241,10 @@ def run_profile(run, runner, schedule):
                                     "eCurrentDensity/Vector", "hCurrentDensity/Vector", "eAvalancheGeneration",
                                     "hAvalancheGeneration", "AvalancheGeneration", "ElectricField/Vector",
                                     "srhRecombination", "AugerRecombination", "DopingConcentration"])
+            if measurements:
+                for field in deck["sweep"].get("vtk_fields", []):
+                    if field not in step["vtk_fields"]:
+                        step["vtk_fields"].append(field)
         path = work / (name + ".json")
         path.write_text(json.dumps(item, indent=2))
         plan.append(path)
@@ -244,3 +287,5 @@ def run_profile(run, runner, schedule):
             run.log("STAGE", f"Stage {i} wall_time_s={elapsed}")
     if abs(float(state["currents_A_per_um"]["drain"])) < sweep["breakdown"]["current_abs_A_per_um"]:
         raise ValueError("Drain current criterion not reached")
+    if measurements:
+        publish_measurements(run, result["accepted_points"], stages[-1][2], last)

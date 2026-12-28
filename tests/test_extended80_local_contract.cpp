@@ -54,6 +54,26 @@ constexpr auto nextToOneDecimal = "1.0000000000000000008673617379884035472059622
 static_assert(compiledArithmeticPrecision == ArithmeticPrecision::Extended80);
 }
 
+TEST_CASE("Wide lifetime output follows the active source coefficients and concentration basis", "[extended80][vtu]") {
+    auto config = recombinationModelConfig({"srh"});
+    auto& law = config.srhDopingDependence;
+    law.enabled = true;
+    law.concentrationBasis = "net_doping";
+    law.electron = {0., 4.e-6, 1.e16, 1.};
+    law.hole = {0., 8.e-6, 1.e16, 1.};
+    const RecombinationModel model(config);
+    ArithmeticBoltzmannSourceCoefficients operands{};
+    operands.lifetime[0] = {0.L, 4.e-6L, 1.e16L, 1.L};
+    operands.lifetime[1] = {0.L, 8.e-6L, 1.e16L, 1.L};
+    const auto pair = model.populationLifetimes(3.e16L, 2.e16L, operands);
+    CHECK(pair[0] == 2.e-6L);
+    CHECK(pair[1] == 4.e-6L);
+    CHECK(static_cast<double>(pair[0]) == model.electronLifetime(1.e16));
+    CHECK(static_cast<double>(pair[1]) == model.holeLifetime(1.e16));
+    operands.lifetime[0].tauMax = std::nextafter(4.e-6L, 5.e-6L);
+    CHECK(model.populationLifetimes(3.e16L, 2.e16L, operands)[0] > pair[0]);
+}
+
 TEST_CASE("Extended population extrapolation preserves positive densities", "[extended80]") {
     const auto old = (ExtendedVector(6) << 0.25L, 1.0L, 3.0L, 0.0L, 2.0L, 0.0L).finished();
     const auto current = (ExtendedVector(6) << 0.5L, 1.0L + low, 1.0L, 0.0L, 4.0L, 0.0L).finished();

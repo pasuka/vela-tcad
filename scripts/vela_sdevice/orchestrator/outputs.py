@@ -63,10 +63,10 @@ class OutputPublisher:
             self.last_csv_key, self.last_records = key, records
         self._publish_fields(index, stage, final=final)
         if final and index in self.curves and self.current_plot["requests"]:
-            self._publish_measurements(index)
+            self.publish_measurements(index)
         return self.last_records
 
-    def _publish_measurements(self, index):
+    def publish_measurements(self, index):
         entries = self.current_plot["requests"]
         if self.measurements is None:
             mesh = json.loads((self.work / "mesh.json").read_bytes())

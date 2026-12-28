@@ -2425,6 +2425,18 @@ option(VELA_ENABLE_SDEVICE_RENAME_SOLVES "Solve original and renamed sd-sim fixt
 set(VELA_RENAME_SLOT_INPUT_DIR "" CACHE PATH "Private SLOT IdVd and IdSat fixture directory")
 set(VELA_RENAME_STI_INPUT_DIR "" CACHE PATH "Private STI BV fixture directory")
 
+# A focused sd-sim build must supply the executables used by opt-in rename tests.
+if(VELA_ENABLE_SDEVICE_RENAME_SOLVES)
+    add_dependencies(sd-sim vela_example_runner)
+endif()
+if(VELA_RENAME_STI_INPUT_DIR)
+    # Even --check verifies the availability of the wide arithmetic runner.
+    if(NOT TARGET vela_example_runner_extended80 OR NOT TARGET sentaurus_import)
+        message(FATAL_ERROR "STI rename checks require extended80 and TDR import")
+    endif()
+    add_dependencies(sd-sim vela_example_runner_extended80 sentaurus_import)
+endif()
+
 function(vela_register_rename case_name mode script)
     set(_test "sdevice_rename_${case_name}")
     set(_timeout 300)

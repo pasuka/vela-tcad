@@ -32,6 +32,9 @@ public:
     /// Node-centred vector (three components per node).
     void addPointVector(const std::string& name, const std::string& unit,
                         const std::vector<Point3>& values);
+    /// Sorted regional vertices, with a separate value on either side of an interface.
+    void addRegionScalar(Index region, const std::string& name, const std::string& unit,
+                         std::vector<Real> values);
     /// Cell-centred scalar (one value per cell).
     void addCellScalar(const std::string& name, const std::string& unit,
                        const std::vector<Real>& values);
@@ -80,6 +83,7 @@ private:
     const DeviceMesh& mesh_;
     Encoding encoding_;
     std::vector<Array> pointArrays_;
+    std::vector<Array> regionArrays_;
     std::vector<Array> cellArrays_;
     std::vector<FieldEntry> fieldData_;
 };
@@ -125,6 +129,8 @@ public:
     std::vector<std::string> unavailable() const;
     /// Mark @p tdrName as delivered so it no longer counts as missing.
     void markProvided(const std::string& tdrName, bool vector);
+    /// Report requests not delivered, including profile-specific fields outside the catalogue.
+    std::vector<std::string> skipped() const;
     /// Requested and available names the exporter did not deliver.
     std::vector<std::string> undelivered() const;
     bool selectsAll() const { return all_; }

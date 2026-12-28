@@ -46,7 +46,7 @@ def valid_measurement(result, request):
     """Check shape as well as identity, even for two equally damaged recordings."""
     if result["status"] != "ok":
         return result["status"] in ("frame_unavailable", "field_unavailable", "component_unavailable",
-                                    "nonfinite_field", "outside_mesh")
+                                    "nonfinite_field", "outside_mesh", "ambiguous_interface")
 
     def numeric_list(values, size):
         return (isinstance(values, list) and len(values) == size

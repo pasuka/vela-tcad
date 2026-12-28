@@ -48,3 +48,32 @@ def read_numeric_array(element, vtk_file=None):
     if components < 1 or len(values) % components:
         raise ValueError(f"Invalid VTU array shape: {name}")
     return values
+
+
+def regional_scalars(document, mesh, units):
+    """Read per-region scalars in ascending global vertex order, without merging interface sides."""
+    result = {}
+    nodes = {}
+    for field in document.findall("./UnstructuredGrid/FieldData/DataArray"):
+        key = field.get("Name", "")
+        if not key.startswith("RegionPoint:"):
+            continue
+        _, tag, name = key.split(":", 2)
+        region_id = int(tag)
+        unit = units.get(key)
+        if not name or not unit or field.get("NumberOfComponents", "1") != "1":
+            raise ValueError(f"Invalid regional scalar {key}")
+        if region_id not in nodes:
+            region, = [r for r in mesh["regions"] if r["id"] == region_id]
+            nodes[region_id] = sorted({i for c in region["cell_ids"] for i in mesh["triangles"][c]["node_ids"]})
+        ids = nodes[region_id]
+        values = read_numeric_array(field, document)
+        if not ids or len(values) != len(ids) or int(field.get("NumberOfTuples", "-1")) != len(ids):
+            raise ValueError(f"Invalid regional vertex count for {key}")
+        previous_unit, regions = result.setdefault(name, (unit, {}))
+        # A conventional nodal projection may coexist with the regional
+        # values for visualization. It must describe the same quantity.
+        if units.get(name, unit) != unit or previous_unit != unit or region_id in regions:
+            raise ValueError(f"Conflicting regional field {key}")
+        regions[region_id] = dict(zip(ids, values, strict=True))
+    return result

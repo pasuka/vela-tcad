@@ -15,6 +15,8 @@
 #include "vela/physics/CarrierStatistics.h"
 #include "vela/io/VTKWriter.h"
 #include "vela/io/VtuWriter.h"
+#include "vela/io/RegionalFields.h"
+#include "vela/post/RegionalAvalanche.h"
 #include "vela/post/ContactCurrent.h"
 #include "vela/post/ElectricFieldDiagnostics.h"
 #include "vela/post/PathIonizationIntegral.h"
@@ -1497,6 +1499,19 @@ void writeDDSolutionVTK(const std::string& filename,
 
     std::vector<Real> srh(N, 0.0);
     std::vector<Real> srh_cm3_s(N, 0.0);
+    const auto srhRate = [&](const RecombinationModel& model, Index i, const GeneralizedSrhCarrierState& state) {
+        return model.srhRateGeneralizedFromExcessProduct(
+            state.excessProduct, sol.n(i), sol.p(i), effectiveNi[i], effectiveNi[i],
+            state.electronDegeneracy, state.holeDegeneracy,
+            model.srhDopingConcentration(doping.donors(i), doping.acceptors(i)));
+    };
+    const auto augerRate = [&](const RecombinationModel& model, Index i, const GeneralizedSrhCarrierState& state) {
+        return model.usesClassicalAugerExcessProduct()
+            ? model.augerRate(sol.n(i), sol.p(i), effectiveNi[i])
+            : model.augerRateFromExcessProduct(state.excessProduct, sol.n(i), sol.p(i));
+    };
+    std::vector<GeneralizedSrhCarrierState> regionalStates(
+        exportTdrVtu && !recombinationConfig.regions.empty() ? N : 0);
     std::vector<Real> auger(N, 0.0);
     std::vector<Real> auger_cm3_s(N, 0.0);
     std::vector<Real> spaceCharge_cm3(N, 0.0);
@@ -1676,18 +1691,12 @@ void writeDDSolutionVTK(const std::string& filename,
             generalizedSrhCarrierState(
                 n, p, ni, densityOfStatesNc[i], densityOfStatesNv[i],
                 holeQf - electronQf, Vt, carrierStatistics);
-        srh[i] = recombination.srhRateGeneralizedFromExcessProduct(
-            srhState.excessProduct, n, p, ni, ni,
-            srhState.electronDegeneracy, srhState.holeDegeneracy,
-            recombination.srhDopingConcentration(
-                doping.donors(i), doping.acceptors(i)));
+        if (!regionalStates.empty()) regionalStates[i] = srhState;
+        srh[i] = srhRate(recombination, i, srhState);
         if (!recombinationMask[i]) srh[i]=0.;
         srh_cm3_s[i] =
             srh[i] * units.concentrationM3PerInternal() / 1.0e6;
-        auger[i] = recombination.usesClassicalAugerExcessProduct()
-            ? recombination.augerRate(n, p, ni)
-            : recombination.augerRateFromExcessProduct(
-                srhState.excessProduct, n, p);
+        auger[i] = augerRate(recombination, i, srhState);
         if (!recombinationMask[i]) auger[i]=0.;
         auger_cm3_s[i] =
             auger[i] * units.concentrationM3PerInternal() / 1.0e6;
@@ -2281,30 +2290,89 @@ void writeDDSolutionVTK(const std::string& filename,
     vector("hCurrentDensity", sentaurusHoleCurrentDensity_A_cm2);
     vector("TotalCurrentDensity", sentaurusTotalCurrentDensity_A_cm2);
     vector("ConductionCurrentDensity", sentaurusTotalCurrentDensity_A_cm2);
+    const bool sideMobility = !regionalStates.empty() && resolvedMobilityConfig.hasRegionalMobility();
+    // Even a common ionization law can give different local source integrals
+    // on either side when the transport model changes at the interface.
+    const bool sideAvalanche = !regionalStates.empty() && impactIonizationConfig.model != "none";
+    // Retain the original nodal projection for VTU viewers. Region-aware
+    // consumers use the side values below, including at shared vertices.
     scalar("eMobility", electronMobility_cm2_V_s);
     scalar("hMobility", holeMobility_cm2_V_s);
     scalar("eVelocity", electronVelocity_cm_s);
     scalar("hVelocity", holeVelocity_cm_s);
-    // Do not extrapolate a material lifetime to dielectric nodes or choose
-    // one side of a regional interface for a shared nodal array.
-    if ((selection.wantsScalar("eLifetime") || selection.wantsScalar("hLifetime")) &&
-        recombination.srhEnabled() && recombinationConfig.regions.empty() &&
-        std::all_of(recombinationMask.begin(), recombinationMask.end(), [](auto active) { return active; }) &&
-        std::all_of(transportNodeAreas.begin(), transportNodeAreas.end(), [](Real a) { return a > 0.; })) {
-        std::vector<Real> electrons(N), holes(N);
-        for (Index i = 0; i < N; ++i) {
-            const Real impurity = recombination.srhDopingConcentration(doping.donors(i), doping.acceptors(i));
-            electrons[i] = recombination.electronLifetime(impurity);
-            holes[i] = recombination.holeLifetime(impurity);
+    if (selection.wantsScalar("eLifetime") || selection.wantsScalar("hLifetime") ||
+        !regionalStates.empty()) {
+        const auto& active = recombinationConfig.activeMaterials;
+        const RegionalFields regional(mesh, cellMaterials, recombinationConfig, [&](const Region& region) {
+            return active.empty() || std::find(active.begin(), active.end(), region.material) != active.end();
+        });
+        regional.lifetimes(vtu, selection, recombination, [&](const RecombinationModel& model, Index i) {
+            const auto impurity = model.srhDopingConcentration(doping.donors(i), doping.acceptors(i));
+            return std::array{model.electronLifetime(impurity), model.holeLifetime(impurity)};
+        });
+        if (!regionalStates.empty()) {
+            const auto scale = units.concentrationM3PerInternal() / 1.e6;
+            const auto enabled = [](const auto&) { return true; };
+            if (sideMobility && (selection.wantsScalar("eMobility") || selection.wantsScalar("hMobility"))) {
+                std::vector<std::vector<Index>> adjacent(N);
+                for (const auto name : {"eMobility", "hMobility"}) {
+                    const bool electron = name[0] == 'e';
+                    regional.publish(vtu, selection, recombination, name, enabled, [&](const auto&, Index i, Index r) {
+                        auto& ids = adjacent[i];
+                        ids.clear();
+                        for (const auto cell : nodeCells[i])
+                            if (mesh.getCell(cell).region_id == r) ids.push_back(cell);
+                        const auto mu = detail::nodeMobility(adjacent, mesh, doping, *mobility, cellMaterials, i,
+                            electron ? CarrierType::Electron : CarrierType::Hole,
+                            electron ? electronMobilityDrive_V_m[i] : holeMobilityDrive_V_m[i],
+                            &resolvedMobilityConfig, sol.n[i], sol.p[i]);
+                        return units.internalMobilityToM2PerVS(mu) * 1.e4;
+                    });
+                }
+            }
+            std::map<std::pair<Index, Index>, Real> integrals;
+            if (sideAvalanche && (selection.wantsScalar("AvalancheGeneration") ||
+                                  selection.wantsScalar("TotalRecombination")))
+                integrals = detail::regionalAvalancheIntegrals(mesh, edgeCells, impactIonizationConfig,
+                                                                *impact, sgAvalancheRecords);
+            const auto generation = [&](Index i, Index r) {
+                if (!sideAvalanche) return avalanche_cm3_s[i];
+                const auto it = integrals.find({r, i});
+                return it == integrals.end() ? 0. : it->second / regional.nodeVolume(r, i, mesh) * scale;
+            };
+            if (sideAvalanche) {
+                regional.publish(vtu, selection, recombination, "AvalancheGeneration", enabled,
+                    [&](const auto&, Index i, Index r) { return generation(i, r); });
+                for (const auto name : {"eAlphaAvalanche", "hAlphaAvalanche"}) {
+                    regional.publish(vtu, selection, recombination, name, enabled, [&](const auto&, Index i, Index r) {
+                        const auto& cell = mesh.getCell(mesh.getRegion(r).cell_ids.at(0));
+                        const auto& law = detail::cellIonizationLaw(impactIonizationConfig, *impact, mesh, cell);
+                        const auto alpha = name[0] == 'e' ? law.electronCoefficient(electronImpactIonizationDrive[i])
+                                                         : law.holeCoefficient(holeImpactIonizationDrive[i]);
+                        return units.internalInverseLengthToMInv(alpha) / 100.;
+                    });
+                }
+            }
+            regional.publish(vtu, selection, recombination, "srhRecombination",
+                [](const auto& model) { return model.srhEnabled(); },
+                [&](const auto& model, Index i, Index) { return srhRate(model, i, regionalStates[i]) * scale; });
+            regional.publish(vtu, selection, recombination, "AugerRecombination",
+                [](const auto& model) { return model.augerEnabled(); },
+                [&](const auto& model, Index i, Index) { return augerRate(model, i, regionalStates[i]) * scale; });
+            regional.publish(vtu, selection, recombination, "TotalRecombination",
+                enabled, [&](const auto& model, Index i, Index r) {
+                    return (srhRate(model, i, regionalStates[i]) + augerRate(model, i, regionalStates[i])) * scale
+                        - bandToBandGeneration_cm3_s[i] - generation(i, r);
+                });
         }
-        scalar("eLifetime", electrons);
-        scalar("hLifetime", holes);
     }
-    scalar("srhRecombination", srh_cm3_s);
-    scalar("AugerRecombination", auger_cm3_s);
+    if (regionalStates.empty()) {
+        scalar("srhRecombination", srh_cm3_s);
+        scalar("AugerRecombination", auger_cm3_s);
+    }
     scalar("Band2BandGeneration", bandToBandGeneration_cm3_s);
     scalar("AvalancheGeneration", avalanche_cm3_s);
-    scalar("TotalRecombination", totalRecombination_cm3_s);
+    if (regionalStates.empty()) scalar("TotalRecombination", totalRecombination_cm3_s);
     scalar("eAlphaAvalanche", electronAlpha_cm);
     scalar("hAlphaAvalanche", holeAlpha_cm);
     scalar("eIonIntegral", electronIonIntegral);
@@ -2331,9 +2399,7 @@ void writeDDSolutionVTK(const std::string& filename,
     vector("hGradQuasiFermi", holeQfGradientVector_V_cm);
 
     if (vtkOptions->skippedFields != nullptr) {
-        for (const std::string& name : selection.unavailable())
-            vtkOptions->skippedFields->push_back(name);
-        for (const std::string& name : selection.undelivered())
+        for (const std::string& name : selection.skipped())
             vtkOptions->skippedFields->push_back(name);
     }
     vtu.write(filename);

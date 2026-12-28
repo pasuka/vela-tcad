@@ -775,8 +775,33 @@ SLOT Fermi/PhuMob 路径从四个启用电极的相邻材料识别唯一的多�
 末态 VTU 的数组名称、位置和分量匹配结果。状态有 `written`（匹配）、`unavailable`（无对应数组）、
 `unknown`（未识别名称）和 `no_snapshot`（无快照）。该记录只核对末态文件，不代表数值精度或
 所有中间帧。`--check` 不运行求解器，无法证明字段已写出。
-常规漂移扩散 VTU 还可请求 `eLifetime` 和 `hLifetime`，单位为 s。求解器按当前 SRH 模型的掺杂与温度依赖计算。
-仅当启用 SRH、没有分区复合参数且所有节点均参与输运和复合时提供节点寿命，避免将单一数值外推至绝缘区或跨区域界面。
+#### 区域节点字段与精度支持
+
+| 物理量 | 常规 DD | extended80 原生阶段 |
+|---|---|---|
+| 电势、载流子密度、掺杂、准费米势 | 节点值 | 节点值 |
+| `LatticeTemperature` | 等温温度，K | 等温温度，K |
+| `eLifetime`、`hLifetime` | SRH 有效区域，s，支持分区参数 | 按当前输运配置的 SRH 系数及掺杂操作数计算，s |
+| `srhRecombination`、`AugerRecombination` | 分区复合时各侧使用自己的模型 | TrenchGate 传输阶段 |
+| `TotalRecombination` | 分区复合时按区域计算 | 无通用输出 |
+| `eMobility`、`hMobility` | 分区迁移率按同侧相邻单元计算 | STI IALMob、TrenchGate |
+| `eAlphaAvalanche`、`hAlphaAvalanche` | 按分区电离定律计算 | 无通用输出 |
+| `AvalancheGeneration` | 分区 SG 保留每个端点的电子、空穴源项份额 | STI IALMob、TrenchGate |
+| `ElectricField/Vector` | 节点重构 | STI IALMob、TrenchGate |
+| 电流密度矢量 | 支持 | TrenchGate |
+
+同一寿命模型覆盖整个输运网格时沿用 VTU `PointData`。存在区域覆盖或绝缘区时，
+对每个启用 SRH 的输运区域写入 `FieldData` 下的 `RegionPoint:<region_id>:<字段名>`。
+每个数组按该区域三角形引用的全局节点编号升序排列并去重，单位键为 `Unit:<数组名>`。
+同一界面节点可以在两个数组中分别取值。绝缘区和关闭 SRH 的区域省略寿命数组。
+HDF5 与 Ogawa TDR 使用材料区域本身的节点次序。字段索引中的 `association=region_point` 表示分区数据。
+迁移率、雪崩产生率和电离系数在 VTU 中保留全局节点投影供已有可视化工具读取。
+同名分区数据存在时，CurrentPlot 与 TDR 只使用分区值，防止同一物理量重复发布。
+扩展精度阶段保留原有物理模型资格检查。VTU 仅在发布时转换为 Float64。
+
+分区雪崩输出限已支持的硅区 `density_gradient` 和 `genius_truncated` 组合。
+先按各侧截断面积与碰撞电离系数分配边源项，保留原来的端点分配，再除以各侧节点控制面积。
+显式关闭碰撞电离的区域产生率为零。体积和源项组装策略不变。
 
 #### 顶层 CurrentPlot 空间测量
 
@@ -796,7 +821,9 @@ CurrentPlot {
   或 `Region="..."`。找不到匹配区域时报 E407。`Maximum` 和 `Minimum` 遍历所选单元的节点，
   并列时选择编号最小的节点。`Coordinates` 额外记录 `node_id` 和 `point_um`。
 - `Integrate` 和 `Average` 使用分片线性场，每个三角形给三个顶点各分配三分之一面积。
-  区域边界共用 VTU 节点值。积分基于输出场，不重算方程组装时的源项。
+  普通场使用全局节点，分区场使用所属区域的节点值。积分基于输出场，不重算方程组装时的源项。
+  分区极值同时记录 `region_id`，坐标相同的并列极值按区域编号选取。请求范围内有缺失侧时返回
+  `field_unavailable`。界面采样遇到两侧不同的值时返回 `ambiguous_interface`。
   体浓度和体产生率按 1 µm 深度换算为每单位宽度的 `1/um` 和 `1/(s*um)`，
   其他场保留原单位乘 µm²，不乘端口电流的 `AreaFactor`。
 - 正常求解按 Solve 中 `CurrentPlot(Time=...)` 实际选出的 PLT 行计算。每阶段结束后原子写入
@@ -807,7 +834,9 @@ CurrentPlot {
 - 默认补充测量所需的节点场。显式 `PlotExplicit`、sidecar 字段限制和 BVMethods 受限配置仍然生效。
   仅支持 ASCII 或 inline binary VTU。无法提供的结果分别标记为 `frame_unavailable`、
   `field_unavailable`、`component_unavailable`、`outside_mesh` 或 `nonfinite_field`，
-  并通过 W202 汇总。未支持的请求继续报告 W105、W106 或 W118。TrenchGate NMOS BV 专用入口跳过空间测量并报告 W118。
+  并通过 W202 汇总。未支持的请求继续报告 W105、W106 或 W118。TrenchGate NMOS BV 专用入口在最后的 `out` 扫描段
+  逐行匹配 `out.csv` 和 `plot_NNNNNN.vtu` 的 PointIndex、归一化偏压，再发布空间测量和索引。
+  此入口保留原有的输入指纹要求，预备阶段不发布空间测量，也不额外生成 PLT。
 
 ### 3.5 求解线程、阶段计时和显式字段
 

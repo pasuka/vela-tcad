@@ -505,9 +505,6 @@ class DeviceRun:
                                                  slot_report, mesh["doping"]["source_fields"])
             elif getattr(self.options, "trenchgate_nmos_bv", None):
                 from ..trenchgate_bv import run_profile
-                from ..current_plot import requests
-                for entry in requests(self.ir):
-                    self.log("WARNING", f"W118: trenchgate profile ignores CurrentPlot {entry['text']}")
                 wide = executable("vela_example_runner_extended80", location)
                 if not wide or precision != "double" or constants_profile != "sentaurus_u2022_12":
                     raise RunError("E202", "TrenchGate BV requires a double input deck and U-2022.12 extended80 runner")

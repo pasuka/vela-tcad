@@ -919,7 +919,17 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
         for (std::size_t k = 0; k < exact->size(); ++k)
             checkpoints.push_back(decimalStageControl(exact->at(k), "vtk_bias_points", view.at(k).get<double>()));
     }
-    const TdrFieldSelection fields(sweep.value("vtk_fields", std::vector<std::string>{}));
+    const auto requests = sweep.value("vtk_fields", std::vector<std::string>{});
+    const TdrFieldSelection fields(requests);
+    std::optional<RegionalFields> regionalFields;
+    if (publish && sweep.value("write_vtk", false) &&
+        (fields.wantsScalar("eLifetime") || fields.wantsScalar("hLifetime")) && sources.srhEnabled()) {
+        const auto& active = sourceConfig.activeMaterials;
+        regionalFields.emplace(problem.mesh, cellMaterials, sourceConfig, [&](const Region& region) {
+            if (phumob) return region.material == "Si";
+            return active.empty() || std::find(active.begin(), active.end(), region.material) != active.end();
+        });
+    }
     const bool sampleIalFields = publish && (stiIal || trench) && sweep.value("write_vtk", false) &&
         (trench || fields.wantsScalar("eMobility") || fields.wantsScalar("hMobility") ||
          fields.wantsScalar("AvalancheGeneration") || fields.wantsScalar("eAvalancheGeneration") ||
@@ -935,6 +945,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
         VtuWriter plot(problem.mesh, sweep.value("vtk_binary", false) ? VtuWriter::Encoding::Binary
                                                                       : VtuWriter::Encoding::Ascii);
         const auto nodes = problem.mesh.numNodes();
+        auto delivered = fields;
         const auto add = [&](const char* name, const char* unit, const auto& value) {
             if (!fields.wantsScalar(name))
                 return;
@@ -942,13 +953,21 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
             for (Index i = 0; i < nodes; ++i)
                 display[i] = static_cast<Real>(value(i));
             plot.addPointScalar(name, unit, display);
+            delivered.markProvided(name, false);
         };
+        add("LatticeTemperature", "K", [&](Index) { return temperature; });
         add("ElectrostaticPotential", "V", [&](Index i) { return vt * state.coordinates[i]; });
         add("eDensity", "cm^-3", [&](Index i) { return state.coordinates[nodes + i] * concentration_cm3; });
         add("hDensity", "cm^-3", [&](Index i) { return state.coordinates[2 * nodes + i] * concentration_cm3; });
         add("DonorConcentration", "cm^-3", [&](Index i) { return problem.doping.dopingOperandsForAssembly(i)[0]; });
         add("AcceptorConcentration", "cm^-3", [&](Index i) { return problem.doping.dopingOperandsForAssembly(i)[1]; });
         add("DopingConcentration", "cm^-3", [&](Index i) { return problem.doping.netDopingForAssembly(i); });
+        if (regionalFields) {
+            regionalFields->lifetimes(plot, delivered, sources, [&](const auto& model, Index i) {
+                const auto impurity = problem.doping.dopingOperandsForAssembly(i);
+                return model.populationLifetimes(impurity[0], impurity[1], sourceCoefficients);
+            });
+        }
         add("EffectiveIntrinsicDensity", "cm^-3", [&](Index i) { return material.intrinsic[i]; });
         add("eQuasiFermiPotential", "V", [&](Index i) {
             const auto n = state.coordinates[nodes + i] * concentration_cm3;
@@ -998,6 +1017,7 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
                     }
                 }
                 plot.addPointVector(name, "A/cm^2", display);
+                delivered.markProvided(name, true);
             }
         }
         if (trench && sampleIalFields) {
@@ -1018,16 +1038,9 @@ nlohmann::json runExtendedSlotStage(const std::string& configFile, const nlohman
                 display[i] = Point3{perCm * field.x(), perCm * field.y(), 0.0};
             }
             plot.addPointVector("ElectricField", "V/cm", display);
+            delivered.markProvided("ElectricField", true);
         }
-        const auto arrays = plot.pointArrayNames();
-        std::vector<std::string> skipped;
-        for (const auto& field : sweep.value("vtk_fields", std::vector<std::string>{})) {
-            const auto name = trench && field.ends_with("/Vector") ? field.substr(0, field.size() - 7) :
-                field == "ElectricField/Vector" ? "ElectricField" : field;
-            if (std::ranges::find(arrays, name) == arrays.end())
-                skipped.push_back(field);
-        }
-        out["vtk_fields_skipped"] = skipped;
+        out["vtk_fields_skipped"] = delivered.skipped();
         if (const auto metadata = sweep.find("vtk_field_data"); metadata != sweep.end()) {
             for (const auto& [name, value] : metadata->items())
                 if (value.is_string()) plot.addFieldString(name, value.get<std::string>());

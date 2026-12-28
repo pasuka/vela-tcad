@@ -470,6 +470,20 @@ BoltzmannRecombinationLinearization RecombinationModel::fermiPopulationLineariza
     return populationLinearization(n, p, ni, donors, acceptors, coefficients, electronDOS, holeDOS, model);
 }
 
+std::array<ArithmeticReal, 2> RecombinationModel::populationLifetimes(
+    ArithmeticReal donors, ArithmeticReal acceptors,
+    const ArithmeticBoltzmannSourceCoefficients& coefficients) const
+{
+    const auto& cfg = config_.srhDopingDependence;
+    const auto impurities = cfg.concentrationBasis == "net_doping"
+        ? std::abs(donors-acceptors) : donors+acceptors;
+    auto taun = cfg.enabled ? dopingDependentLifetime(impurities, coefficients.lifetime[0]) : coefficients.taun;
+    auto taup = cfg.enabled ? dopingDependentLifetime(impurities, coefficients.lifetime[1]) : coefficients.taup;
+    taun = lifetimeAtTemperature(taun, cfg, cfg.electronTemperatureExponent);
+    taup = lifetimeAtTemperature(taup, cfg, cfg.holeTemperatureExponent);
+    return {taun, taup};
+}
+
 BoltzmannRecombinationLinearization RecombinationModel::populationLinearization(
     ArithmeticReal n, ArithmeticReal p, ArithmeticReal ni,
     ArithmeticReal donors, ArithmeticReal acceptors,
@@ -511,13 +525,7 @@ BoltzmannRecombinationLinearization RecombinationModel::populationLinearization(
         fermiSlopeP += electronTrap * holeTrap * slopeP;
     }
     if (srhEnabled_) {
-        const auto& cfg = config_.srhDopingDependence;
-        const auto impurities = cfg.concentrationBasis == "net_doping"
-            ? std::abs(donors-acceptors) : donors+acceptors;
-        auto taun = cfg.enabled ? dopingDependentLifetime(impurities, coefficients.lifetime[0]) : coefficients.taun;
-        auto taup = cfg.enabled ? dopingDependentLifetime(impurities, coefficients.lifetime[1]) : coefficients.taup;
-        taun = lifetimeAtTemperature(taun, cfg, cfg.electronTemperatureExponent);
-        taup = lifetimeAtTemperature(taup, cfg, cfg.holeTemperatureExponent);
+        const auto [taun, taup] = populationLifetimes(donors, acceptors, coefficients);
         const auto denominator = taup*(n+electronTrap)+taun*(p+holeTrap);
         if (std::abs(denominator) >= static_cast<Scalar>(1.0e-100L)) {
             const auto exact = fermi ? fermiExcess : excess(n,p);

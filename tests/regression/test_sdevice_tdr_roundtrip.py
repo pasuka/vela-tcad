@@ -319,6 +319,39 @@ class TdrFormatSolves(TdrFixtures, unittest.TestCase):
                         self.assertLessEqual(min(values) * (1 - 1e-12), result["value"])
                         self.assertLessEqual(result["value"], max(values) * (1 + 1e-12))
 
+    def test_regional_lifetimes_are_not_copied_to_oxide(self):
+        grid = self.work / "two-material.grd"
+        write_two_material_fixture(grid)
+        work = self.work / "regional"
+        qualification = import_grid(grid, work)
+        mesh, geometry = _mesh_geometry(work, qualification)
+        silicon, = [r for r in mesh["regions"] if r["name"] == "R.Si"]
+        nodes = sorted({i for c in silicon["cell_ids"] for i in mesh["triangles"][c]["node_ids"]})
+        expected = [(i + 1) * 1e-9 for i in nodes]
+        name = f'RegionPoint:{silicon["id"]}:eLifetime'
+        def array(key, values, kind="Int32", attrs=""):
+            text = " ".join(map(str, values))
+            return f'<DataArray Name="{key}" type="{kind}" {attrs}>{text}</DataArray>'
+        cells = mesh["triangles"]
+        path = work / "regional.vtu"
+        path.write_text('<VTKFile><UnstructuredGrid><FieldData>' +
+            array("Unit:" + name, [115, 0], "String") +
+            array(name, expected, "Float64", f'NumberOfTuples="{len(nodes)}"') +
+            '</FieldData><Piece><Points>' +
+            array("Points", [v for x, y in geometry["vertices"] for v in (x, y, 0)], "Float64") +
+            '</Points><Cells>' + array("connectivity", [i for c in cells for i in c["node_ids"]]) +
+            array("types", [5]*len(cells)) + array("offsets", range(3, len(cells)*3+1, 3)) +
+            '</Cells><CellData>' + array("region_id", [c["region_id"] for c in cells]) +
+            '</CellData></Piece></UnstructuredGrid></VTKFile>')
+        for fmt in TDR_FORMATS:
+            with self.subTest(fmt=fmt):
+                output = self.work / f"regional-{fmt}.tdr"
+                write_final_tdr(path, work, qualification, [self.importer], output, lambda: False,
+                                fmt, imported_geometry=geometry)
+                field, = self.inventory(output)["fields"]
+                self.assertEqual((field["name"], field["region"], field["unit"], field["raw_values"]),
+                                 ("eLifetime", silicon["id"], "s", expected))
+
     def test_dfise_export_preserves_contacts_after_solver_mesh_binding(self):
         directory = self.work / "bound-solve"
         self.solve(self.source / GRID, directory)

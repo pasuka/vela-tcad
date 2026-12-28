@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -665,6 +666,18 @@ Scharfetter {
             for field in ("AvalancheGeneration", "eAlphaAvalanche", "hAlphaAvalanche"):
                 values = read_numeric_array(vtk.find(f'.//PointData/DataArray[@Name="{field}"]'), vtk)
                 self.assertEqual(len(values), 82)
+                for region in (0, 1):
+                    side = read_numeric_array(vtk.find(
+                        f'.//FieldData/DataArray[@Name="RegionPoint:{region}:{field}"]'), vtk)
+                    self.assertEqual(len(side), 42)
+                    if case == "left" and region == 1:
+                        self.assertTrue(all(v == 0 for v in side))
+                    else:
+                        self.assertGreater(max(side), 0)
+                    # Outside the interface each vertex belongs to exactly one side.
+                    reference = values[:40] if region == 0 else values[42:]
+                    for a_side, a_global in zip(side[:40] if region == 0 else side[2:], reference, strict=True):
+                        self.assertTrue(math.isclose(a_side, a_global, rel_tol=1e-12))
                 # The two shared nodes (40, 41) may receive contributions from either region.
                 self.assertGreater(max(values[:40]), 0)
                 if case == "left":
@@ -691,6 +704,25 @@ Scharfetter {
             self.assertAlmostEqual(b / a, -1., delta=1.e-4)
             currents.append(a)
         self.assertGreater(currents[1], 2 * currents[0])
+
+    def test_region_lifetime_and_mobility_from_real_runner(self):
+        runner = os.environ.get("VELA_EXAMPLE_RUNNER")
+        if not runner or not Path(runner).is_file():
+            self.skipTest("VELA_EXAMPLE_RUNNER unavailable")
+        cmd = silicon_slab(self.root, 500)
+        par = self.root / "models.par"
+        par.write_text(par.read_text().replace("Auger {", "Scharfetter {\n taumax = 6e-8, 9e-8\n}\nAuger {"))
+        cmd.write_text('CurrentPlot { eLifetime(Average(Region="left")) '
+                       'eLifetime(Average(Region="right")) hLifetime(Average(Semiconductor)) '
+                       'eMobility(Minimum(Region="left")) eMobility(Maximum(Region="right")) }\n'
+                       + cmd.read_text().replace("Recombination(Auger)", "Recombination(SRH)"))
+        self.assert_exit(0, self.call(str(cmd), env={"VELA_EXAMPLE_RUNNER": runner}))
+        report = json.loads((self.work / "current_plot.json").read_text())
+        self.assertEqual(report["unavailable"], 0)
+        values = report["stages"][-1]["samples"][-1]["values"]
+        for result, expected in zip(values, (2.e-8, 6.e-8, 6.e-8, 1000., 500.), strict=True):
+            self.assertEqual(result["unit"], "s" if expected < 1 else "cm^2/(V*s)")
+            self.assertTrue(math.isclose(result["value"], expected, rel_tol=1.e-12), result)
 
     def test_two_region_series_conductance(self):
         runner = os.environ.get("VELA_EXAMPLE_RUNNER")
@@ -1495,6 +1527,96 @@ Plot { Potential eDensity/Element hDensity/Typo eQuantumPotential }
         path.write_text(path.read_text().replace("1 0 0 0 1 0", "0 1 0 1 0 0"))
         with self.assertRaisesRegex(ValueError, "ordered mesh"):
             publisher.measurements.frame(path)
+
+    def test_regional_current_plot_and_tdr_preserve_two_sides(self):
+        from vela_sdevice.current_plot import Measurements
+        from vela_sdevice.orchestrator.tdr import _snapshot
+        vertices = [[0, 0], [2, 0], [0, 1], [2, 2]]
+        mesh = {"nodes": [{"x": x, "y": y} for x, y in vertices],
+                "triangles": [{"node_ids": [0, 1, 2]}, {"node_ids": [2, 3, 1]}],
+                "regions": [{"id": i, "name": name, "material": "Si", "cell_ids": [i]}
+                            for i, name in enumerate(["left", "right"])]}
+        geometry = {"vertices": vertices, "regions": [
+            {"index": 7-i, "type": 0, "name": r["name"], "triangles": [mesh["triangles"][i]["node_ids"]]}
+            for i, r in enumerate(mesh["regions"])]}
+        (self.root / "mesh.json").write_text(json.dumps(mesh))
+        path = self.root / "regional.vtu"
+        def field(i, value):
+            key = f"RegionPoint:{i}:eLifetime"
+            return (f'<DataArray type="String" Name="Unit:{key}">115 0</DataArray>'
+                    f'<DataArray Name="{key}" NumberOfTuples="3">{value} {value} {value}</DataArray>')
+        def write(fields):
+            path.write_text('<VTKFile><UnstructuredGrid><FieldData>' + fields + '</FieldData><Piece>'
+                '<Points><DataArray>0 0 0 2 0 0 0 1 0 2 2 0</DataArray></Points>'
+                '<Cells><DataArray type="Int32" Name="connectivity">0 1 2 2 3 1</DataArray>'
+                '<DataArray type="Int32" Name="offsets">3 6</DataArray>'
+                '<DataArray type="UInt8" Name="types">5 5</DataArray></Cells>'
+                '<CellData><DataArray type="Int32" Name="region_id">0 1</DataArray></CellData>'
+                '</Piece></UnstructuredGrid></VTKFile>')
+        def req(op, **options):
+            return {"request": {"operation": op, "data_name": "eLifetime", "component": "scalar", **options}}
+        entries = [req("average", scope="region", target="left"), req("average", scope="semiconductor"),
+                   req("integrate", scope="all"), req("maximum", scope="all", coordinates=True),
+                   req("sample", point_um=[1, 0.5]), req("sample", point_um=[1.75, 1.5])]
+        model = Measurements(mesh, entries)
+        write(field(0, 2e-9) + field(1, 8e-9))
+        result = model.frame(path)
+        self.assertEqual(resolve_plot_fields(path, [entries[0]["request"]])[0]["association"], "region_point")
+        self.assertAlmostEqual(result[0]["value"] * 1e9, 2, places=13)
+        self.assertAlmostEqual(result[1]["value"] * 1e9, 6)
+        self.assertAlmostEqual(result[2]["value"] * 1e9, 18)
+        self.assertEqual(result[2]["unit"], "(s)*um^2")
+        self.assertEqual((result[3]["node_id"], result[3]["region_id"]), (1, 1))
+        self.assertEqual(result[4]["status"], "ambiguous_interface")
+        self.assertAlmostEqual(result[5]["value"] * 1e9, 8)
+        def fields():
+            return _snapshot(path, self.root, {}, imported_geometry=geometry)["fields"]
+        self.assertEqual([(f["region"], f["unit"], f["values"]) for f in fields()],
+                         [(7, "s", [2e-9]*3), (6, "s", [8e-9]*3)])
+        path.write_text(path.read_text().replace("</FieldData>",
+            '<DataArray type="String" Name="Unit:eLifetime">115 0</DataArray></FieldData>').replace(
+            "<Piece>", '<Piece><PointData><DataArray Name="eLifetime">1 1 1 1</DataArray></PointData>'))
+        self.assertEqual(len(fields()), 2)
+        self.assertAlmostEqual(model.frame(path)[1]["value"] * 1e9, 6)
+        write(field(0, 2e-9))
+        self.assertEqual(model.frame(path)[1]["status"], "field_unavailable")
+        self.assertEqual(len(fields()), 1)
+        mesh["regions"][1]["material"] = "SiO2"
+        self.assertAlmostEqual(Measurements(mesh, entries).frame(path)[1]["value"] * 1e9, 2, places=13)
+        write(field(0, 2e-9) + field(0, 1e-9))
+        with self.assertRaisesRegex(ValueError, "Conflicting regional"):
+            model.frame(path)
+
+    def test_trenchgate_measurements_require_matched_output_frames(self):
+        from vela_sdevice.trenchgate_bv import publish_measurements
+        req = {"request": dict(data_name="LatticeTemperature", operation="average",
+                               scope="semiconductor", component="scalar")}
+        result = SimpleNamespace(_context={"ir": {"current_plot": {"entries": [req]}}},
+                                 stage_plan={"stages": []})
+        run = SimpleNamespace(work=self.root, result=result, manifest={"stages": [{"accepted_points": 1}]})
+        mesh = {"nodes": [{"x": x, "y": y} for x, y in [(0, 0), (2, 0), (0, 1)]],
+                "triangles": [{"node_ids": [0, 1, 2]}],
+                "regions": [{"id": 0, "name": "Si", "material": "Si", "cell_ids": [0]}]}
+        (self.root / "mesh.json").write_text(json.dumps(mesh))
+        (self.root / "out.csv").write_text("outer_voltage_V,converged\n3,1\n")
+        path = self.root / "plot_000001.vtu"
+        xml = ('<VTKFile><UnstructuredGrid><FieldData>'
+               '<DataArray type="Float64" Name="PointIndex">0</DataArray>'
+               '<DataArray type="Float64" Name="t">1</DataArray>'
+               '<DataArray type="String" Name="Unit:LatticeTemperature">75 0</DataArray>'
+               '</FieldData><Piece><Points><DataArray>0 0 0 2 0 0 0 1 0</DataArray></Points>'
+               '<PointData><DataArray Name="LatticeTemperature">300 300 300</DataArray></PointData>'
+               '</Piece></UnstructuredGrid></VTKFile>')
+        path.write_text(xml)
+        publish_measurements(run, 1, 1, 3)
+        report = json.loads((self.root / run.manifest["current_plot"]).read_text())
+        self.assertEqual(report["stages"][0]["samples"][0]["values"][0],
+                         {"status": "ok", "unit": "K", "value": 300.0})
+        index = json.loads((self.root / run.manifest["output_index"]).read_text())
+        self.assertEqual(index["stages"][0]["curve"]["file"], "out.csv")
+        path.write_text(xml.replace('Name="PointIndex">0', 'Name="PointIndex">1'))
+        with self.assertRaisesRegex(ValueError, "Unmatched"):
+            publish_measurements(run, 1, 1, 3)
 
     def test_current_plot_linear_fields_and_disjoint_regions(self):
         from vela_sdevice.current_plot import Measurements
