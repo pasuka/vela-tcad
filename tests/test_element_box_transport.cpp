@@ -1,4 +1,5 @@
 #include "vela/core/PhysicalConstants.h"
+#include "vela/core/PerformanceProfiler.h"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -228,6 +229,47 @@ TEST_CASE("Prepared box Masetti preserves the live-field Fermi residual and Jaco
             REQUIRE_FALSE(lhs);
             REQUIRE_FALSE(rhs);
         }
+    }
+}
+
+TEST_CASE("Masetti Jacobian trial reuse follows changes in surface and carrier fields",
+          "[element_box_transport][surface][fermi]")
+{
+    const auto mesh = surfaceMesh();
+    MaterialDatabase db;
+    DopingModel doping(mesh.numNodes());
+    for (Index i = 0; i < mesh.numNodes(); ++i)
+        doping.setNodeDoping(i, 1e23 * (i + 1), 2e22 * (5 - i));
+    auto cfg = mobilityModelConfigFromJson(nlohmann::json{
+        {"model", "masetti_field_lombardi"}, {"edge_averaging", "element_box_masetti"},
+        {"doping_concentration_basis", "total_impurity"}, {"jacobian_field_derivatives", false},
+        {"high_field_driving_force", "quasi_fermi_gradient"},
+        {"high_field_gradient_discretization", "transport_cell_vector"}});
+    if (GENERATE(false, true))
+        cfg.gradQfContactField = GradQfContactField::ElectricField;
+    const CarrierStatisticsConfig statistics{"fermi_dirac"};
+    const auto srh = recombinationModelConfig({"srh"});
+    CoupledDDAssembler candidate(mesh, db, doping, constants::Vt_300, cfg, srh,
+        {}, {}, {}, {}, scaling(), {}, statistics);
+    // The prepared kernel independently evaluates every perturbed field.
+    cfg.prepareBoxMasettiLombardi = true;
+    CoupledDDAssembler reference(mesh, db, doping, constants::Vt_300, cfg, srh,
+        {}, {}, {}, {}, scaling(), {}, statistics);
+    VectorXd x(15);
+    x << .01, .04, -.1, .02, .2, .003, -.002, -.006, 0., .01, -.002, .01, .008, 0., .002;
+    for (Real delta : {0., .025, -.025}) {
+        x[2] += delta;
+        x[6] -= delta;
+        x[14] += delta;
+        const auto expected = reference.assembleJacobian(x, {});
+        PerformanceProfiler profiler({true, "unused.json"});
+        ActivePerformanceProfilerScope active(&profiler);
+        const auto actual = candidate.assembleJacobian(x, {});
+        const auto counters = profiler.toJson().at("counters");
+        REQUIRE(counters.value("jacobian.masetti_trial_hits", 0) > 0);
+        REQUIRE(counters.value("jacobian.masetti_trial_misses", 0) > 0);
+        REQUIRE(actual.nonZeros() == expected.nonZeros());
+        REQUIRE((actual - expected).norm() == 0.);
     }
 }
 
@@ -923,6 +965,51 @@ TEST_CASE("PhuMob box candidate requires explicit geometry and complete live pop
     REQUIRE(std::abs(second/expected-1)<2e-13);
     REQUIRE(std::abs(second/first-1)>1e-3);
     REQUIRE_THROWS(DDAssembler(mesh,db,doping,constants::Vt_300,cfg,{}));
+}
+
+TEST_CASE("PhuMob tangents respect different cell temperatures at shared vertices",
+          "[element_box][phumob_box]")
+{
+    auto mesh = pairMesh(.9, false, false, .8);
+    mesh.buildBoxGeometry(options());
+    MaterialDatabase db;
+    DopingModel doping(4);
+    for (Index i = 0; i < 4; ++i)
+        doping.setNodeDoping(i, 1e23, 2e21);
+    auto cfg = mobilityConfig();
+    cfg.model = "phumob";
+    cfg.edgeAveraging = "element_box_phumob";
+    auto materials = detail::buildCellMaterials(mesh, db, 300.);
+    materials[1].temperature_K = 355.;
+    const auto cells = detail::buildEdgeCellMap(mesh);
+    const auto model = makeMobilityModel(cfg);
+    const VectorXd n = VectorXd::LinSpaced(4, 8e22, 2e23);
+    const VectorXd p = VectorXd::LinSpaced(4, 1e20, 4e21);
+    detail::EdgeMobilityCarrierState state;
+    state.electrons = &n;
+    state.holes = &p;
+    for (const auto carrier : {CarrierType::Electron, CarrierType::Hole}) {
+        detail::PhuMobNodeTable table;
+        table.samples.resize(4);
+        table.slopes.resize(4);
+        for (Index c = 0; c < 2; ++c)
+            detail::elementBoxCellMobility(mesh, doping, *model, materials[c], c, carrier,
+                &cfg, &state, nullptr, nullptr, &table);
+        REQUIRE(table.samples[0].temperature == 355.);
+        for (Index e = 0; e < mesh.numEdges(); ++e) {
+            const auto expected = detail::elementBoxPhuMobDerivatives(
+                cells, mesh, doping, materials, e, carrier, cfg, n, p);
+            const auto actual = detail::elementBoxPhuMobDerivatives(
+                cells, mesh, doping, materials, e, carrier, cfg, n, p, nullptr, nullptr, nullptr, &table);
+            REQUIRE_FALSE(expected.empty());
+            REQUIRE(expected.size() == actual.size());
+            for (std::size_t k = 0; k < actual.size(); ++k) {
+                CHECK(expected[k].node == actual[k].node);
+                CHECK(expected[k].electrons == actual[k].electrons);
+                CHECK(expected[k].holes == actual[k].holes);
+            }
+        }
+    }
 }
 
 TEST_CASE("PhuMob box assembly retains a weak third-vertex column and port conservation", "[element_box][phumob_box]")

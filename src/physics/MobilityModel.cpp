@@ -1473,8 +1473,14 @@ PhuMobScalarResult evaluatePhuMobScalar(
 PhuMobLogDensityDerivatives evaluatePhuMobLogDensityDerivatives(
     CarrierType carrier, const PhuMobScalarState& state, const PhuMobParameters& params)
 {
-    return evaluatePhuMobLogDensityDerivativesImpl(carrier, state, params,
-        evaluatePhuMobScalarImpl(carrier, state, params));
+    return evaluatePhuMobWithLogDensityDerivatives(carrier, state, params).slopes;
+}
+
+PhuMobEvaluation evaluatePhuMobWithLogDensityDerivatives(
+    CarrierType carrier, const PhuMobScalarState& state, const PhuMobParameters& params)
+{
+    const auto value = evaluatePhuMobScalarImpl(carrier, state, params);
+    return {value.mobility, evaluatePhuMobLogDensityDerivativesImpl(carrier, state, params, value)};
 }
 
 ExtendedPhuMobScalarResult evaluateExtendedPhuMobScalar(

@@ -3,6 +3,7 @@
 #include "vela/equation/CoupledDDAssembler.h"
 #include "vela/discretization/SGEdgeFlux.h"
 #include "vela/equation/ElementQfTransport.h"
+#include "vela/equation/TransportMobility.h"
 #include <algorithm>
 #include <cmath>
 
@@ -112,8 +113,10 @@ struct CoupledDDAssembler::TransportState {
     std::vector<Real> electronCellFields, holeCellFields, contactFields;
     struct PhuMobCells {
         std::array<std::vector<Real>, 2> values;
+        std::array<detail::PhuMobNodeTable, 2> tangents;
         void prepare(const CoupledDDAssembler& dd, const VectorXd& n, const VectorXd& p,
-                     const VectorXd& psi, const VectorXd& phin, const VectorXd& phip);
+                     const VectorXd& psi, const VectorXd& phin, const VectorXd& phip,
+                     bool withDerivatives = false);
         bool ready() const { return !values[0].empty(); }
         Real edge(const CoupledDDAssembler& dd, Index id, CarrierType carrier) const;
     } phuMobCells;

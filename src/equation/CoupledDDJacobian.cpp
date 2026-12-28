@@ -453,7 +453,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
     const bool elementBoxPhuMob = mobilityConfig_.edgeAveraging == "element_box_phumob";
     TransportState::PhuMobCells phuMobCells;
     if (elementBoxPhuMob && !elementQfCurrent)
-        phuMobCells.prepare(*this, n, p, psi, phinState, phipState);
+        phuMobCells.prepare(*this, n, p, psi, phinState, phipState, true);
     const bool stablePhuMobDerivative = (mobilityConfig_.model == "phumob" || usesElementDistanceLombardi(mobilityConfig_)) &&
         (mobilityConfig_.edgeAveraging == "legacy" || mobilityConfig_.edgeAveraging == "auto" || elementBoxPhuMob) && !usesFermiDirac_;
     // The plain PhuMob branch adds stable carrier chain terms separately.
@@ -1493,6 +1493,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         Real value;
     };
     struct EdgeWorker {
+        detail::BoxMasettiTrialCache masetti;
         std::array<EndpointCache, 2> electronEndpoints, holeEndpoints;
         std::vector<EndpointCache> electronNodes, holeNodes;
         VectorXd trialPotential;
@@ -1502,8 +1503,14 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         std::vector<unsigned char> carrierFlags;
     };
     const bool needsTrialMobilityPotential = surfaceMobilityEnabled_ || cellContactMobility;
+    const bool reuseMasetti = vectorQfMobility && highFieldMobilityEnabled_ &&
+        mobilityConfig_.edgeAveraging == "element_box_masetti" &&
+        mobilityConfig_.model == "masetti_field_lombardi" && usesVertexSampledMasetti(mobilityConfig_) &&
+        !mobilityConfig_.hasRegionalMobility() && boxMasettiCells_.empty();
     const bool cacheAtNodes = fermiNodeCacheEnabled_ && usesFermiDirac_;
     const auto initWorker = [&](EdgeWorker& worker) {
+        if (reuseMasetti)
+            worker.masetti.initialize(mesh_.numCells());
         if (needsTrialMobilityPotential)
             worker.trialPotential = psi;
         if (cacheAtNodes) {
@@ -1570,6 +1577,16 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         return value;
     };
 
+    // The vertex model uses neither endpoint populations nor the scalar
+    // edge field. Reconstruct the live normal/contact fields for every trial.
+    const auto masettiTrial = [&](EdgeWorker& worker, Index e, CarrierType carrier,
+                                  const VectorXd& potential, const std::function<Real(Index)>& drive) {
+        detail::EdgeMobilityCarrierState state;
+        state.cellHighField = &drive;
+        state.electricDriveCells = &electricDriveCells_;
+        return detail::edgeMobility(edgeCells_, mesh_, doping_, *mobility_, cellMaterials_,
+            e, carrier, 0., &mobilityConfig_, &potential, &state, nullptr, &worker.masetti);
+    };
     auto evaluateElectronFlux =
         [&](EdgeWorker& worker, Index e, int i, int j, Real h,
             Real psi_i, Real psi_j, Real phin_i, Real phin_j,
@@ -1594,7 +1611,12 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         const bool phuMob = isPhuMobModel(mobilityConfig_);
         Real mun = fixedMobility;
         // Trial fields and populations are needed only if mobility is reevaluated.
-        if (!(fixedMobility >= 0.0) || (phuMob && !elementBoxPhuMob)) {
+        if (reuseMasetti && !(fixedMobility >= 0.0)) {
+            mun = withTrialMobilityPotential(worker.trialPotential, i, j, psi_i, psi_j, surfacePsiNode, surfacePsiValue,
+                [&](const VectorXd& trial) {
+                    return masettiTrial(worker, e, CarrierType::Electron, trial, electronCellDrive);
+                });
+        } else if (!(fixedMobility >= 0.0) || (phuMob && !elementBoxPhuMob)) {
             const Real dpsi = psi_j - psi_i;
             const Real electricField = std::abs(dpsi / h) * fieldFactor;
             const bool freezePhuMobFieldDerivative =
@@ -1694,7 +1716,12 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         const Real dpsi = psi_j - psi_i;
         const bool phuMob = isPhuMobModel(mobilityConfig_);
         Real mup = fixedMobility;
-        if (!(fixedMobility >= 0.0) || (phuMob && !elementBoxPhuMob)) {
+        if (reuseMasetti && !(fixedMobility >= 0.0)) {
+            mup = withTrialMobilityPotential(worker.trialPotential, i, j, psi_i, psi_j, surfacePsiNode, surfacePsiValue,
+                [&](const VectorXd& trial) {
+                    return masettiTrial(worker, e, CarrierType::Hole, trial, holeCellDrive);
+                });
+        } else if (!(fixedMobility >= 0.0) || (phuMob && !elementBoxPhuMob)) {
             const Real electricField = std::abs(dpsi / h) * fieldFactor;
             const bool freezePhuMobFieldDerivative =
                 phuMob && !mobilityConfig_.jacobianFieldDerivatives;
@@ -1802,7 +1829,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
 
     // Differentiate the composed mobility of each incident triangle.
     const auto addVectorQfMobilityFeedback =
-        [&](Index e, CarrierType carrier, Real mobility, Real flux,
+        [&](EdgeWorker& worker, Index e, CarrierType carrier, Real mobility, Real flux,
             int offset, bool population = false) {
         if (mobility <= 0.0 || flux == 0.0)
             return;
@@ -1825,6 +1852,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 const std::function<Real(Index)> drive = [&](Index id) {
                     return fields[id] + (id == cellId ? displacement : 0.0);
                 };
+                if (reuseMasetti)
+                    return masettiTrial(worker, e, carrier, psi, drive);
                 return cachedEdgeMobility(e, carrier, 0.0, &psi,
                     n(kernel.n0), n(kernel.n1), p(kernel.n0), p(kernel.n1),
                     &n, &p, &phinState, &phipState, &drive);
@@ -1999,7 +2028,8 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                 return;
             }
             for(const auto& term:detail::elementBoxPhuMobDerivatives(
-                    edgeCells_,mesh_,doping_,cellMaterials_,e,carrier,mobilityConfig_,n,p,&psi,&phinState,&phipState)) {
+                    edgeCells_,mesh_,doping_,cellMaterials_,e,carrier,mobilityConfig_,n,p,&psi,&phinState,&phipState,
+                    &phuMobCells.tangents[carrier == CarrierType::Electron ? 0 : 1])) {
                 const int node=static_cast<int>(term.node);
                 const Real etaN=(psi(node)-electronQuantumPotential_V_(node)-
                     electronQuasiFermiReferenceAt(term.node)-x(phinOffset()+node)*potentialScale)/Vt_;
@@ -2031,6 +2061,9 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         const auto unperturbedMobility = [&](CarrierType carrier, Real field) {
             if (phuMobCells.ready())
                 return phuMobCells.edge(*this, e, carrier);
+            if (reuseMasetti)
+                return masettiTrial(worker, e, carrier, psi,
+                    carrier == CarrierType::Electron ? electronCellDrive : holeCellDrive);
             const auto* cellDrive = vectorQfMobility
                 ? (carrier == CarrierType::Electron ? &electronCellDrive : &holeCellDrive) : nullptr;
             return cachedEdgeMobility(e, carrier, field, &psi,
@@ -2117,7 +2150,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                     return;
                 }
                 if (vectorQfMobilityFeedback) {
-                    addVectorQfMobilityFeedback(e, carrier, mu, flux, offset, true);
+                    addVectorQfMobilityFeedback(worker, e, carrier, mu, flux, offset, true);
                     return;
                 }
                 const Real drop = qfMobility ? qfDrop : dpsi;
@@ -2153,7 +2186,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             markCarrier(CarrierType::Electron, i, j);
 
             if (vectorQfMobilityFeedback && !stablePhuMobEdge && !elementBoxPhuMob) {
-                addVectorQfMobilityFeedback(e, CarrierType::Electron,
+                addVectorQfMobilityFeedback(worker, e, CarrierType::Electron,
                     mun, edgeElectronTransportFlux(
                         e, i, j, h, psi_i, psi_j, phin_i, phin_j, phip_i, phip_j,
                         mun, noPerturbedNode, 0.0), phinOffset());
@@ -2191,13 +2224,16 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                         vals[0], vals[1], vals[2], vals[3], vals[4], vals[5]};
                     vp[k] += step;
                     vm[k] -= step;
+                    // The vector-drive response is scattered separately above.
+                    // QF-only probes keep psi and both cell drives unchanged.
+                    const Real trialMobility = reuseMasetti && k >= 2 ? mun : fixedMobility;
                     const Real fp = edgeElectronTransportFlux(
                         e, i, j, h, vp[0], vp[1], vp[2], vp[3],
-                        vp[4], vp[5], fixedMobility,
+                        vp[4], vp[5], trialMobility,
                         mesh_.numNodes(), 0.0);
                     const Real fm = edgeElectronTransportFlux(
                         e, i, j, h, vm[0], vm[1], vm[2], vm[3],
-                        vm[4], vm[5], fixedMobility,
+                        vm[4], vm[5], trialMobility,
                         mesh_.numNodes(), 0.0);
                     const Real dF = (fp - fm) / (2.0 * step) +
                         (k == 2 ? -mobilityFeedback : k == 3 ? mobilityFeedback : 0.0);
@@ -2340,7 +2376,7 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
             markCarrier(CarrierType::Hole, i, j);
 
             if (vectorQfMobilityFeedback && !stablePhuMobEdge && !elementBoxPhuMob) {
-                addVectorQfMobilityFeedback(e, CarrierType::Hole,
+                addVectorQfMobilityFeedback(worker, e, CarrierType::Hole,
                     mup, edgeHoleTransportFlux(
                         e, i, j, h, psi_i, psi_j, phip_i, phip_j, phin_i, phin_j,
                         mup, noPerturbedNode, 0.0), phipOffset());
@@ -2378,13 +2414,14 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
                         vals[0], vals[1], vals[2], vals[3], vals[4], vals[5]};
                     vp[k] += step;
                     vm[k] -= step;
+                    const Real trialMobility = reuseMasetti && k >= 2 ? mup : fixedMobility;
                     const Real fp = edgeHoleTransportFlux(
                         e, i, j, h, vp[0], vp[1], vp[2], vp[3],
-                        vp[4], vp[5], fixedMobility,
+                        vp[4], vp[5], trialMobility,
                         mesh_.numNodes(), 0.0);
                     const Real fm = edgeHoleTransportFlux(
                         e, i, j, h, vm[0], vm[1], vm[2], vm[3],
-                        vm[4], vm[5], fixedMobility,
+                        vm[4], vm[5], trialMobility,
                         mesh_.numNodes(), 0.0);
                     const Real dF = (fp - fm) / (2.0 * step) +
                         (k == 2 ? -mobilityFeedback : k == 3 ? mobilityFeedback : 0.0);
@@ -2682,6 +2719,10 @@ SparseMatrixd CoupledDDAssembler::assembleJacobianImpl(
         }
     };
     const auto mergeWorkerCounters = [&](const EdgeWorker& worker) {
+        if (reuseMasetti) {
+            incrementPerformanceCounter("jacobian.masetti_trial_hits", worker.masetti.hits);
+            incrementPerformanceCounter("jacobian.masetti_trial_misses", worker.masetti.misses);
+        }
         assembledContributionCount += worker.contributionCount;
         endpointCacheHits += worker.endpointCacheHits;
         endpointCacheMisses += worker.endpointCacheMisses;

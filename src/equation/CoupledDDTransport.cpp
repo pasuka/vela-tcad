@@ -127,7 +127,8 @@ CoupledDDAssembler::TransportState::TransportState(
 }
 
 void CoupledDDAssembler::TransportState::PhuMobCells::prepare(const CoupledDDAssembler& dd,
-    const VectorXd& n, const VectorXd& p, const VectorXd& psi, const VectorXd& phin, const VectorXd& phip)
+    const VectorXd& n, const VectorXd& p, const VectorXd& psi, const VectorXd& phin, const VectorXd& phip,
+    bool withDerivatives)
 {
     if (dd.mobilityConfig_.edgeAveraging != "element_box_phumob")
         return;
@@ -141,9 +142,14 @@ void CoupledDDAssembler::TransportState::PhuMobCells::prepare(const CoupledDDAss
     state.phin = &phin;
     state.phip = &phip;
     for (auto carrier : {CarrierType::Electron, CarrierType::Hole}) {
-        auto& table = values[carrier == CarrierType::Electron ? 0 : 1];
+        const auto index = carrier == CarrierType::Electron ? 0 : 1;
+        auto& table = values[index];
         table.resize(dd.mesh_.numCells());
-        std::vector<detail::PhuMobNodeSample> samples(dd.mesh_.numNodes());
+        detail::PhuMobNodeTable scratch;
+        auto& samples = withDerivatives ? tangents[index] : scratch;
+        samples.samples.resize(dd.mesh_.numNodes());
+        if (withDerivatives)
+            samples.slopes.resize(dd.mesh_.numNodes());
         for (Index id = 0; id < dd.mesh_.numCells(); ++id) {
             const auto& mat = dd.cellMaterials_[id];
             if (mat.ni <= 0. && mat.mun <= 0. && mat.mup <= 0.)

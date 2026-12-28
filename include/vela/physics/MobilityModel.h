@@ -532,6 +532,14 @@ PhuMobScalarResult evaluatePhuMobScalar(
     const PhuMobScalarState& state,
     const PhuMobParameters& params = {});
 
+struct PhuMobEvaluation {
+    Real mobility;
+    PhuMobLogDensityDerivatives slopes;
+};
+
+PhuMobEvaluation evaluatePhuMobWithLogDensityDerivatives(
+    CarrierType carrier, const PhuMobScalarState& state, const PhuMobParameters& params);
+
 PhuMobLogDensityDerivatives evaluatePhuMobLogDensityDerivatives(
     CarrierType carrier,
     const PhuMobScalarState& state,
