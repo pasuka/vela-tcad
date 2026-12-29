@@ -79,6 +79,62 @@ class M3RefinementUnitTest(unittest.TestCase):
             validate_m3_device_ir(ir)
         self.assertEqual("maxtransdiff-subset", context.exception.details["capability"])
 
+    def test_adaptive_mesh_checks_directional_spacing_after_doping_converges(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from sentaurus_adaptive import remesh
+        from sentaurus_gmsh_backend import _qualify_m3_refinement
+
+        # An initial mesh can satisfy the doping criterion everywhere while
+        # missing the thin layer's Y spacing. Use fixed triangles, not a BAMG seed.
+        ir = self._ir("""
+(sdegeo:create-rectangle (position 0 0 0) (position 0.1 0.001 0) "Silicon" "R.Si")
+(sdedr:define-refinement-size "Bulk" 0.1 0.1 0.01 0.01)
+(sdedr:define-refinement-region "Bulk.Place" "Bulk" "R.Si")
+(sdedr:define-refinement-function "Bulk" "DopingConcentration" "MaxTransDiff" 1)
+(sdedr:define-refinement-size "Thin" 0.1 0.0005 0.01 0.00025)
+(sdedr:define-refinement-region "Thin.Place" "Thin" "R.Si")
+""")
+        points = {1: (0., 0., 0.), 2: (.1, 0., 0.), 3: (.1, .001, 0.), 4: (0., .001, 0.)}
+        triangles = [[1, 2, 3], [1, 3, 4]]
+        dag = {"nodes": [], "schema": "test", "root_field_tag": 1}
+
+        def get_nodes(*_):
+            return list(points), [v for p in points.values() for v in p], []
+
+        def replace_mesh(gmsh, updated, split, *_):
+            points.update(updated)
+            triangles[:] = split[1]
+            return {}
+
+        def quality():
+            nodes = [{"vela_id": i, "x": p[0], "y": p[1]} for i, p in points.items()]
+            return _qualify_m3_refinement(None, ir, nodes, [{"node_ids": t} for t in triangles], dag)
+
+        gmsh = SimpleNamespace(
+            logger=SimpleNamespace(write=lambda message: None),
+            model=SimpleNamespace(mesh=SimpleNamespace(getNodes=get_nodes),
+                                  getEntities=lambda dim=2: [(2, 1)] if dim == 2 else []))
+        self.assertEqual("failed", quality()["status"])
+        with patch("sentaurus_gmsh_backend._triangles_for_surface",
+                   side_effect=lambda *_: list(enumerate(triangles))), \
+             patch("sentaurus_adaptive._replace_mesh", side_effect=replace_mesh):
+            with self.assertRaisesRegex(GmshBackendError, "iteration budget"):
+                remesh(gmsh, ir, dag, .2, max_iterations=0)
+            with self.assertRaisesRegex(GmshBackendError, "node budget"):
+                remesh(gmsh, ir, dag, .2, max_nodes=4)
+            report = remesh(gmsh, ir, dag, .2)
+            self.assertGreater(report["rounds"][0]["placement_marked_edges"], 0)
+            self.assertEqual("passed", quality()["status"])
+            self.assertEqual(0, remesh(gmsh, ir, dag, .2)["remesh_iterations"])
+        area = 0.
+        for tri in triangles:
+            a, b, c = [points[i] for i in tri]
+            signed = ((b[0]-a[0])*(c[1]-a[1]) - (c[0]-a[0])*(b[1]-a[1])) / 2
+            self.assertGreater(signed, 0.)
+            area += signed
+        self.assertAlmostEqual(.0001, area)
+
     def test_polygon_requires_closed_counterclockwise_vertices(self) -> None:
         for points in (
             "(list (position 0 0 0) (position 1 0 0) (position 0 1 0))",

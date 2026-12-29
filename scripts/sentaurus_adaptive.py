@@ -266,10 +266,19 @@ def remesh(gmsh, device_ir, field_dag, mesh_size, max_iterations=DEFAULT_MAX_ITE
                                                            integral_relative_target,integral_cache)
             marked.update(integral_marks)
             report['integral_control']=integral_report
+        # BAMG's background field is approximate. Only correct placements
+        # after other criteria settle so already qualified meshes stay intact.
+        placement_marks = set()
+        if not marked and device_ir['mesh_control']['refinement_placements']:
+            from sentaurus_gmsh_backend import _placement_quality
+            _, _, placement_marks = _placement_quality(device_ir, coordinates, triangles)
+            marked.update(placement_marks)
         metrics={'edges':sum(m['edges'] for m in reports),
                  'max_transformed_difference':max(m['max_transformed_difference'] for m in reports),
                  'minimum_stopped_edges':sum(m['minimum_stopped_edges'] for m in reports),
                  'refineable_nodes':len({n for e in marked for n in e}), 'maxlenint_marked_edges':len(interface_marks), 'multibox_marked_edges':len(multibox_marks)}
+        if placement_marks:
+            metrics['placement_marked_edges'] = len(placement_marks)
         if integral_active:
             metrics['integral_marked_edges']=len(integral_marks)
             metrics['maxtransdiff_red_added_edges']=red_added
@@ -282,7 +291,7 @@ def remesh(gmsh, device_ir, field_dag, mesh_size, max_iterations=DEFAULT_MAX_ITE
             report.update(status='failed',reason='iteration_budget')
             pending = [name for name, edges_remaining in (
                 ('MaxTransDiff', doping_marked), ('MaxLenInt', interface_marks),
-                ('Multibox', multibox_marks), ('doping integral', integral_marks),
+                ('placement P95', placement_marks), ('Multibox', multibox_marks), ('doping integral', integral_marks),
             ) if edges_remaining]
             raise GmshBackendError('adaptive refinement iteration budget exhausted: '+', '.join(pending),report)
         marked = longest_edge_closure(coordinates,triangles,marked)

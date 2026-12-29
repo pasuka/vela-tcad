@@ -124,6 +124,10 @@
             "type": "integer",
             "minimum": 0
           },
+          "placement_marked_edges": {
+            "type": "integer",
+            "minimum": 0
+          },
           "multibox_marked_edges": {
             "type": "integer",
             "minimum": 0

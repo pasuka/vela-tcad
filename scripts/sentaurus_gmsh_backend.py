@@ -1216,17 +1216,10 @@ def _percentile(values: list[float], fraction: float) -> float:
     return ordered[min(len(ordered) - 1, int(math.ceil(fraction * len(ordered))) - 1)]
 
 
-def _qualify_m3_refinement(
-    gmsh, device_ir: dict[str, Any], nodes: list[dict[str, Any]],
-    triangles: list[dict[str, Any]], field_dag: dict[str, Any],
-) -> dict[str, Any]:
-    coordinates = {node["vela_id"]: (float(node["x"]), float(node["y"]))
-                   for node in nodes}
-    edges = {
-        tuple(sorted((triangle["node_ids"][index],
-                      triangle["node_ids"][(index + 1) % 3])))
-        for triangle in triangles for index in range(3)
-    }
+def _placement_quality(device_ir, coordinates, triangles):
+    """Use the same midpoint ownership and per-axis P95 for remeshing and acceptance."""
+    edges = {tuple(sorted((t[i], t[(i + 1) % 3]))) for t in triangles for i in range(3)}
+    marked = set()
     control = device_ir["mesh_control"]
     sizes = {item["name"]: item for item in control["refinement_sizes"]}
     windows = {item["name"]: item for item in control["windows"]}
@@ -1239,25 +1232,30 @@ def _qualify_m3_refinement(
     failures = []
     for placement in control["refinement_placements"]:
         size = sizes[placement["refinement"]]
-        selected = []
+        selected = {}
         for first, second in edges:
             a, b = coordinates[first], coordinates[second]
             midpoint = (0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]))
             if _placement_active_at(
                     device_ir, placement, size, windows, midpoint[0], midpoint[1],
                     owner_at=owner_at):
-                selected.append((abs(a[0] - b[0]), abs(a[1] - b[1])))
+                selected[first, second] = (abs(a[0] - b[0]), abs(a[1] - b[1]))
         if not selected:
             if placement['target_kind']=='region' and any(b['region']==placement['target'] and b.get('removed') for b in device_ir['geometry']['bodies']):
                 reports.append({'name':placement['name'],'active':False,'reason':'region removed before meshing'})
                 continue
             failures.append(f"refinement placement {placement['name']} selected no mesh edges")
             continue
-        p95_x = _percentile([value[0] for value in selected], 0.95)
-        p95_y = _percentile([value[1] for value in selected], 0.95)
+        p95_x = _percentile([value[0] for value in selected.values()], 0.95)
+        p95_y = _percentile([value[1] for value in selected.values()], 0.95)
         limit_x, limit_y = float(size["max_x"]), float(size["max_y"])
-        passed = p95_x <= 1.35 * limit_x and p95_y <= 1.35 * limit_y
+        bound_x, bound_y = 1.35 * limit_x, 1.35 * limit_y
+        passed = p95_x <= bound_x and p95_y <= bound_y
         if not passed:
+            # An isolated long edge is allowed when its direction passes P95.
+            marked.update(edge for edge, (dx, dy) in selected.items()
+                          if (p95_x > bound_x and dx > bound_x) or
+                             (p95_y > bound_y and dy > bound_y))
             failures.append(
                 f"refinement placement {placement['name']} P95 edge components "
                 "exceed the 1.35x BAMG conformance envelope")
@@ -1266,11 +1264,22 @@ def _qualify_m3_refinement(
             "target": placement["target"], "edge_count": len(selected),
             "requested_max_spacing": [limit_x, limit_y],
             "p95_edge_component": [p95_x, p95_y],
-            "max_edge_component": [max(value[0] for value in selected),
-                                   max(value[1] for value in selected)],
+            "max_edge_component": [max(value[0] for value in selected.values()),
+                                   max(value[1] for value in selected.values())],
             "min_spacing_stop_target": [size.get("min_x"), size.get("min_y")],
             "passed": passed,
         })
+    return reports, failures, marked
+
+
+def _qualify_m3_refinement(
+    gmsh, device_ir: dict[str, Any], nodes: list[dict[str, Any]],
+    triangles: list[dict[str, Any]], field_dag: dict[str, Any],
+) -> dict[str, Any]:
+    coordinates = {node["vela_id"]: (float(node["x"]), float(node["y"]))
+                   for node in nodes}
+    reports, failures, _ = _placement_quality(
+        device_ir, coordinates, (t["node_ids"] for t in triangles))
     interface_reports = []
     for node in field_dag["nodes"]:
         if not node["id"].startswith("maxlenint:") or node["kind"] != "MathEvalAniso":
@@ -1844,7 +1853,7 @@ def _build_bundle(gmsh, device_ir: dict[str, Any], mesh_size: float,
             gmsh, device_ir, nodes, triangles, refinement_field_dag)
         if qualification["refinement"]["status"] != "passed":
             raise GmshBackendError(
-                "M3 refinement mesh quality contract failed",
+                "M3 refinement mesh quality contract failed: " + "; ".join(qualification["refinement"]["failures"]),
                 {"stage": "mesh_quality",
                  "refinement": qualification["refinement"]},
             )
