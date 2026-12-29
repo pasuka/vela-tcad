@@ -6,8 +6,8 @@
 
 namespace vela {
 
-/// Optional observations on the calling thread. Only completed LinearSolver
-/// dispatches count, not construction, symbolic analysis or a requested name.
+/// Completed LinearSolver dispatches or native extended-stage RHS solves
+/// on the calling thread. Factorization and requested names do not count.
 class LinearSolveTrace {
 public:
     LinearSolveTrace() : previous_(active_) { active_ = this; }

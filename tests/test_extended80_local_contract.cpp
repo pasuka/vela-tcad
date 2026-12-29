@@ -15,6 +15,7 @@
 #include "vela/equation/ExtendedPopulationDevice.h"
 #include "vela/equation/ExtendedPhuMobPopulation.h"
 #include "vela/solver/ExtendedSparseLu.h"
+#include "vela/solver/LinearSolveTrace.h"
 #include "vela/solver/ExtendedBoltzmannColdStart.h"
 #include "vela/solver/ExtendedFixedBiasNewton.h"
 #include "vela/solver/ContinuityClosureMetric.h"
@@ -1605,6 +1606,30 @@ TEST_CASE("Extended panel scheduling preserves packed products including odd edg
     CHECK(detail::panel::current == nullptr);
 }
 #endif
+
+TEST_CASE("Native extended trace counts successful RHS solves only within its stage", "[extended80][extended_linear]") {
+    ExtendedSparseMatrix a(2, 2);
+    a.setIdentity();
+    const ExtendedVector b = ExtendedVector::Ones(2);
+    LinearSolveTrace outer;
+    REQUIRE(solveExtendedSparseLu(a, b) == b);
+    CHECK(outer.completed.empty());
+    {
+        detail::ExtendedLinearScope stage({false, false});
+        LinearSolveTrace trace;
+        ExtendedSparseLu factors(a);
+        CHECK(trace.completed.empty());
+        REQUIRE_THROWS_AS(factors.solve(ExtendedVector::Zero(1)), std::invalid_argument);
+        CHECK(trace.completed.empty());
+        REQUIRE(factors.solve(b) == b);
+        REQUIRE(factors.solve(-b) == -b);
+        REQUIRE(trace.completed.size() == 1);
+        CHECK(trace.completed.at("sparse_lu") == 2);
+        CHECK(trace.pardisoThreadLimits.empty());
+    }
+    CHECK(LinearSolveTrace::active() == &outer);
+    CHECK(outer.completed.empty());
+}
 
 TEST_CASE("Extended SparseLU dispatch is local to factorization and preserves low bits", "[extended80][extended_linear]") {
     constexpr int size = 193;

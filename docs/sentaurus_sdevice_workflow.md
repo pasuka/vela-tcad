@@ -880,9 +880,11 @@ oneMKL 还需配置 `VELA_MKL_RT_LIBRARY`。显式选择不会在后端不可用
 无需线性求解的阶段仍可返回 `no_dispatch`。
 
 `run_manifest.json` 的 `linear_solver` 记录来源、请求的后端和环境变量。
-`Math { PrintLinearSolver }` 为每个常规执行阶段附上 `linear_solver_report`，
+`Math { PrintLinearSolver }` 为每个执行阶段附上 `linear_solver_report`，
 并在 info 或 debug 日志中输出策略及实际记录。使用 `-PrintLinearSolver` 关闭该输出，
-基础计数仍保留。固定 TrenchGate BV 流程无此报告，会在运行时提示。
+基础计数仍保留。原生 extended80 阶段（含固定 TrenchGate BV 流程）在
+`linear_solve_trace.completed.sparse_lu` 中按成功求解的右端项次数计数，
+包括复用分解后的求解。分解本身、失败的求解和归档校验不计入该值。
 
 #### 多器件后端切换回归
 

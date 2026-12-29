@@ -257,7 +257,8 @@ def run_profile(run, runner, schedule):
         with log.open("w") as handle:
             run.proc = subprocess.Popen([*runner, "--config", path.name], cwd=work, stdout=handle,
                                         stderr=subprocess.STDOUT,
-                                        env=dict(os.environ, VELA_LINEAR_SOLVER="sparse_lu"))
+                                        env=dict(os.environ, VELA_LINEAR_SOLVER="sparse_lu",
+                                                 VELA_TRACE_LINEAR_SOLVES="1"))
             while run.proc.poll() is None:
                 if run.interrupted:
                     run._stop_child()
@@ -282,6 +283,7 @@ def run_profile(run, runner, schedule):
         run.manifest["stages"].append(dict(index=i, deck=path.name, runner_exit_code=0,
             accepted_points=result["accepted_points"], reported_arithmetic_precision="extended80",
             accepted_extended80_state=state))
+        run._record_linear_trace(run.manifest["stages"][-1], result.get("linear_solve_trace"))
         if run.ir["math"].get("wall_clock"):
             run.manifest["stages"][-1]["wall_time_s"] = elapsed
             run.log("STAGE", f"Stage {i} wall_time_s={elapsed}")

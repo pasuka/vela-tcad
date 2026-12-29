@@ -511,8 +511,6 @@ class DeviceRun:
                 if self.options.initial_only or self.options.tdr_format or self.finite_metal_layout:
                     raise RunError("E407", "TrenchGate BV requires all stages, ideal contacts and VTU output")
                 run_profile(self, wide, self.options.trenchgate_nmos_bv.resolve(strict=True))
-                if self.ir["math"].get("print_linear_solver"):
-                    self.log("WARNING", "PrintLinearSolver unavailable for the fixed TrenchGate BV profile")
             else:
                 if runner is None:
                     self.manifest["arithmetic"]["capability_check"] = "failed"
@@ -564,15 +562,7 @@ class DeviceRun:
                                "input_stage": self.result.input_stages.get(index),
                                "requested_arithmetic_precision": precision,
                                "reported_arithmetic_precision": reported_precision}
-                    runtime["linear_solve_trace"] = solve_observation(
-                        trace, self.manifest["arithmetic"]["linear_solver_override"])
-                    observation = runtime["linear_solve_trace"]
-                    if self.ir["math"].get("print_linear_solver"):
-                        report = {"stage": index, "selection": self.manifest["linear_solver"],
-                                  "observation": observation}
-                        runtime["linear_solver_report"] = report
-                        level = "WARNING" if observation["status"] == "unreported" else "INFO"
-                        self.log(level, "PrintLinearSolver " + json.dumps(report, sort_keys=True))
+                    self._record_linear_trace(runtime, trace)
                     if self.ir["math"].get("wall_clock"):
                         runtime["wall_time_s"] = elapsed
                     if records:
@@ -603,7 +593,7 @@ class DeviceRun:
                     if status not in (0, 1):
                         raise RunError("E503", f"Solver terminated abnormally (exit code {status})", stderr=stderr)
                     if (status == 0 and self.manifest["linear_solver"]["source"] in ("cli", "cmd")
-                            and observation["status"] in ("override_not_observed", "unreported")):
+                            and runtime["linear_solve_trace"]["status"] in ("override_not_observed", "unreported")):
                         raise RunError("E503", "Explicit linear solver selection could not be verified", stderr=stderr)
                     if index == 0 and (status != 0 or not records):
                         raise RunError("E501", "Equilibrium stage failed", stderr=stderr)
@@ -940,6 +930,16 @@ class DeviceRun:
                                              for s in self.result.stage_plan["stages"]]
         for decision in self.result.decisions:
             self.log("DECISION", json.dumps(decision))
+
+    def _record_linear_trace(self, runtime, trace):
+        observation = solve_observation(trace, self.manifest["arithmetic"]["linear_solver_override"])
+        runtime["linear_solve_trace"] = observation
+        if self.ir["math"].get("print_linear_solver"):
+            report = {"stage": runtime["index"], "selection": self.manifest["linear_solver"],
+                      "observation": observation}
+            runtime["linear_solver_report"] = report
+            level = "WARNING" if observation["status"] == "unreported" else "INFO"
+            self.log(level, "PrintLinearSolver " + json.dumps(report, sort_keys=True))
 
     def _execute(self, index, runner):
         stage = self.result.stage_plan["stages"][index]

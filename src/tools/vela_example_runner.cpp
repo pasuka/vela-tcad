@@ -4896,6 +4896,14 @@ int main(int argc, char** argv)
         cfg = vela::canonicalizeDeck(cfg);
         if (linearSample && cfg.value("simulation_type", "") != "dc_sweep")
             throw std::invalid_argument("--sample-linear-system requires an explicit dc_sweep deck");
+        std::optional<vela::LinearSolveTrace> linearTrace;
+        const auto publishLinearTrace = [&](nlohmann::json& summary) {
+            if (linearTrace) {
+                summary["linear_solve_trace"] = {
+                    {"completed", linearTrace->completed},
+                    {"pardiso_thread_limits", linearTrace->pardisoThreadLimits}};
+            }
+        };
 #if defined(VELA_ARITHMETIC_EXTENDED80) && defined(VELA_ENABLE_HDF5_STATE)
         if (const auto solver = cfg.find("solver"); solver != cfg.end() &&
             solver->value("require_end_to_end_precision", false) &&
@@ -4905,6 +4913,8 @@ int main(int argc, char** argv)
              isExtendedTrenchProfile(solver->value("extended80_stage_profile", "")) ||
              solver->value("extended80_stage_profile", "") == extendedStiBvProfile)) {
             auto runtime = vela::RuntimeLogSession::fromConfig(cfg, configFile, "dc_sweep");
+            if (std::getenv("VELA_TRACE_LINEAR_SOLVES"))
+                linearTrace.emplace();
             const char* profileFlag = std::getenv("VELA_PROFILE_EXTENDED_SLOT");
             const bool profileSlot = profileFlag && std::string_view(profileFlag) == "1";
             const auto cfgPath = std::filesystem::path(configFile);
@@ -4922,6 +4932,7 @@ int main(int argc, char** argv)
             const auto converged = result.at("converged").get<bool>();
             runtime.finish(converged, result.at("accepted_points").get<std::size_t>(), converged ? 0 : 1);
             if (linearSample) throw std::runtime_error("No eligible extended linear system");
+            publishLinearTrace(result);
             std::cout << result.dump() << '\n';
             return converged ? 0 : 1;
         }
@@ -4931,7 +4942,6 @@ int main(int argc, char** argv)
             throw std::invalid_argument("coupled_rhs_growth requires the extended80 SLOT series-resistor stage");
         validateArithmeticPrecision(cfg);
         const std::string type = cfg.value("simulation_type", cfg.contains("sweep") ? "dc_sweep" : "poisson");
-        std::optional<vela::LinearSolveTrace> linearTrace;
         if (type == "dc_sweep" && std::getenv("VELA_TRACE_LINEAR_SOLVES"))
             linearTrace.emplace();
         std::optional<vela::RuntimeLogSession> runnerLogSession;
@@ -5067,11 +5077,7 @@ int main(int argc, char** argv)
         const bool converged = status.value("converged", false);
         if (runnerLogSession.has_value() && runnerLogSession->active())
             runnerLogSession->finish(converged);
-        if (linearTrace) {
-            status["linear_solve_trace"] = {
-                {"completed", linearTrace->completed},
-                {"pardiso_thread_limits", linearTrace->pardisoThreadLimits}};
-        }
+        publishLinearTrace(status);
         std::cout << status.dump() << '\n';
         return converged ? 0 : 1;
     } catch (const vela::LinearSystemSample::Complete&) {

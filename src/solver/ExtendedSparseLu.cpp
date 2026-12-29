@@ -1,4 +1,5 @@
 #include "vela/solver/ExtendedSparseLu.h"
+#include "vela/solver/LinearSolveTrace.h"
 #include "vela/solver/LinearSystemSample.h"
 #include "vela/core/PerformanceProfiler.h"
 
@@ -87,6 +88,10 @@ ExtendedVector ExtendedSparseLu::solve(const ExtendedVector& rhs) const
         throw std::runtime_error("Extended SparseLU solve failed or produced a nonfinite solution");
     if (auto* sample = LinearSystemSample::matching(rhs.size()); sample && impl_->sample)
         sample->record(*impl_->sample, rhs, direction);
+    // Promoted double solves already count at LinearSolver::solve. Only the
+    // native stage owns these dispatches, including repeated RHS solves.
+    if (auto* trace = LinearSolveTrace::active(); trace && detail::ExtendedLinearScope::current)
+        ++trace->completed["sparse_lu"];
     return direction;
 }
 

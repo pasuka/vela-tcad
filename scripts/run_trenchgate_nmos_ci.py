@@ -49,6 +49,10 @@ def simulate(case, data, launcher, directory):
     if bv:
         require(all(step["reported_arithmetic_precision"] == "extended80"
                     for step in manifest["stages"]), "Expected extended80 stages")
+        traces = [step["linear_solve_trace"] for step in manifest["stages"]]
+        require(all(t["status"] in ("matches_override", "no_dispatch") for t in traces)
+                and any(t["completed"].get("sparse_lu", 0) > 0 for t in traces),
+                "Missing or unexpected extended80 SparseLU trace")
         deck = json.loads((work / "out.json").read_text())
     else:
         for index in range(expected):
