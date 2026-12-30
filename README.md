@@ -252,17 +252,36 @@ Use `python` instead of `python3` if the UCRT64 shell does not provide a
 Run the full suite:
 
 ```bash
-ctest --preset windows-ucrt64-debug
+ctest --preset windows-ucrt64-debug --parallel 2 --no-tests=error
 ```
 
-Useful focused groups:
+Use the matching preset for other build configurations. On CTest 3.29 and later,
+a test preset with `execution.jobs: 0` permits unbounded test parallelism
+outside job-server integration. An explicit `--parallel 2` is a conservative
+cap on simultaneous tests, not on threads inside each solver.
+
+Useful focused groups (use the build directory for the selected configuration).
+Use `-N` to verify the intended selection, including all three smoke-test names:
 
 ```bash
-ctest --preset windows-ucrt64-poisson
-ctest --test-dir build --output-on-failure -R "dd|newton|dc_sweep"
-ctest --test-dir build --output-on-failure -R reference_tcad_regression
-ctest --test-dir build --output-on-failure -R import
+ctest --preset windows-ucrt64-poisson --parallel 2 --no-tests=error
+# DD and DC sweep tagged wrappers plus the Newton trend guard:
+ctest --test-dir build --output-on-failure --no-tests=error -R "^(dd|newton_trend_stop|dc_sweep)$"
+ctest --test-dir build --output-on-failure --no-tests=error -R "^reference_tcad_regression$"
+ctest --test-dir build --output-on-failure --no-tests=error -R "^sentaurus_import_tools$"
 ```
+
+For the optional Ogawa TDR import and round-trip checks, first list the
+selected tests and verify all three names appear before running them:
+
+```bash
+ctest --test-dir build -N -R "^(sdevice_ogawa_tdr|sdevice_tdr_format_solves|sdevice_dfise_tdr_roundtrip)$"
+ctest --test-dir build --output-on-failure --no-tests=error -R "^(sdevice_ogawa_tdr|sdevice_tdr_format_solves|sdevice_dfise_tdr_roundtrip)$"
+```
+
+These three checks require the configured Ogawa TDR capability (HDF5 and
+Zstandard development libraries). A partial or empty selection is not
+evidence that all three tests ran.
 
 Named CTest targets exposed by `CMakeLists.txt`:
 
@@ -277,10 +296,11 @@ Named CTest targets exposed by `CMakeLists.txt`:
 | `schottky` | Yes | Schottky contact prototype checks |
 | `interface` | Yes | Interface charge checks |
 | `reference_tcad_regression` | Yes | Reference TCAD conversion/comparison tools |
-| `import_tools` | Yes | Python-level import-tool checks |
+| `sentaurus_import_tools` | Yes | Python-level import-tool checks |
 | `python_api` | Conditional | Present when `VELA_ENABLE_PYTHON=ON` |
-| `import_tdr` | Conditional | Present when HDF5 target is found |
-| `import_sample_integration` | Conditional | Present when HDF5 target is found |
+| `sdevice_ogawa_tdr` | Conditional | Present when `VELA_HAS_OGAWA_TDR` is enabled |
+| `sdevice_tdr_format_solves` | Conditional | Present when `VELA_HAS_OGAWA_TDR` is enabled |
+| `sdevice_dfise_tdr_roundtrip` | Conditional | Present when `VELA_HAS_OGAWA_TDR` is enabled |
 
 The `reference_tcad_regression` target verifies the neutral CSV conversion and
 comparison tools used by checked-in cross-TCAD fixtures.

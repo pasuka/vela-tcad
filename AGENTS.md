@@ -118,14 +118,17 @@ Choose checks based on the changed behavior and complete required checks:
 Useful Windows test commands, after configuring and building the matching preset:
 
 ```powershell
-ctest --preset windows-ucrt64-poisson
-ctest --preset windows-ucrt64-debug -R pn2d_config_templates
-ctest --preset windows-ucrt64-debug-python -R python_api
+ctest --preset windows-ucrt64-poisson --parallel 2 --no-tests=error
+ctest --preset windows-ucrt64-debug --parallel 2 --no-tests=error -R "^pn2d_config_templates$"
+ctest --preset windows-ucrt64-debug-python --parallel 2 --no-tests=error -R "^python_api$"
 ```
 
-Run `ctest --preset windows-ucrt64-debug` for the full Debug suite, or use the
-matching Python/Release test preset. Outside the preset workflow, use
-`ctest --test-dir <build-directory> --output-on-failure` with an appropriate
+Run `ctest --preset windows-ucrt64-debug --parallel 2 --no-tests=error` for the
+full Debug suite, or use the matching Python/Release test preset with an explicit
+test-process cap. CTest 3.29+ interprets preset `execution.jobs: 0` as unbounded
+outside job-server integration; the CLI cap does not control solver threads.
+Outside the preset workflow, use
+`ctest --test-dir <build-directory> --output-on-failure --no-tests=error` with an appropriate
 `-R` filter. Verify that a filter selected the intended tests; zero selected
 tests is not a passing validation.
 
