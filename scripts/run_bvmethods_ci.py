@@ -92,7 +92,40 @@ def curve(path):
     return [tuple(finite(row[k]) for k in CURVE_COLUMNS) for row in csv_rows(path)]
 
 
-def qualify(run, published):
+def continuity_summary(checks, left):
+    """Report both diagnostics independently of the curve and electrical gates."""
+    failed_rows, failed_global = set(), set()
+    for i, d in enumerate(checks):
+        detail = d['continuity']
+        for gate in ('carrier_row', 'global_continuity'):
+            mode = d[gate + '_effective']
+            if mode not in ('off', 'report', 'enforce') or d[gate + '_enforced'] is not (mode == 'enforce'):
+                raise ValueError(f'Inconsistent {gate} enforcement at point {i + 1}')
+        if d['global_continuity_satisfied'] != (detail['electron_satisfied'] and detail['hole_satisfied']):
+            raise ValueError(f'Inconsistent carrier closure flags at point {i + 1}')
+        if d['carrier_row_satisfied'] != (detail['blocking_violations'] == 0):
+            raise ValueError(f'Inconsistent blocking carrier rows at point {i + 1}')
+        if not d['carrier_row_satisfied']:
+            failed_rows.add(i)
+        if not d['global_continuity_satisfied']:
+            failed_global.add(i)
+        if (i in failed_rows and d['carrier_row_enforced']) or (
+                i in failed_global and d['global_continuity_enforced']):
+            raise ValueError(f'Accepted point {i + 1} violates enforced continuity')
+    bracket = [left, left + 1]
+    return dict(carrier_report_failures=len(failed_rows),
+                continuity_report_failures=len(failed_global),
+                both_report_failures=len(failed_rows & failed_global),
+                electron_closure_failures=sum(not d['continuity']['electron_satisfied'] for d in checks),
+                hole_closure_failures=sum(not d['continuity']['hole_satisfied'] for d in checks),
+                BV_bracket_points=[i + 1 for i in bracket],
+                BV_bracket_continuity_satisfied=all(
+                    checks[i]['carrier_row_effective'] != 'off' and
+                    checks[i]['global_continuity_effective'] != 'off' and
+                    i not in failed_rows and i not in failed_global for i in bracket))
+
+
+def qualify(run, published, *, accepted_csv=None):
     status = read_json(run / 'run_manifest.json')
     stages = status['stages']
     plan = read_json(run / 'stage_plan.json')['stages']
@@ -111,7 +144,8 @@ def qualify(run, published):
     if (len(mesh['nodes']) != geometry['nodes'] or len(mesh['triangles']) != geometry['triangles']
             or {c['name']: len(c['edge_node_ids']) for c in mesh['contacts']} != geometry['contact_edges']):
         raise ValueError('Imported BVMethods mesh does not match the qualified topology')
-    rows = csv_rows(run / plan[-1]['csv'])
+    scan_csv = run / plan[-1]['csv']
+    rows = csv_rows(scan_csv)
     if len(rows) != stages[-1]['accepted_points']:
         raise ValueError('Sweep CSV and manifest accepted counts differ')
     if any(row['converged'] not in ('1', 'true') for row in rows):
@@ -128,14 +162,18 @@ def qualify(run, published):
     if abs(points[-1][2]) < stop or any(abs(p[2]) >= stop for p in points[:-1]):
         raise ValueError('Drain current did not stop the sweep at the first qualified crossing')
     threshold = 1e-4
-    bracket = next(((a, b) for a, b in zip(points, points[1:]) if abs(a[2]) < threshold <= abs(b[2])), None)
-    if bracket is None:
+    left = next((i for i, (a, b) in enumerate(zip(points, points[1:]))
+                 if abs(a[2]) < threshold <= abs(b[2])), None)
+    if left is None:
         raise ValueError('No accepted points bracket the BV measurement current')
-    a, b = bracket
+    a, b = points[left:left + 2]
     bv = a[1] + (b[1] - a[1]) * (threshold - abs(a[2])) / (abs(b[2]) - abs(a[2]))
     bv_error = abs(bv / reference['existing_BV_acceptance_anchor_V'] - 1)
 
     checks = [json.loads(row['validation_diagnostics']) for row in rows]
+    if accepted_csv is not None:
+        shutil.copyfile(scan_csv, accepted_csv)
+    continuity = continuity_summary(checks, left)
     load_failures = sum(not d['actual_load_line_satisfied'] for d in checks)
     kcl_failures = sum(not d['terminal_kcl_satisfied'] for d in checks)
     nonfinite = sum(not d['physical_residuals_finite'] for d in checks)
@@ -170,8 +208,7 @@ def qualify(run, published):
                 native_curve_worst_relative_error_with_floor=worst_curve_error,
                 native_curve_worst_outer_voltage_V=worst_curve_voltage, load_failures=load_failures,
                 kcl_failures=kcl_failures, nonfinite_points=nonfinite, stopping_failures=stopping_failures,
-                carrier_report_failures=sum(not d['carrier_row_satisfied'] for d in checks),
-                continuity_report_failures=sum(not d['global_continuity_satisfied'] for d in checks))
+                **continuity)
 
 
 NUMERICAL_CONTROLS = {
@@ -214,7 +251,7 @@ def run_case(output, launcher, numerical_control=None, *, tdr_format=None):
                 command.extend(('--tdr-format', tdr_format))
             with (output / 'full-bv.log').open('w', encoding='utf-8') as log:
                 subprocess.run(command, cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
-            report = qualify(run, work / 'n5_des.plt')
+            report = qualify(run, work / 'n5_des.plt', accepted_csv=output / 'full-bv-accepted.csv')
             if tdr_format:
                 report['tdr_output'] = require_final_tdr(read_json(run / 'run_manifest.json'),
                                                         output / 'full-bv.tdr')

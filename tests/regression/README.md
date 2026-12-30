@@ -356,6 +356,13 @@ with a 1e-12 A/um denominator floor. BV uses the first 1e-4 A/um
 crossing and a 0.5% tolerance against the qualified 6.673833 V anchor.
 Reports, including the effective stage configurations, are written to
 `<build>/bvmethods-reports/`.
+The full scan retains the accepted sweep rows and their physical diagnostics
+in `full-bv-accepted.csv`. In `full-bv.json`, `both_report_failures` counts
+points failing both row and global checks. `BV_bracket_points` gives the two
+one-based row numbers used for interpolation. `BV_bracket_continuity_satisfied`
+requires both checks to be active and satisfied at both points. Report-only
+violations remain visible even if the curve passes. An accepted point that
+violates an enforced gate or has contradictory diagnostic flags fails the test.
 
 The shared fixture also supplies `bvmethods_ci_ABA_poisson`,
 `bvmethods_ci_ABA_coupled`, and `bvmethods_ci_voltage2current`. The versioned

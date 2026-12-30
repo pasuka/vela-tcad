@@ -9,6 +9,38 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 class BVMethodsCmdProfileTests(unittest.TestCase):
+    def test_continuity_report_separates_overlap_enforcement_and_bv_bracket(self):
+        from run_bvmethods_ci import continuity_summary
+
+        def point(row_ok=True, electron_ok=True, hole_ok=True):
+            return dict(carrier_row_effective="report", global_continuity_effective="report",
+                        carrier_row_enforced=False, global_continuity_enforced=False,
+                        carrier_row_satisfied=row_ok, global_continuity_satisfied=electron_ok and hole_ok,
+                        continuity=dict(blocking_violations=int(not row_ok),
+                                        electron_satisfied=electron_ok, hole_satisfied=hole_ok))
+
+        points = [point(False, False), point(False), point(hole_ok=False), point(), point()]
+        report = continuity_summary(points, 3)
+        self.assertEqual(report['both_report_failures'], 1)
+        self.assertEqual(report['carrier_report_failures'], 2)
+        self.assertEqual(report['continuity_report_failures'], 2)
+        self.assertEqual(report['electron_closure_failures'], 1)
+        self.assertEqual(report['hole_closure_failures'], 1)
+        self.assertEqual(report['BV_bracket_points'], [4, 5])
+        self.assertTrue(report['BV_bracket_continuity_satisfied'])
+        self.assertFalse(continuity_summary(points, 2)['BV_bracket_continuity_satisfied'])
+        points[-1]['carrier_row_effective'] = 'off'
+        self.assertFalse(continuity_summary(points, 3)['BV_bracket_continuity_satisfied'])
+        for gate in ('carrier_row', 'global_continuity'):
+            enforced, effective = gate + '_enforced', gate + '_effective'
+            with self.subTest(gate=gate), self.assertRaisesRegex(ValueError, 'violates enforced continuity'):
+                continuity_summary([{**points[0], enforced: True, effective: 'enforce'}, point()], 0)
+            for invalid in ({enforced: True}, {effective: 'enforce'}, {effective: 'unknown'}):
+                with self.subTest(gate=gate, invalid=invalid), self.assertRaisesRegex(ValueError, 'enforcement'):
+                    continuity_summary([{**point(), **invalid}, point()], 0)
+        with self.assertRaisesRegex(ValueError, 'closure flags'):
+            continuity_summary([{**points[0], 'global_continuity_satisfied': True}, point()], 0)
+
     def test_integral_statistics_is_explicit_and_requires_the_tri3_profile(self):
         from scripts.vela_sdevice import schema_validator as validator
         from pathlib import Path

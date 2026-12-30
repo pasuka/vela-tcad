@@ -8,6 +8,8 @@ namespace vela::detail { struct SgEdgeCurrentAvalancheSourceRecord; }
 
 namespace vela::sweep_detail {
 
+nlohmann::json continuityDiagnostics(const NewtonStateConvergenceEvaluation& evaluation);
+
 struct SweepRecombinationDiagnostics {
     Real maxAbsRate_m3_per_s = 0.0;
     Real meanAbsRate_m3_per_s = 0.0;

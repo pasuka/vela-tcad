@@ -898,6 +898,9 @@ struct ApproximateNativeRhsScales;
 
 class NewtonSolver {
 public:
+    // The sequential load-line callbacks must all see the same QF origins.
+    void enableBvQfContinuation(const DDSolution& seed);
+    void recenterBvQfContinuation(VectorXd& accepted, VectorXd* previous);
     NewtonSolver(const DeviceMesh& mesh,
                  const MaterialDatabase& matdb,
                  const DopingModel& doping,
@@ -1127,6 +1130,7 @@ private:
     std::unordered_map<std::string, Real> contactBiases_;
     ContactSpecsMap contactSpecs_;
     NewtonConfig cfg_;
+    std::shared_ptr<CoupledDDAssembler> bvQfContinuation_;
     mutable std::weak_ptr<CoupledDDAssembler> bvMethodsTerminalAssembler_;
     std::vector<RegionFixedChargeSpec> fixedCharges_;
     std::vector<InterfaceSheetChargeSpec> sheetCharges_;

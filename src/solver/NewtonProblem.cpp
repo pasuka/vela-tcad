@@ -349,6 +349,8 @@ void NewtonSolver::configureAssemblerNumerics(
         cfg_.legacyTransportJacobianStep, cfg_.legacyAvalancheJacobianStep);
     if (cfg_.quasiFermiReference == "none")
         return;
+    if (assembler.usesBvMethodsOperator())
+        throw std::invalid_argument("BVMethods does not support contact-based QF references");
 
     Real electronReference = 0.0;
     Real holeReference = 0.0;
@@ -741,6 +743,8 @@ CoupledDDBoundaryConditions NewtonSolver::buildBoundaryConditions(
                 setSplitBoundaryTarget(bcs,2,nid,0.,hpBias,potentialScale,VbiasLow);
                 continue;
             }
+            if (bvQfContinuation_)
+                bcs.ohmicBias.emplace(nid, Vbias);
             if (cfg_.compensatedPopulationState ||
                 cfg_.electronQuantumPotential.couplingMode == "monolithic_box") {
                 bcs.ohmicPopulation.emplace(nid, std::array<Real,3>{psiBuiltIn, equilibrium.n, equilibrium.p});
@@ -842,7 +846,7 @@ DDSolution NewtonSolver::makeSolution(const CoupledDDAssembler& assembler,
         sol.electronQfReference.resize(0);sol.holeQfReference.resize(0);
     }
     sol.iters = iters;
-    if(assembler.usesExtendedPoissonResidual()) {
+    if(assembler.usesExtendedPoissonResidual() || bvQfContinuation_) {
         sol.packedState=x;
         sol.packedPotentialScale_V=potentialScale;
     }

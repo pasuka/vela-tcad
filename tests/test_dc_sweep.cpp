@@ -7570,6 +7570,27 @@ TEST_CASE("DCSweep: extended circuit refinement requires explicit direct borderi
         Catch::Matchers::ContainsSubstring("coupled_extended_precision_fallback requires direct_bordered"));
 }
 
+TEST_CASE("DCSweep: QF recentering requires an active coupled circuit",
+          "[dc_sweep][external_circuit][qf_continuation]") {
+    const auto dir = makeUniqueSweepDir();
+    const ScopedDirectoryCleanup cleanup{dir};
+    std::filesystem::create_directories(dir);
+    const auto meshPath = writePNMeshMicrometers(dir);
+    for (const bool enabled : {false, true}) {
+        CAPTURE(enabled);
+        const auto cfgPath = writeUnitScalingSweepConfig(dir, meshPath, dir / "iv.csv", {
+            {"start", 0.0}, {"stop", 0.0}, {"step", 0.1},
+            {"external_circuit", {
+                {"enabled", enabled}, {"solver", enabled ? "nested_scalar" : "coupled_newton"},
+                {"resistance_ohm_um", 1.0e3}, {"coupled_qf_recenter", true}
+            }}
+        }, {{"method", "newton"}});
+        DCSweep sweep;
+        REQUIRE_THROWS_WITH(sweep.runWithResult(cfgPath.string()),
+            Catch::Matchers::ContainsSubstring("coupled_qf_recenter requires an enabled coupled_newton circuit"));
+    }
+}
+
 TEST_CASE("DCSweep: retaining contact potentials requires direct coupled load-line solves",
           "[dc_sweep][external_circuit][preserve_contact_potential]") {
     const auto dir = makeUniqueSweepDir();

@@ -10,17 +10,22 @@ namespace vela {
 /// equivalent defect calculation for the PARDISO bordered path.
 class PopulationCoordinateNewton {
 public:
+    // An outer physical audit may request another Newton step at this bias.
+    // It still owns final acceptance, including the last iteration.
+    using ContinuityCorrection = std::function<bool(const ArclengthState&)>;
+
     PopulationCoordinateNewton(ArclengthSystem system,
         CoupledLoadLineNewton::CurrentFunctional current,CoupledLoadLineConfig config,
         ArclengthScalarFunctional port={},DensityUpdateErrorEvaluator metric={},
         PrimaryVariableScales references={},bool unit=false,bool approximateNativeStop=false,
         ApproximateNativeRhsScales mapping={},
         std::optional<ArithmeticReal> decimalResistance_ohm_um=std::nullopt,
-        PopulationRhsConvergence controls={})
+        PopulationRhsConvergence controls={}, ContinuityCorrection needsContinuityCorrection={})
         :system_(std::move(system)),port_(std::move(port)),config_(std::move(config)),
          metric_(std::move(metric)),references_(std::move(references)),unit_(unit),
          approximateNativeStop_(approximateNativeStop),mapping_(mapping),
-         decimalResistance_ohm_um_(decimalResistance_ohm_um),controls_(controls)
+         decimalResistance_ohm_um_(decimalResistance_ohm_um),controls_(controls),
+         needsContinuityCorrection_(std::move(needsContinuityCorrection))
     {
         if (decimalResistance_ohm_um_ &&
             (!std::isfinite(*decimalResistance_ohm_um_) || *decimalResistance_ohm_um_ <= 0))
@@ -104,6 +109,15 @@ public:
             }
         };
         auto physicalSystem = system_;
+        // The standard stop (including quasi-Fermi coordinates) uses the
+        // system gate. Only native_approx has a separate stopping rule below.
+        if (!approximateNativeStop_ && needsContinuityCorrection_) {
+            physicalSystem.convergenceSatisfied =
+                [this, prior=system_.convergenceSatisfied](const VectorXd& x, Real bias) {
+                    return (!prior || prior(x, bias)) &&
+                           !needsContinuityCorrection_(ArclengthState{x, bias});
+                };
+        }
         if (unit_) {
             physicalSystem.jacobian = [&](const VectorXd& x, Real bias) {
                 atAssemblyState(x, bias);
@@ -202,6 +216,13 @@ public:
             lastRhs=mapped;
             lastError=error;
             result.failureReason=decision.failure;
+            const bool loadAccepted = !config.enforceLoadLineConvergence ||
+                std::abs(result.loadLineResidual_V) <= config.loadLineTolerance_V;
+            const bool canContinue = result.iterations < config.maxIterations;
+            // Never save an unqualified fallback or replace a qualified one
+            // with a lower RHS that violates the independent continuity gates.
+            const bool needsCorrection = needsContinuityCorrection_ && !decision.reason.empty() &&
+                loadAccepted && (canContinue || fallback) && needsContinuityCorrection_(physical);
             if(fallback) {
                 candidate.stop=decision.reason;
                 candidate.mappedRhs=mapped;
@@ -209,13 +230,13 @@ public:
                 candidate.updateRms=error;
                 // Limit the optional correction to one step and retain a qualified state.
                 if(decision.reason.empty() || !(mapped<fallback->trace.back().mappedRhsNorm) ||
-                   (config.enforceLoadLineConvergence && std::abs(result.loadLineResidual_V)>config.loadLineTolerance_V))
+                   !loadAccepted || needsCorrection)
                     result.failureReason="optional_rhs_correction_rejected";
                 return decision.reason;
             }
+            if (needsCorrection) return std::string{};
             if(controls_.checkAfterUpdate && decision.reason=="native_approx_update" &&
-               result.iterations<config.maxIterations &&
-               (!config.enforceLoadLineConvergence || std::abs(result.loadLineResidual_V)<=config.loadLineTolerance_V)) {
+               canContinue && loadAccepted) {
                 fallback=result;
                 fallback->converged=true;
                 fallback->convergenceReason=decision.reason;
@@ -289,6 +310,7 @@ private:
     ApproximateNativeRhsScales mapping_;
     std::optional<ArithmeticReal> decimalResistance_ohm_um_;
     PopulationRhsConvergence controls_;
+    ContinuityCorrection needsContinuityCorrection_;
 };
 
 } // namespace vela

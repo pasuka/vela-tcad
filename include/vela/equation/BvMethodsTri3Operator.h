@@ -26,6 +26,25 @@ namespace vela::detail {
 struct BvMethodsQfState {
  VectorXd psi,phin,phip,n,p;
  bool populationCoordinates=false;
+ VectorXd phinLow, phipLow;
+
+ // Both field reconstruction and SG depend only on differences. Pick the
+ // median vertex as a constant local origin so the edge not touching it
+ // subtracts opposite signs, even if the other two vertices are nearly tied.
+ template<class Nodes>
+ double localQf(const Nodes& nodes, int k, bool electron) const {
+    const auto& high = electron ? phin : phip;
+    const auto& low = electron ? phinLow : phipLow;
+    const auto i = nodes[k];
+    if (!low.size()) return high[i];
+    auto a = nodes[0], b = nodes[1], c = nodes[2];
+    const auto less = [&](auto u, auto v) {
+        return high[u] < high[v] || (high[u] == high[v] && low[u] < low[v]);
+    };
+    if (less(b,a)) std::swap(a,b);
+    if (less(c,b)) b = less(c,a) ? a : c;
+    return (high[i] - high[b]) + (low[i] - low[b]);
+ }
 };
 struct BvMethodsTri3Context {
  const DeviceMesh& mesh;
@@ -237,7 +256,7 @@ public:
     for(int k=0;k<3;++k) {
      const auto i=a.nodes[k];
      const auto& node=nodes[i];
-     psi[k]=state.psi[i];fn[k]=state.phin[i];fp[k]=state.phip[i];
+     psi[k]=state.psi[i];fn[k]=state.localQf(a.nodes,k,true);fp[k]=state.localQf(a.nodes,k,false);
      ns[k]=node.n;ps[k]=node.p;
      tn[k]=dc*node.tangentN;
      tp[k]=dc*node.tangentP;
@@ -305,7 +324,7 @@ public:
     ++out.fallbackCells;
    }
    std::array<AvJet,3> psi,fn,fp,ns,ps;
-   for(int k=0;k<3;++k){auto i=a.nodes[k];psi[k]=AvJet::variable(state.psi[i],k);fn[k]=AvJet::variable(state.phin[i],3+k);fp[k]=AvJet::variable(state.phip[i],6+k);
+   for(int k=0;k<3;++k){auto i=a.nodes[k];psi[k]=AvJet::variable(state.psi[i],k);fn[k]=AvJet::variable(state.localQf(a.nodes,k,true),3+k);fp[k]=AvJet::variable(state.localQf(a.nodes,k,false),6+k);
     const auto& node=nodes[i];ns[k]=AvJet(node.n);ps[k]=AvJet(node.p);
     const double dn=node.dn,dp=node.dp;
     ns[k].derivative[k]=dn;ns[k].derivative[3+k]=-dn;ps[k].derivative[k]=-dp;ps[k].derivative[6+k]=dp;
@@ -396,7 +415,7 @@ public:
   std::vector<Eigen::Triplet<double>> entries;if(derivatives)entries.reserve(cells_.size()*54);
   const auto nodes=nodeStatistics(state,true,columns);
   for(const auto&a:cells_){std::array<AvJet,3> psi,fn,fp,ns,ps;
-   for(int k=0;k<3;++k){auto i=a.nodes[k];psi[k]=AvJet::variable(state.psi[i],k);fn[k]=AvJet::variable(state.phin[i],3+k);fp[k]=AvJet::variable(state.phip[i],6+k);
+   for(int k=0;k<3;++k){auto i=a.nodes[k];psi[k]=AvJet::variable(state.psi[i],k);fn[k]=AvJet::variable(state.localQf(a.nodes,k,true),3+k);fp[k]=AvJet::variable(state.localQf(a.nodes,k,false),6+k);
     const auto& node=nodes[i];ns[k]=AvJet(node.n);ps[k]=AvJet(node.p);
     const double dn=node.dn,dp=node.dp;
     ns[k].derivative[k]=dn;ns[k].derivative[3+k]=-dn;ps[k].derivative[k]=-dp;ps[k].derivative[6+k]=dp;
@@ -508,7 +527,7 @@ public:
    if(mobilityValues)mobilityValues->emplace_back();
    std::array<double,3> psi,fn,fp;
    for(int k=0;k<3;++k) {
-    const auto i=a.nodes[k];psi[k]=state.psi[i];fn[k]=state.phin[i];fp[k]=state.phip[i];
+    const auto i=a.nodes[k];psi[k]=state.psi[i];fn[k]=state.localQf(a.nodes,k,true);fp[k]=state.localQf(a.nodes,k,false);
    }
    const auto& cell=geo_.highFieldCells[a.id];
    const auto& s=cell.stencil;

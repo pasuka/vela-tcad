@@ -613,6 +613,84 @@ TEST_CASE("BVMethods profile evaluation reuse preserves state and boundary sensi
     REQUIRE(exactValueBits(reused->residual(x,bc))==exactValueBits(fresh->residual(x,bc)));
 }
 
+TEST_CASE("BVMethods referenced QF retains sub-ULP flux and its tangent",
+          "[bvmethods_profile][qf_continuation]") {
+    using namespace vela;
+    ProfileFixture f;
+    f.scaling.stateVariables = "potential_quasi_fermi";
+    auto a = f.assembler();
+    auto x = f.point();
+    x.tail(12).setZero();
+    VectorXd reference = VectorXd::Zero(6);
+    reference.head(4).setConstant(.625);
+    x.head(6) += reference;
+    a->setQuasiFermiReferenceFields(reference, reference);
+    const double step = std::ldexp(1., -58);
+    REQUIRE(.625 + step == .625);
+    const auto J = a->assembleJacobian(x, {});
+    for (int row : {6, 12}) {
+        auto plus = x, minus = x;
+        plus[row] += step;
+        minus[row] -= step;
+        const auto flux = [&](const VectorXd& y) {
+            return a->bvMethodsTransportResidual(y, BvMethodsTransportPurpose::terminalValue);
+        };
+        VectorXd current = flux(plus);
+        REQUIRE(current[row] != 0.);
+        REQUIRE(current.segment(row, 4).sum() == Approx(0.).margin(std::abs(current[row])*1e-13));
+        const VectorXd diff = (a->residual(plus,{}) - a->residual(minus,{}))/(2.*step);
+        REQUIRE(diff[row] == Approx(J.coeff(row,row)).epsilon(2e-8));
+        REQUIRE(flux(x)[row] == 0.);
+    }
+}
+
+TEST_CASE("BVMethods accepted QF frame survives trials, secant translation and restart",
+          "[bvmethods_profile][qf_continuation]") {
+    using namespace vela;
+    ProfileFixture f;
+    NewtonConfig cfg;
+    cfg.coupledOperator = "bvmethods_tri3_qf";
+    cfg.stateVariables = "potential_quasi_fermi";
+    cfg.carrierStatistics = f.statistics;
+    cfg.mobility = f.mobility;
+    cfg.impactIonization = f.avalanche;
+    cfg.contactBoundaryMinorityElectronRelaxation = false;
+    cfg.diagnosticBvMethodsEvaluationReuse = true;
+    NewtonSolver solver(f.mesh,f.materials,f.doping,{{"source",.625},{"drain",.625}},cfg);
+    DDSolution seed;
+    seed.psi = f.point().head(6).array() + .625;
+    seed.phin = seed.phip = VectorXd::Constant(6, .625);
+    seed.phin.tail(2).setZero();
+    seed.phip.tail(2).setZero();
+    solver.enableBvQfContinuation(seed);
+    const auto port = solver.makeArclengthContactCurrentFunctional("source",1.);
+    const auto system = solver.makeArclengthSystem("drain");
+    auto x = solver.packArclengthState(seed);
+    solver.recenterBvQfContinuation(x, nullptr);
+    VectorXd previous = x;
+    x[7] += std::ldexp(1., -55);
+    const auto current = port.value(x,.625);
+    REQUIRE(current != 0.);
+    auto rejected = x;
+    rejected[7] += .01;
+    REQUIRE(port.value(rejected,.625) != current);
+    REQUIRE(port.value(x,.625) == current);
+    const VectorXd before = system.residual(x,.625);
+    solver.recenterBvQfContinuation(x, &previous);
+    REQUIRE(port.value(previous,.625) == 0.);
+    REQUIRE(port.value(x,.625) == Approx(current).epsilon(1e-12));
+    const auto saved = solver.unpackArclengthState(x);
+    REQUIRE(saved.hasConsistentPackedState());
+    NewtonSolver restart(f.mesh,f.materials,f.doping,{{"source",.625},{"drain",.625}},cfg);
+    restart.enableBvQfContinuation(saved);
+    const auto restored = restart.packArclengthState(saved);
+    REQUIRE((restored.array() == x.array()).all());
+    REQUIRE(restart.makeArclengthContactCurrentFunctional("source",1.).value(restored,.625)
+            == port.value(x,.625));
+    REQUIRE(restart.makeArclengthSystem("drain").residual(restored,.625)[7]
+            == Approx(before[7]).epsilon(1e-12));
+}
+
 TEST_CASE("BVMethods profile shared ports and boundary derivative preserve the full operator", "[bvmethods_profile]") {
     using namespace vela;using experimental::exactValueBits;
     ProfileFixture f;NewtonConfig cfg;cfg.coupledOperator="bvmethods_tri3_qf";

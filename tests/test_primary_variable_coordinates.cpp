@@ -53,6 +53,43 @@ TEST_CASE("Unit primary coordinates preserve physical equations and circuit chai
     REQUIRE(actual.x[2]==Catch::Approx(t.state.x[2]));
 }
 
+TEST_CASE("Standard coupled stop can defer a residual-qualified seed for continuity",
+          "[coupled_load_line][primary_coordinates][continuity]") {
+    auto s=linearPopulationSystem();
+    const auto port=linearPort();
+    CoupledLoadLineConfig c;
+    c.linearSolver="direct_bordered";
+    c.lineSearchMode="full_step";
+    c.maxIterations=1;
+    ArclengthState seed{VectorXd(3),1.};
+    seed.x<<1.,2e20,.03+1e-12;
+    const auto control=PopulationCoordinateNewton(s,port.value,c,port).solve(seed,2.25,1e7);
+    REQUIRE(control.converged);
+    REQUIRE(control.iterations==0);
+    int calls=0;
+    const auto needsCorrection=[&](const ArclengthState& state) {
+        ++calls;
+        return std::abs(state.x[2]-.03)>1e-14;
+    };
+    const auto solve=[&] {
+        return PopulationCoordinateNewton(s,port.value,c,port,{},refs(),false,false,
+            {},std::nullopt,{},needsCorrection).solve(seed,2.25,1e7);
+    };
+    const auto result=solve();
+    INFO(result.failureReason);
+    REQUIRE(result.converged);
+    CHECK(result.iterations==1);
+    CHECK(std::abs(result.state.x[2]-.03)<1e-14);
+    CHECK(calls==2);
+    // An existing device gate retains veto power even at the iteration cap.
+    s.convergenceSatisfied=[](const VectorXd&,Real){return false;};
+    calls=0;
+    const auto rejected=solve();
+    CHECK_FALSE(rejected.converged);
+    CHECK(rejected.iterations==1);
+    CHECK(calls==0);
+}
+
 TEST_CASE("Unit population solve audits the original system and shares physical load RHS",
           "[coupled_load_line][primary_coordinates]") {
     const auto s=linearPopulationSystem();const auto p=linearPort();
@@ -233,6 +270,45 @@ TEST_CASE("Population RHS limits distinguish a joint stop from the absolute floo
     CHECK(populationStop(c,1e-11,3.,1.,1.).failure=="native_update_increase");
 }
 
+TEST_CASE("Native stopping can defer an update at the same bias in physical coordinates",
+          "[primary_coordinates][coupled_load_line]") {
+    const auto s = linearPopulationSystem();
+    const auto p = linearPort();
+    CoupledLoadLineConfig c;
+    c.linearSolver = "direct_bordered";
+    c.lineSearchMode = "full_step";
+    c.maxIterations = 3;
+    c.dampingFactor = .5;
+    c.enforceLoadLineConvergence = false;
+    ArclengthState seed{VectorXd(3), 1.};
+    seed.x << 1., 1e20, .01;
+    DensityUpdateErrorEvaluator metric = [](const VectorXd&, const VectorXd&, const VectorXd&, Real, Real) {
+        DensityUpdateError e;
+        e.valid = true;
+        e.rms = .5;
+        return e;
+    };
+    auto solve = [&](PopulationCoordinateNewton::ContinuityCorrection review) {
+        return PopulationCoordinateNewton(s, p.value, c, p, metric, refs(), true, true,
+            {}, std::nullopt, {}, std::move(review)).solve(seed, 10., 1e7);
+    };
+    const auto baseline = solve({});
+    REQUIRE(baseline.converged);
+    REQUIRE(baseline.iterations == 1);
+    const auto corrected = solve([&](const ArclengthState& state) {
+        // The gate sees the actual protected population, not a scaled coordinate.
+        return state.x[1] <= baseline.state.x[1];
+    });
+    INFO(corrected.failureReason);
+    REQUIRE(corrected.converged);
+    CHECK(corrected.iterations == 2);
+    CHECK(std::abs(corrected.state.x[1] - 2e20) < std::abs(baseline.state.x[1] - 2e20));
+    CHECK(corrected.equationResidualNorm < baseline.equationResidualNorm);
+    // At exhaustion the outer physical audit still owns rejection.
+    const auto last = solve([](const ArclengthState&) { return true; });
+    CHECK(last.iterations == c.maxIterations);
+}
+
 TEST_CASE("Optional population RHS correction cannot lose a converged state",
           "[primary_coordinates]") {
     auto s=linearPopulationSystem();
@@ -248,19 +324,26 @@ TEST_CASE("Optional population RHS correction cannot lose a converged state",
     limits.enabled=true;
     limits.checkAfterUpdate=true;
     limits.minimum=1e-25;
-    auto attempt=[&](bool reject) {
+    auto attempt=[&](bool reject, Real densityCeiling=std::numeric_limits<Real>::infinity()) {
         int calls=0,observed=0;
         DensityUpdateErrorEvaluator metric=[&](const VectorXd&,const VectorXd&,const VectorXd&,Real,Real){
             DensityUpdateError e;e.valid=true;e.rms=(++calls>1 && reject)?2.:.5;return e;
         };
         auto result=PopulationCoordinateNewton(s,p.value,c,p,metric,refs(),false,true,
-            {1.,1.,1.},std::nullopt,limits).solve(seed,10.,1e7,
+            {1.,1.,1.},std::nullopt,limits,[&](const ArclengthState& state) {
+                return state.x[1] > densityCeiling;
+            }).solve(seed,10.,1e7,
                 [&](int,const ArclengthState&){++observed;});
         REQUIRE(result.converged);
         CHECK(result.iterations==observed);
         return result;
     };
     const auto kept=attempt(false),reverted=attempt(true);
+    REQUIRE(kept.state.x[1] > reverted.state.x[1]);
+    const auto invalid=attempt(false, (kept.state.x[1] + reverted.state.x[1]) / 2);
+    REQUIRE(invalid.rejectedCorrection);
+    CHECK(invalid.convergenceReason.ends_with("_correction_reverted"));
+    CHECK(invalid.state.x == reverted.state.x);
     CHECK(kept.convergenceReason.ends_with("_correction_kept"));
     CHECK(reverted.convergenceReason.ends_with("_correction_reverted"));
     CHECK(kept.trace.back().mappedRhsNorm<reverted.trace.back().mappedRhsNorm);

@@ -64,6 +64,20 @@ using namespace sweep_detail;
 
 namespace {
 
+struct ContinuityChecks {
+    bool finite, rowsPass, globalPass;
+};
+
+ContinuityChecks continuityChecks(const NewtonStateConvergenceEvaluation& state)
+{
+    const auto& rows = state.carrierRows;
+    const auto& global = state.globalContinuity;
+    return {std::isfinite(state.blockNorms.psi) && std::isfinite(state.blockNorms.phin) &&
+                std::isfinite(state.blockNorms.phip) && std::isfinite(rows.maxRatio) &&
+                std::isfinite(global.electron.ratio) && std::isfinite(global.hole.ratio),
+            !rows.enforced || rows.satisfied, !global.enforced || global.satisfied};
+}
+
 std::string vtkFilename(const std::string& prefix, int index, Real voltage,
                         const std::string& extension = ".vtk")
 {
@@ -5139,6 +5153,12 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 fixedChargeSpecs,
                 sheetChargeSpecs,
                 contactSpecs);
+            const bool recenterQf = sweep.externalResistor.coupledQfRecenter;
+            if (recenterQf) {
+                if (experimental::activeDCSweepExperiment())
+                    throw std::invalid_argument("coupled_qf_recenter cannot replay unreferenced experiments");
+                coupledDeviceSolver.enableBvQfContinuation(coupledSeed);
+            }
             ArclengthSystem coupledDeviceSystem =
                 coupledDeviceSolver.makeArclengthSystem(
                     sweep.contact, 1.0e-4,
@@ -5260,12 +5280,30 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             const auto nativeMapping=coupledDeviceSolver.approximateNativeRhsScales(sweep.externalResistor.resistance_ohm_um);
             if(approximateNative && !nativeMapping.available() && !newton.populationRhs.enabled)
                 runtimeLogInfo("native_approx: mapped RHS unavailable outside frozen calibration; physical E branch remains active");
+            PopulationCoordinateNewton::ContinuityCorrection needsCorrection;
+            int continuityDeferrals = 0;
+            const bool strictBvQuasiFermi =
+                newton.coupledOperator == "bvmethods_tri3_qf" &&
+                newton.stateVariables == "potential_quasi_fermi" &&
+                sweep.externalResistor.physicalAcceptanceMode == "enforce";
+            if (((approximateNative && enforcePhysicalAcceptance) || strictBvQuasiFermi) &&
+                (newton.carrierRowConvergence.mode == "enforce" ||
+                 newton.globalContinuityClosure.mode == "enforce")) {
+                needsCorrection = [&](const ArclengthState& state) {
+                    const auto checks = continuityChecks(coupledConvergence(state.x, state.lambda));
+                    // Nonfinite states must reach the rejection audit, never a retry.
+                    if (!checks.finite || (checks.rowsPass && checks.globalPass)) return false;
+                    ++continuityDeferrals;
+                    return true;
+                };
+            }
             PopulationCoordinateNewton coupledSolver(
                 std::move(coupledDeviceSystem),coupledCurrentValue,coupledConfig,
                 std::move(coupledCurrent),std::move(coupledUpdateError),
                 populationUnit?coupledDeviceSolver.primaryVariableScales():PrimaryVariableScales{},
                 populationUnit,approximateNative,nativeMapping,
-                sweep.externalResistor.decimalResistance_ohm_um,newton.populationRhs);
+                sweep.externalResistor.decimalResistance_ohm_um,newton.populationRhs,
+                std::move(needsCorrection));
 
             ArclengthState coupledState;
             coupledState.x =
@@ -5296,6 +5334,15 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                     sweep.continuation.arclength.initialSecantBias_V;
                 previousCoupledState = std::move(secantPrevious);
             }
+            const auto recenterAccepted = [&] {
+                if (recenterQf)
+                    coupledDeviceSolver.recenterBvQfContinuation(
+                        coupledState.x, previousCoupledState ? &previousCoupledState->x : nullptr);
+            };
+            // An exact restart already has a frame. Evaluate the initial
+            // point in it before translating the accepted history once.
+            if (recenterQf && !coupledSeed.hasConsistentPackedState())
+                recenterAccepted();
             Real previousInnerVoltage = coupledState.lambda;
             Real previousOuterVoltage = outerTargets.front();
             std::optional<Real> previousCoupledOuterVoltage;
@@ -5362,6 +5409,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                                 1.0, solveSeed.lambda, sweep.externalResistor.resistance_ohm_um,
                                 seedCurrent, outerVoltage, sweep.externalResistor.decimalResistance_ohm_um).voltage_V));
                     }
+                    continuityDeferrals = 0;
                     pendingCoupled = coupledSolver.solve(
                         solveSeed,
                         outerVoltage,
@@ -5480,10 +5528,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                                 pendingCoupled.state.x, pendingCoupled.state.lambda);
                         const Real kclLimit = std::max(Real{1e-12},
                             Real{1e-5} * std::abs(actualDirectedCurrent));
-                        const bool rowsPass = !pendingConvergence.carrierRows.enforced ||
-                            pendingConvergence.carrierRows.satisfied;
-                        const bool globalPass = !pendingConvergence.globalContinuity.enforced ||
-                            pendingConvergence.globalContinuity.satisfied;
+                        const auto [finiteDevice, rowsPass, globalPass] = continuityChecks(pendingConvergence);
                         const bool kclPass = finiteCurrents && std::isfinite(kcl) &&
                             std::abs(kcl) <= kclLimit;
                         const Real actualLoadResidual = LoadLineResidual::evaluate(
@@ -5496,12 +5541,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                         const bool loadAccepted = std::isfinite(actualLoadResidual) &&
                             (!coupledConfig.enforceLoadLineConvergence || loadPass);
                         const bool physicalFinite = finiteCurrents && std::isfinite(kcl) &&
-                            std::isfinite(actualLoadResidual) && std::isfinite(pendingConvergence.blockNorms.psi) &&
-                            std::isfinite(pendingConvergence.blockNorms.phin) &&
-                            std::isfinite(pendingConvergence.blockNorms.phip) &&
-                            std::isfinite(pendingConvergence.carrierRows.maxRatio) &&
-                            std::isfinite(pendingConvergence.globalContinuity.electron.ratio) &&
-                            std::isfinite(pendingConvergence.globalContinuity.hole.ratio);
+                            std::isfinite(actualLoadResidual) && finiteDevice;
                         pendingAcceptanceDiagnostics = nlohmann::json{
                             {"coupled_acceptance_checked", true},
                             {"coupled_current", coupledCurrentMode},
@@ -5537,6 +5577,8 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                             {"carrier_row_enforced", enforcePhysicalAcceptance && pendingConvergence.carrierRows.enforced},
                             {"carrier_row_satisfied", pendingConvergence.carrierRows.satisfied},
                             {"carrier_row_max_ratio", pendingConvergence.carrierRows.maxRatio},
+                            {"continuity", continuityDiagnostics(pendingConvergence)},
+                            {"continuity_deferrals", continuityDeferrals},
                             {"global_continuity_configured",newton.globalContinuityClosure.mode},
                             {"global_continuity_effective",effectiveGateMode(newton.globalContinuityClosure.mode,enforcePhysicalAcceptance)},
                             {"global_continuity_enforced", enforcePhysicalAcceptance && pendingConvergence.globalContinuity.enforced},
@@ -5785,6 +5827,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 }
                 previousOuterVoltage = outerVoltage;
                 coupledState = pendingCoupled.state;
+                recenterAccepted();
                 biasHistory.setBias(pendingCoupled.state.lambda);
                 hasPendingCoupled = false;
                 (void)attemptedOuterStep;

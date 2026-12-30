@@ -3,6 +3,7 @@
 #include "vela/core/ArithmeticPrecision.h"
 #include "vela/core/PerformanceProfiler.h"
 #include "vela/equation/BvMethodsTri3Operator.h"
+#include "vela/numerics/ExpansionProductSum.h"
 #include "vela/physics/experimental/PopulationRecombination.h"
 #include <algorithm>
 #include <cstdlib>
@@ -188,8 +189,12 @@ struct BvMethodsCoupledRuntime::Impl {
     }
     void sync()const {
         const auto en=owner.electronQuasiFermiReferenceField(),hp=owner.holeQuasiFermiReferenceField();
-        if(!en.isZero(0.) || !hp.isZero(0.))
-            throw std::invalid_argument("bvmethods_tri3_qf v1 requires zero-reference ordinary QF coordinates");
+        // A scalar contact reference is not a continuation frame. Only
+        // paired nodal fields can carry the origins across a checkpoint.
+        if ((!en.isZero(0.) || !hp.isZero(0.)) &&
+            (owner.usesPopulationState() || !owner.electronQfReferenceField_V_.size() ||
+             !owner.holeQfReferenceField_V_.size()))
+            throw std::invalid_argument("BVMethods QF offsets require paired nodal reference fields");
         if(reuseEvaluation()) {
             const auto same=[](const VectorXd& a,const VectorXd& b){return a.size()==b.size() &&
                 (a.size()==0 || std::memcmp(a.data(),b.data(),sizeof(Real)*a.size())==0);};
@@ -210,8 +215,28 @@ struct BvMethodsCoupledRuntime::Impl {
             s.n=state.n;s.p=state.p;s.populationCoordinates=true;
             return s;
         }
-        s.phin=x.segment(n,n)*scale+owner.electronQuasiFermiReferenceField();
-        s.phip=x.tail(n)*scale+owner.holeQuasiFermiReferenceField();
+        const auto en = owner.electronQuasiFermiReferenceField();
+        const auto hp = owner.holeQuasiFermiReferenceField();
+        if (en.isZero(0.) && hp.isZero(0.)) {
+            s.phin=x.segment(n,n)*scale+en;
+            s.phip=x.tail(n)*scale+hp;
+        } else {
+            const auto restore = [&](const VectorXd& reference, int offset,
+                                     VectorXd& high, VectorXd& low) {
+                high.resize(n);
+                low.resize(n);
+                for (int i=0; i<n; ++i) {
+                    experimental::ExpansionProductSum sum;
+                    sum.add(reference[i]);
+                    sum.addProduct(x[offset+i], scale);
+                    const auto parts = sum.parts();
+                    high[i] = parts.high;
+                    low[i] = parts.low;
+                }
+            };
+            restore(en,n,s.phin,s.phinLow);
+            restore(hp,2*n,s.phip,s.phipLow);
+        }
         s.n=owner.electronDensity(x);s.p=owner.holeDensity(x);
         for(int i=0;i<n;++i)if(active[i] && (!(s.n[i]>0.) || !(s.p[i]>0.) || !std::isfinite(s.n[i]) || !std::isfinite(s.p[i])))
             throw std::domain_error("BVMethods trial state outside positive finite carrier domain");
@@ -397,7 +422,10 @@ struct BvMethodsCoupledRuntime::Impl {
                 excess=experimental::populationRecombinationExcess(nj,pj,gn,gp,owner.bands_.ni[i]);
             } else {
                 const auto fn=AvJet::variable(s.phin[i],1),fp=AvJet::variable(s.phip[i],2);
-                const auto splitting=(fp-fn)/AvJet(vt);
+                auto difference = fp-fn;
+                if (s.phinLow.size())
+                    difference.value += s.phipLow[i] - s.phinLow[i];
+                const auto splitting=difference/AvJet(vt);
                 // Positive splitting must not materialize exp(+splitting).
                 excess=splitting.value>=0.
                     ? nj*pj*(-detail::dualExpm1(-splitting))
@@ -472,6 +500,16 @@ struct BvMethodsCoupledRuntime::Impl {
     VectorXd residualFrom(const VectorXd& x,const CoupledDDBoundaryConditions& b,const Evaluation& e)const {
         const int n=active.size();
         VectorXd r=owner.usesPopulationState()?populationBase(x,b,false).first:poisson->residual(x,b);
+        // Subtract the physical contact bias before scaling it, in the same
+        // coordinates used by the free rows and the bordered current.
+        if (!owner.usesPopulationState()) {
+            for (const auto& [i,bias] : b.ohmicBias) {
+                if (b.phin.contains(i))
+                    r[n+i] = x[n+i] - (bias-owner.electronQuasiFermiReferenceAt(i))/scale;
+                if (b.phip.contains(i))
+                    r[2*n+i] = x[2*n+i] - (bias-owner.holeQuasiFermiReferenceAt(i))/scale;
+            }
+        }
         const auto carrier=e.transport.source+e.av.source+e.srh;
         for(int i=0;i<n;++i)for(int block:{1,2})if(active[i]&&!constrained(block*n+i,b))r[block*n+i]=carrier[block*n+i];
         return r;

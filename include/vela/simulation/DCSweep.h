@@ -303,6 +303,7 @@ struct ExternalResistorControlConfig {
     std::string coupledLinearSolver = "direct_bordered";
     bool coupledExtendedPrecisionFallback = false;
     bool coupledPreserveContactPotential = false;
+    bool coupledQfRecenter = false;
     std::string coupledStatePredictor = "none";
     Real coupledFilterGamma = 1.0e-4;
     Real coupledFilterEnvelopeFactor = 2.0;

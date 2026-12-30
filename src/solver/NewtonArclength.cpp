@@ -1,4 +1,5 @@
 #include "NewtonInternal.h"
+#include "vela/numerics/ExpansionProductSum.h"
 #include "vela/numerics/WeightedSparseRows.h"
 #include "vela/equation/SplitDDRuntime.h"
 #include "vela/numerics/SplitContactVoltage.h"
@@ -23,9 +24,59 @@ namespace vela {
 
 using namespace newton_detail;
 
+void NewtonSolver::enableBvQfContinuation(const DDSolution& seed)
+{
+    if (cfg_.coupledOperator != "bvmethods_tri3_qf" ||
+        cfg_.stateVariables != "potential_quasi_fermi" ||
+        cfg_.quasiFermiReference != "none" || cfg_.splitDDState ||
+        cfg_.contactBoundaryMinorityElectronRelaxation || bvQfContinuation_)
+        throw std::invalid_argument(
+            "coupled_qf_recenter requires ordinary BVMethods potential_quasi_fermi "
+            "without minority relaxation or another QF reference");
+    auto assembler = makeArclengthAssembler(&seed);
+    if (seed.hasConsistentPackedState() && seed.electronQfReference.size() &&
+        seed.holeQfReference.size())
+        assembler->setQuasiFermiReferenceFields(seed.electronQfReference, seed.holeQfReference);
+    bvQfContinuation_ = std::move(assembler);
+}
+
+void NewtonSolver::recenterBvQfContinuation(VectorXd& accepted, VectorXd* previous)
+{
+    if (!bvQfContinuation_)
+        throw std::logic_error("BVMethods QF continuation is not enabled");
+    auto& assembler = *bvQfContinuation_;
+    const int n = static_cast<int>(assembler.numNodes());
+    if (accepted.size() != 3*n || (previous && previous->size() != 3*n))
+        throw std::invalid_argument("Invalid BVMethods QF continuation state");
+    const Real scale = assembler.usesScaledState() ? assembler.potentialScale() : 1.;
+    auto en = assembler.electronQuasiFermiReferenceField();
+    auto hp = assembler.holeQuasiFermiReferenceField();
+    // Move only at accepted outer points. The secant history and all bordered
+    // callbacks use this same frame until the next point has been accepted.
+    for (int row = n; row < 3*n; ++row) {
+        Real& origin = row < 2*n ? en[row-n] : hp[row-2*n];
+        experimental::ExpansionProductSum value;
+        value.add(origin);
+        value.addProduct(accepted[row], scale);
+        const auto [high, low] = value.parts();
+        if (previous) {
+            experimental::ExpansionProductSum relative;
+            relative.add(origin);
+            relative.add(-high);
+            relative.addProduct((*previous)[row], scale);
+            (*previous)[row] = relative.value() / scale;
+        }
+        origin = high;
+        accepted[row] = low / scale;
+    }
+    assembler.setQuasiFermiReferenceFields(en, hp);
+}
+
 std::shared_ptr<CoupledDDAssembler> NewtonSolver::makeArclengthAssembler(
     const DDSolution* referenceState) const
 {
+    if (bvQfContinuation_)
+        return bvQfContinuation_;
     const double Vt = thermalVoltageForInputs(cfg_.temperature_K, cfg_.unitScalingRefs);
     const MobilityModelConfig mobilityConfig = cfg_.mobility;
     RecombinationModelConfig recombinationConfig = cfg_.sourceConfig();
@@ -665,7 +716,8 @@ Real NewtonSolver::evaluateStateTerminalCurrent(const DDSolution& state,
     auto assembler=makeArclengthAssembler(cfg_.splitDDState?&state:nullptr);
     // This is read-only evaluation, not continuation. Restore the checkpoint's
     // exact QF coordinate frame instead of choosing a new geometric origin.
-    if(state.packedLow.size()!=0)
+    if(state.packedLow.size()!=0 ||
+       (!bvQfContinuation_ && assembler->usesBvMethodsOperator() && state.hasConsistentPackedState()))
         assembler->setQuasiFermiReferenceFields(state.electronQfReference,state.holeQfReference);
     if (state.populationLow.size()) {
         const auto terms = assembler->compensatedPopulationDiagnostics(

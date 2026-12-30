@@ -842,6 +842,20 @@ Newton numerical and geometry controls added for explicit validation profiles:
 - `solver.population_update_convergence`: optional `digits`,
   `potential_reference_V`, `electron_reference_cm3` and `hole_reference_cm3`
   for the relative update test in the fixed-voltage population solve.
+- `sweep.external_circuit.coupled_qf_recenter` (boolean, default `false`)
+  selects a moving nodal quasi-Fermi reference for the sequential
+  `coupled_newton` load line with an enabled external circuit,
+  `bvmethods_tri3_qf` and explicit
+  `potential_quasi_fermi` coordinates. Use `quasi_fermi_reference=none`
+  and disable minority contact relaxation. Split states and packed experiment
+  replay are unsupported. A packed restart keeps its original frame for
+  the first evaluation. For other seeds and after each accepted outer point,
+  both carrier origins move to the rounded physical values in volts. The
+  unknowns retain the remaining increments in solver units. Trial steps and
+  retries use fixed origins. The secant history moves with the accepted state.
+  For restart, preserve the packed state, potential scale and reference
+  fields in the checkpoint. Rounded absolute QF values alone lose small drops.
+  This option does not select a different stopping or acceptance policy.
 - `sweep.external_circuit.physical_acceptance_mode`: `report` or `enforce`.
   Omitted selects report for native_approx, enforce otherwise. Load, carrier,
   continuity and KCL remain recorded; nonfinite states always reject. Linear
@@ -849,6 +863,24 @@ Newton numerical and geometry controls added for explicit validation profiles:
   With native_approx and enforced physical acceptance, either stopping branch
   also requires the Newton load-line residual to satisfy its tolerance when
   `load_line_convergence_mode` is `enforce`.
+  In a coupled population solve, a finite stopping candidate that fails an
+  enforced carrier-row or global continuity check continues Newton at the
+  same bias while iterations remain. The final physical audit still rejects
+  a failing candidate at the iteration limit. An optional RHS correction
+  that breaks an enforced continuity check restores the qualified state.
+  For `bvmethods_tri3_qf` with `potential_quasi_fermi` variables, explicitly
+  setting `physical_acceptance_mode` to `enforce` also checks continuity
+  before the standard coupled Newton stop, including the initial seed.
+  This path uses the existing iteration budget and fails at its limit
+  if no qualifying state is found. It does not change `auto` behavior.
+  Checks set to `report` or `off` never request extra iterations.
+  The sweep CSV's `validation_diagnostics` records `continuity_deferrals`
+  for the current attempt and a `continuity` object with per-carrier counts,
+  closure flags and the largest violating row, or null if there is none.
+  Row residuals, fluxes and scales use solver units. The density uses m⁻³.
+  Blocking counts reflect row policy before the outer physical acceptance
+  mode is applied. See `carrier_row_effective` and `global_continuity_effective`
+  for the actual modes.
 - `solver.population_sg_current`: `quasi_fermi` (default) or experimental
   `band_population`. The latter requires `potential_density` and its qualified
   BVMethods physics. It constructs SG arguments directly from ψ, authoritative

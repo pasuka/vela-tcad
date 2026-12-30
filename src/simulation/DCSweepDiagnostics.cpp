@@ -25,6 +25,28 @@
 
 namespace vela::sweep_detail {
 
+nlohmann::json continuityDiagnostics(const NewtonStateConvergenceEvaluation& evaluation)
+{
+    const auto& rows = evaluation.carrierRows;
+    const auto& global = evaluation.globalContinuity;
+    std::size_t electrons = 0;
+    nlohmann::json worst = nullptr;
+    for (const auto& row : rows.violations) {
+        electrons += row.carrier == "electron";
+        if (row.nodeId == rows.maxRatioNode && row.carrier == rows.maxRatioCarrier) {
+            worst = {{"node", row.nodeId}, {"carrier", row.carrier},
+                     {"density_m3", row.carrierDensity_m3}, {"residual", row.residual},
+                     {"scale", row.scale}, {"flux", row.flux},
+                     {"recombination", row.recombination}, {"impact", row.impact},
+                     {"floor_limited", row.floorLimited}, {"blocks_acceptance", row.blocksAcceptance}};
+        }
+    }
+    return {{"qualified_rows", rows.qualifiedRowCount},
+            {"electron_violations", electrons}, {"hole_violations", rows.violations.size() - electrons},
+            {"blocking_violations", rows.blockingViolationCount}, {"worst_violation", worst},
+            {"electron_satisfied", global.electron.satisfied}, {"hole_satisfied", global.hole.satisfied}};
+}
+
 std::string classifySgAvalancheEdge(
     const DeviceMesh& mesh,
     const std::vector<std::vector<Index>>& edgeCells,

@@ -874,6 +874,10 @@ DCSweepConfig dcSweepConfigFromJson(const nlohmann::json& cfg,
         if(sweep.externalResistor.coupledExtendedPrecisionFallback &&
            sweep.externalResistor.coupledLinearSolver!="direct_bordered")
             throw std::invalid_argument("coupled_extended_precision_fallback requires direct_bordered");
+        sweep.externalResistor.coupledQfRecenter = circuit.value("coupled_qf_recenter", false);
+        if (sweep.externalResistor.coupledQfRecenter &&
+            (!sweep.externalResistor.enabled || sweep.externalResistor.solver != "coupled_newton"))
+            throw std::invalid_argument("coupled_qf_recenter requires an enabled coupled_newton circuit");
         sweep.externalResistor.coupledPreserveContactPotential = circuit.value(
             "coupled_preserve_contact_potential", false);
         if (sweep.externalResistor.coupledPreserveContactPotential &&
