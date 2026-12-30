@@ -1,4 +1,4 @@
-"""Self-consistent TrenchGate NMOS regressions using external paired field packs."""
+"""Self-consistent TrenchGate NMOS regressions using paired field references."""
 import argparse
 import csv
 import json

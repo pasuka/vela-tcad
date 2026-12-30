@@ -10,8 +10,23 @@ extended precision reference separately.
 
 Use an out-of-tree Release build with NumPy, SuiteSparse UMFPACK, HDF5
 state archives, and native extended80 (64 significand bits). The opt-in
-switch is off by default. Keep the approved native exports and input
-packages outside source control. Daily runs use no Sentaurus executable.
+switch is off by default. Enabling it with no data override restores the
+[five bundled archives](../../reference_tcad/trenchgate_nmos_sentaurus2024/ci_v2024_03/README.md)
+into the build directory. Daily runs need no Sentaurus executable or download.
+
+```sh
+cmake -S . -B build-tg -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DVELA_PHYSICAL_CONSTANTS_PROFILE=sentaurus_u2022_12 \
+  -DVELA_ENABLE_TRENCHGATE_NMOS_CI=ON
+cmake --build build-tg --target sd-sim --parallel 4
+ctest --test-dir build-tg -L '^trenchgate-nmos$' --no-tests=error --output-on-failure -j4
+```
+
+Configuration prints the resolved data directory and checks all four input
+manifests, command files, bias sequences, IV lengths and 180 reference point
+digests. Set `TG_PACK` to that directory to use the standalone runner below.
+
+### Optional external inputs
 
 For a shared archive with a top-level `data/` directory, stage a fresh
 private copy before configuring. Set `TG_PACK` to a new local directory
@@ -22,19 +37,13 @@ python scripts/trenchgate_nmos_inputs.py --archive "$TG_ARCHIVE" \
   --sha256 "$TG_SHA256" --data "$TG_PACK"
 ```
 
-For an existing qualified directory, set `TG_PACK` to that directory and
-skip the staging step. If the CMake path is empty,
-the enabled suite reads `VELA_TRENCHGATE_NMOS_DATA` from the environment.
-Configuration checks all four input manifests, command files, bias sequences,
-IV lengths and 180 reference point digests before compilation.
+For an existing qualified directory, skip staging. Pass
+`-DVELA_TRENCHGATE_NMOS_DATA="$TG_PACK"` at configure time or set the
+environment variable of the same name. The cache path takes precedence.
+An invalid override fails configuration. To use the bundled inputs again,
+clear both the cache path and the environment variable.
 
-```sh
-cmake -S . -B build-tg -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DVELA_PHYSICAL_CONSTANTS_PROFILE=sentaurus_u2022_12 \
-  -DVELA_ENABLE_TRENCHGATE_NMOS_CI=ON -DVELA_TRENCHGATE_NMOS_DATA="$TG_PACK"
-cmake --build build-tg --target sd-sim --parallel 4
-ctest --test-dir build-tg -L '^trenchgate-nmos$' --no-tests=error --output-on-failure -j4
-```
+### Running and reviewing results
 
 Expect four tests. Under parallel CTest they share the `vela_heavy_sim`
 resource lock with SLOT LDMOS, TrenchGate IGBT and Templates LDMOS D5.

@@ -2,6 +2,11 @@
 # Remote Bash entry points must survive Windows checkouts and source snapshots.
 scripts/remote-vm/*.sh text eol=lf
 
+# Preserve the bytes covered by the TrenchGate NMOS fixture digests.
+reference_tcad/trenchgate_nmos_sentaurus2024/ci_v2024_03/*.tar.gz binary
+reference_tcad/trenchgate_nmos_sentaurus2024/ci_v2024_03/manifest.json text eol=lf
+reference_tcad/trenchgate_nmos_sentaurus2024/ci_v2024_03/fixture.sha256 text eol=lf
+
 tests/fixtures/pn2d_minimal6_synthetic/states/**/export/vela_*.csv binary
 
 # Workflow files use LF without renormalizing provenance-bound fixtures.

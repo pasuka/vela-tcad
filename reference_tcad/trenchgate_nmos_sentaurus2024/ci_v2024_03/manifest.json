@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "points": {
+    "diode": 51,
+    "idvg": 41,
+    "idvd": 41,
+    "bvds": 47
+  },
+  "files": 213,
+  "data_sha256": "5f8afc61f52b3750a95b7345ad04823beffa525d6bc7be9d3ef1893663ac9eb4"
+}
