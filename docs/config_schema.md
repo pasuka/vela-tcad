@@ -856,6 +856,17 @@ Newton numerical and geometry controls added for explicit validation profiles:
   For restart, preserve the packed state, potential scale and reference
   fields in the checkpoint. Rounded absolute QF values alone lose small drops.
   This option does not select a different stopping or acceptance policy.
+  In a CMD sidecar, select the circuit stage with `apply_to`, set
+  `bvmethods_operator_profile` to `bvmethods_tri3_qf`, set
+  `solver.state_variables` to `potential_quasi_fermi`, and enable
+  `sweep.external_circuit.coupled_qf_recenter`. The resolved circuit
+  records the switch. At least one selected stage must use an external
+  circuit. Exclude adaptive prescribed-current CMD stages, which require
+  `potential_density`.
+  Direct Tri3 runs using constant mobility with
+  impact ionization disabled also support bulk meshes without an insulator
+  interface. The Lombardi model still requires an interface. This bulk
+  path does not expand the qualified CMD physics combinations.
 - `sweep.external_circuit.physical_acceptance_mode`: `report` or `enforce`.
   Omitted selects report for native_approx, enforce otherwise. Load, carrier,
   continuity and KCL remain recorded; nonfinite states always reject. Linear

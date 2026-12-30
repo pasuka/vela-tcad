@@ -53,6 +53,7 @@ def apply_bvmethods_profile(deck, ir, stage, sidecar, *, source_stage=None, init
     variables = requested.get("state_variables", "potential_density")
     if variables not in ("potential_quasi_fermi", "potential_density"):
         raise ValueError("unknown state_variables")
+    solver["state_variables"] = variables
     sg = requested.get("population_sg_current", "quasi_fermi")
     if sg not in ("quasi_fermi", "band_population") or (sg != "quasi_fermi" and variables != "potential_density"):
         raise ValueError("invalid population_sg_current")
@@ -79,7 +80,6 @@ def apply_bvmethods_profile(deck, ir, stage, sidecar, *, source_stage=None, init
     if variables == "potential_density":
         if requested.get("method", "newton") not in ("newton", "poisson_only"):
             raise ValueError("potential_density does not support Gummel, hybrid or frozen-state solver paths")
-        solver["state_variables"] = variables
         if "population_sg_current" in requested:
             solver["population_sg_current"] = sg
         solver["population_derivative_recovery"] = recovery
@@ -141,7 +141,11 @@ def apply_bvmethods_profile(deck, ir, stage, sidecar, *, source_stage=None, init
             sweep["step"] = delta
             stage["sweep"]["step_V"] = delta
     sweep.setdefault("stop_on_failure", True)
+    numerical_circuit = sidecar.get("sweep", {}).get("external_circuit", {})
     if stage.get("sweep", {}).get("mode") == "current":
+        if numerical_circuit.get("coupled_qf_recenter"):
+            raise ValueError("coupled_qf_recenter is incompatible with adaptive current control "
+                             "which requires potential_density")
         if variables != "potential_density" or stage["required_t"]:
             raise ValueError("BVMethods adaptive current control requires potential_density without Plot Time points")
         controls = source_stage["t_control"]
@@ -173,10 +177,17 @@ def apply_bvmethods_profile(deck, ir, stage, sidecar, *, source_stage=None, init
         for key in ("carrier_row_convergence", "global_continuity_closure"):
             if key not in requested and key in solver:
                 solver[key]["mode"] = "report"
-    numerical_circuit = sidecar.get("sweep", {}).get("external_circuit", {})
     if "coupled_max_step_retries" in numerical_circuit:
         sweep["max_retries"] = numerical_circuit["coupled_max_step_retries"]
     if circuit := sweep.get("external_circuit"):
+        if "coupled_qf_recenter" in numerical_circuit:
+            circuit["coupled_qf_recenter"] = numerical_circuit["coupled_qf_recenter"]
+        if circuit.get("coupled_qf_recenter") and (
+                variables != "potential_quasi_fermi" or
+                solver.get("contact_boundary_minority_electron_relaxation", False)):
+            raise ValueError("coupled_qf_recenter requires potential_quasi_fermi without minority relaxation")
+        if circuit.get("coupled_qf_recenter") and circuit.get("solver", "coupled_newton") != "coupled_newton":
+            raise ValueError("coupled_qf_recenter requires coupled_newton")
         # Sentaurus settings are resolved per Coupled stage, overriding Math.
         numeric = source_stage if source_stage is not None else stage
         controls = stage_controls(ir["math"], numeric)
@@ -223,6 +234,9 @@ def apply_bvmethods_profile(deck, ir, stage, sidecar, *, source_stage=None, init
             delta = sweep["stop"] - sweep["start"]
             sweep["step"] = delta
             stage["sweep"]["step_V"] = delta
+    coordinates = "potential_density" if variables == "potential_density" else "zero_reference"
+    if sweep.get("external_circuit", {}).get("coupled_qf_recenter"):
+        coordinates = "accepted_state_reference"
     return {"operator": "bvmethods_tri3_qf", "statistics_approximation": statistics,
-            "coordinates": "potential_density" if variables == "potential_density" else "zero_reference", "geometry": GEOMETRY,
+            "coordinates": coordinates, "geometry": GEOMETRY,
             "scope": "explicit numerical profile; cmd/par retain physical laws and coefficients"}

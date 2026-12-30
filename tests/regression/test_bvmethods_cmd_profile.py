@@ -110,6 +110,60 @@ class BVMethodsCmdProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "RelErrControl"):
             apply_bvmethods_profile(d, ir, stage, {})
 
+    def test_qf_recenter_round_trip_is_scoped_to_the_selected_circuit_stage(self):
+        from run_bvmethods_ci import DECK, FAMILY, execution_deck
+        from vela_sdevice.deck_emit.math_resolution import math_resolution
+        from vela_sdevice.deck_emit import DeckEmitError
+        source = FAMILY / "source" / DECK
+        ir = parse_cmd_text(execution_deck(source.read_text(encoding="utf-8")), path_name=source.name)
+        materials = ("Si", "SiO2")
+        inputs = {"mesh_qualification": qualification(ir, materials),
+                  "materials_report": material_result(ir, materials).report}
+        controls = {"coupled_qf_recenter": True}
+        sidecar = {"schema": "vela.sdevice_sidecar.v1", "bvmethods_operator_profile": "bvmethods_tri3_qf",
+                   "apply_to": [1], "solver": {"state_variables": "potential_quasi_fermi"},
+                   "sweep": {"external_circuit": controls}}
+        schema = sv.load_schema(REPO / "schemas/vela.sdevice_sidecar.v1.schema.json")
+        sv.validate(schema, sidecar)
+        result = emit(ir, **inputs, sidecar=sidecar)
+        control = emit(ir, **inputs, sidecar={**sidecar,
+            "sweep": {"external_circuit": {"coupled_qf_recenter": False}}})
+        self.assertEqual(result.decks[0], control.decks[0])
+        self.assertNotIn("coupled_qf_recenter", result.decks[0]["sweep"].get("external_circuit", {}))
+        deck = result.decks[1]
+        self.assertEqual(deck["solver"]["state_variables"], "potential_quasi_fermi")
+        self.assertIs(deck["sweep"]["external_circuit"]["coupled_qf_recenter"], True)
+        self.assertIs(math_resolution(result)["stages"][1]["external_circuit"]["coupled_qf_recenter"], True)
+        sim = sv.load_schema(REPO / "configs/schema/vela-simulation.schema.json")
+        sv.validate(sim, deck)
+        with self.assertRaisesRegex(DeckEmitError, "coupled_qf_recenter"):
+            emit(ir, **inputs, sidecar={**sidecar, "solver": {"state_variables": "potential_density"}})
+        with self.assertRaisesRegex(DeckEmitError, "coupled_qf_recenter"):
+            emit(ir, **inputs, sidecar={**sidecar,
+                "sweep": {"external_circuit": {**controls, "solver": "nested_scalar"}}})
+        with self.assertRaisesRegex(DeckEmitError, "coupled_qf_recenter"):
+            emit(ir, **inputs, sidecar={**sidecar, "apply_to": [0]})
+        # A global request may span equilibrium and an active circuit.
+        global_result = emit(ir, **inputs, sidecar={**sidecar, "apply_to": [0, 1]})
+        self.assertNotIn("external_circuit", global_result.decks[0]["sweep"])
+        self.assertTrue(global_result.decks[1]["sweep"]["external_circuit"]["coupled_qf_recenter"])
+        controls["coupled_qf_recenter"] = "true"
+        with self.assertRaises(sv.ValidationError):
+            sv.validate(schema, sidecar)
+
+    def test_qf_recenter_rejects_incompatible_current_and_contact_controls(self):
+        controls = {"sweep": {"external_circuit": {"coupled_qf_recenter": True}},
+                    "solver": {"state_variables": "potential_quasi_fermi"}}
+        deck, ir, stage, _ = self.inputs()
+        deck["solver"]["contact_boundary_minority_electron_relaxation"] = True
+        with self.assertRaisesRegex(ValueError, "coupled_qf_recenter"):
+            apply_bvmethods_profile(deck, ir, stage, controls)
+        deck, ir, stage, _ = self.inputs()
+        deck["sweep"].pop("external_circuit")
+        stage["sweep"]["mode"] = "current"
+        with self.assertRaisesRegex(ValueError, "coupled_qf_recenter"):
+            apply_bvmethods_profile(deck, ir, stage, controls)
+
     def test_load_report_and_or_stopping_are_independent_schema_controls(self):
         for mode, load in [("enforce", "enforce"), ("enforce_joint", "report"), ("enforce", "report")]:
             controls = {"solver": "coupled_newton",

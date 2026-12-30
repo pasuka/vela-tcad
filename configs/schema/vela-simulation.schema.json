@@ -802,6 +802,10 @@
             "coupled_extended_precision_fallback": {
               "type": "boolean"
             },
+            "coupled_qf_recenter": {
+              "type": "boolean",
+              "description": "Recenter nodal quasi-Fermi increments at accepted BVMethods coupled Newton points."
+            },
             "coupled_preserve_contact_potential": {
               "type": "boolean"
             },

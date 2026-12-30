@@ -936,9 +936,12 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             if entry["kind"] == "equilibrium":
                 sweep.pop("continuation", None)
         explicit_bvmethods = use_sidecar and sidecar.get("bvmethods_operator_profile")
+        if (use_sidecar and sweep.get("external_circuit", {}).get("coupled_qf_recenter")
+                and not (explicit_bvmethods or bvmethods_strategy)):
+            raise DeckEmitError("E409", file="sidecar", detail="coupled_qf_recenter requires bvmethods_tri3_qf")
         if explicit_bvmethods or bvmethods_strategy:
             try:
-                bundle = apply_bvmethods_profile(deck, ir, entry, sidecar or {}, source_stage=source,
+                bundle = apply_bvmethods_profile(deck, ir, entry, sidecar if use_sidecar else {}, source_stage=source,
                                                  initial_current=current_starts.get(index))
             except ValueError as error:
                 if explicit_bvmethods:
@@ -948,7 +951,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                 entry["sidecar_overrides"].append("bvmethods_operator_profile")
             _decision(decisions, "bvmethods_operator_profile", explicit_bvmethods or "bvmethods_tri3_qf",
                       "solver.coupled_operator", bundle,
-                      "Use the qualified Tri3 population operator for this device and bias control",
+                      "Use the qualified Tri3 operator for this device and bias control",
                       "W207" if explicit_bvmethods else None, index)
         if two_terminal:
             apply_two_terminal_population(stage, contacts=contacts, mesh=mesh, current=current,
@@ -1124,6 +1127,11 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         raise DeckEmitError("E407", detail="--population-linear-defect requires a population Newton stage")
     if sidecar and any(i >= len(decks) for i in sidecar.get("apply_to", [])):
         raise DeckEmitError("E409", file="sidecar", detail="apply_to names an absent stage")
+    if (sidecar and sidecar.get("sweep", {}).get("external_circuit", {}).get("coupled_qf_recenter")
+            and not any(deck["sweep"].get("external_circuit", {}).get("coupled_qf_recenter")
+                        for deck in decks)):
+        raise DeckEmitError("E409", file="sidecar",
+                            detail="coupled_qf_recenter requires a selected external circuit stage")
     if stage_reltols.keys() - {str(index) for index in range(len(decks))}:
         raise DeckEmitError("E409", file="sidecar", detail="stage_newton_reltol names an absent stage")
     if stage_vtk_biases.keys() - {str(index) for index in range(len(decks))}:

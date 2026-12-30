@@ -265,6 +265,10 @@
               "type": "boolean",
               "description": "Allow wider linear refinement while enforcing the original precision gates."
             },
+            "coupled_qf_recenter": {
+              "type": "boolean",
+              "description": "Recenter nodal quasi-Fermi increments at accepted BVMethods coupled Newton points."
+            },
             "coupled_preserve_contact_potential": {
               "type": "boolean",
               "description": "Keep contact potential rows in the direct bordered population solve."

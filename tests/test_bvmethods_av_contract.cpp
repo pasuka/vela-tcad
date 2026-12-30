@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include "vela/core/ArithmeticPrecision.h"
 #include "vela/core/PerformanceProfiler.h"
 #include "vela/discretization/ScharfetterGummel.h"
@@ -611,6 +612,55 @@ TEST_CASE("BVMethods profile evaluation reuse preserves state and boundary sensi
     REQUIRE_THROWS_AS(reused->residual(x,bc),std::invalid_argument);
     reused->setQuasiFermiReferences(0.,0.);reused->setBvMethodsEvaluationReuse(false);
     REQUIRE(exactValueBits(reused->residual(x,bc))==exactValueBits(fresh->residual(x,bc)));
+}
+
+TEST_CASE("Bulk constant-mobility Tri3 uses no surface and preserves small QF drops",
+          "[bvmethods_profile][qf_continuation]") {
+    using namespace vela;
+    DeviceMesh mesh;
+    mesh.addNode({0,0.,0.});
+    mesh.addNode({1,1e-8,0.});
+    mesh.addNode({2,0.,1e-8});
+    mesh.addCell({0,CellType::Tri3,0,{0,1,2}});
+    mesh.addRegion({0,"bulk","Si",{0}});
+    mesh.buildEdges();
+    BoxGeometryBuilder::Options box;
+    box.poissonPermittivityPolicy=BoxGeometryBuilder::PoissonPermittivityPolicy::CellMaterial;
+    box.cellBoxPolicy=BoxGeometryBuilder::CellBoxPolicy::DelaunayTransfer;
+    mesh.buildBoxGeometry(box);
+    MaterialDatabase db;
+    DopingModel doping(3);
+    DDScalingSpec scaling;
+    scaling.coupledOperator="bvmethods_tri3_qf";
+    scaling.stateVariables="potential_quasi_fermi";
+    auto assemble=[&](const std::string& model) {
+        auto mobility=mobilityModelConfig(model);
+        mobility.dopingConcentrationBasis="total_impurity";
+        mobility.highFieldDrivingForce="quasi_fermi_gradient";
+        CoupledDDAssembler a(mesh,db,doping,constants::Vt_300,mobility,
+            RecombinationModelConfig{},BandgapNarrowingConfig{},ImpactIonizationModelConfig{},
+            {},{},scaling,{},CarrierStatisticsConfig{"fermi_dirac_joyce_dixon"});
+        VectorXd x=VectorXd::Zero(9);
+        x.head(3).setConstant(.625);
+        a.setQuasiFermiReferenceFields(x.head(3), x.head(3));
+        const auto flux=[&] {
+            return a.bvMethodsTransportResidual(x,BvMethodsTransportPurpose::terminalValue);
+        };
+        const VectorXd equilibrium=flux();
+        REQUIRE(equilibrium.isZero(0.));
+        for (int row : {3,6}) {
+            const auto J=a.bvMethodsTransportJacobian(x);
+            x[row]=std::ldexp(1.,-58);
+            const VectorXd r=flux();
+            REQUIRE(r[row]!=0.);
+            REQUIRE(r.segment(row,3).sum()==Approx(0.).margin(std::abs(r[row])*1e-13));
+            REQUIRE(r[row]/x[row]==Approx(J.coeff(row,row)).epsilon(1e-9));
+            x[row]=0.;
+        }
+    };
+    assemble("constant");
+    REQUIRE_THROWS_WITH(assemble("masetti_field_lombardi"),
+        Catch::Matchers::ContainsSubstring("semiconductor-insulator interface"));
 }
 
 TEST_CASE("BVMethods referenced QF retains sub-ULP flux and its tangent",

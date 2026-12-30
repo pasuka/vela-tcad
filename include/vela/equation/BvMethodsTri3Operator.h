@@ -104,6 +104,9 @@ class BvMethodsTri3Operator {
  std::vector<double> nc_,nv_,ni_;
  std::vector<PreparedElementLombardi> lombardiN_,lombardiP_;
  bool directPopulationSg_=false;
+ bool bulkOnly() const {
+  return cfg_.model=="constant" && problem_.newton.impactIonization.model=="none";
+ }
  double potentialScale_,factor_,vt_;
  struct CellCache {
   Index id;
@@ -111,7 +114,7 @@ class BvMethodsTri3Operator {
   experimental::AvTri3Geometry geometry;
   std::array<double,3> transportAreas_cm2;
   std::array<double,3> coefficientAreas_cm2{};
-  std::array<double,2> normalFieldCoefficients;
+  std::array<double,2> normalFieldCoefficients{};
   std::array<double,3> bulkN,bulkP;
  };
  std::vector<CellCache> cells_;
@@ -174,7 +177,13 @@ public:
    geo_.jacobianFieldDerivatives=true;
   }
   geo_.surface.cellNormalX.clear();geo_.surface.cellNormalY.clear();geo_.surface.cellDistances.clear();geo_.surface.nodeDistances.clear();geo_.highFieldCells.clear();
-  const auto& ec = detail::buildEdgeCellMap(mesh);detail::updateSurfaceMobilityCellGeometry(geo_,mesh,ec,initial.psi,cfg_.surface.coordinateFieldFactor,&materials_);
+  const auto& ec = detail::buildEdgeCellMap(mesh);
+  // Bulk constant mobility needs only the triangle stencils. Requiring a
+  // Lombardi distance here would exclude junctions without an insulator.
+  if (bulkOnly())
+   detail::updateElementHighFieldGeometry(geo_,mesh,ec,materials_);
+  else
+   detail::updateSurfaceMobilityCellGeometry(geo_,mesh,ec,initial.psi,cfg_.surface.coordinateFieldFactor,&materials_);
   auto bc=cfg_;if(bc.model!="constant")bc.model="masetti";bulk_=makeMobilityModel(bc);
   const auto& ion=problem.newton.impactIonization;
   auto invcm=[&](double a){return units.internalInverseLengthToMInv(a)/100.;};
@@ -209,6 +218,10 @@ public:
     a.geometry.boxAreas_cm2[k]=avalancheWeights[k]*units.areaM2PerInternal()*1e4;
     auto imp=problem.doping.totalImpurity(i);a.bulkN[k]=bulk_->electronMobility(materials_[cid],imp,0,0);a.bulkP[k]=bulk_->holeMobility(materials_[cid],imp,0,0);
    }
+   if (bulkOnly()) {
+    cells_.push_back(a);
+    continue;
+   }
    const Point2 distanceGradient=shape1*(geo_.surface.nodeDistances[a.nodes[1]]-geo_.surface.nodeDistances[a.nodes[0]])+shape2*(geo_.surface.nodeDistances[a.nodes[2]]-geo_.surface.nodeDistances[a.nodes[0]]);
    a.normalFieldCoefficients={shape1.dot(distanceGradient)*cfg_.surface.coordinateFieldFactor,
                               shape2.dot(distanceGradient)*cfg_.surface.coordinateFieldFactor};
@@ -216,6 +229,7 @@ public:
    S<<z[0],z[2],z[1],z[3];auto P=(S/cfg_.surface.coordinateFieldFactor*G.inverse()).eval();
    a.geometry.currentProjection={P(0,0),P(0,1),P(1,0),P(1,1)};cells_.push_back(a);
   }
+  if (bulkOnly()) return;
   lombardiN_.resize(n);lombardiP_.resize(n);
   for(int i=0;i<n;++i)if(electronActive_[i]) {
    const double distance=geo_.surface.nodeDistances[i],impurity=problem.doping.totalImpurity(i);
@@ -228,6 +242,10 @@ public:
      const BvMethodsRepresentativeMobilities* mobilityValues=nullptr,bool auditMobility=false) const {
   const auto units=problem_.newton.inputScaling.unitSystem();const int n=problem_.mesh.numNodes();BvMethodsTri3Evaluation out;
   out.electronGeneration=VectorXd::Zero(n);out.holeGeneration=VectorXd::Zero(n);out.absoluteSource=VectorXd::Zero(3*n);out.source=VectorXd::Zero(3*n);out.allGeneration=VectorXd::Zero(n);
+  if (bulkOnly()) {
+   out.jacobian.resize(3*n,3*n);
+   return out;
+  }
   std::vector<Eigen::Triplet<double>> entries;if(derivatives)entries.reserve(cells_.size()*54);
   const auto nodes=nodeStatistics(state,false,columns);
   const bool useScalar=scalar && !derivatives && supportsTransportValues(state) &&
