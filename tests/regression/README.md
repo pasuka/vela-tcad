@@ -1008,7 +1008,7 @@ not certify local continuity. The 300 K runs also capture the final device
 system. The PN test checks that a zero-bias checkpoint is rejected at the
 end of the forward sweep. Agreement with external curves at other
 temperatures is outside these tests. See `isothermal-reports` for the
-emitted CMD files, logs and current summaries in A/µm.
+emitted CMD files, logs and current summaries in A/um.
 
 ### Frozen density systems
 
@@ -1026,14 +1026,14 @@ a Newton update. The runner checks the original stage and its input files
 against checkpoint metadata and requires matching contact biases. The
 tool checks the three nodal blocks in `system/physical.mtx`
 and `system/vectors.csv`. The CSV uses zero-based row indices and repeats
-the nodal potential (V) and densities (m⁻³) for each block. Matrix Market
-indices start at one. The RHS is −F. For compensated states, `packed`
+the nodal potential (V) and densities (m^-3) for each block. Matrix Market
+indices start at one. The RHS is -F. For compensated states, `packed`
 and `state_low` hold the high and low parts in internal units. Multiply a
 direction by `column_scale` to obtain physical potential and internal
 density increments. Prescribed rows are identities. The tangent precedes
 row equilibration. Compensated captures require avalanche to be disabled.
 Ordinary population captures use the packed device coordinates. The summary records input and output hashes and terminal
-currents (A/µm).
+currents (A/um).
 
 For native comparisons match the mesh, active rows, terminal biases,
 units, column scales, residual signs and Newton iteration. A pre-update
