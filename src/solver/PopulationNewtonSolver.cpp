@@ -260,6 +260,21 @@ NewtonResult NewtonSolver::solvePopulation(const DDSolution& initial) const {
     }
     return out;
 }
+NewtonLinearSystemEvaluation NewtonSolver::frozenCompensatedPopulation(const DDSolution& state) const
+{
+    if (!cfg_.compensatedPopulationState || cfg_.impactIonization.model != "none" ||
+        state.populationLow.size() != 3 * mesh_.numNodes())
+        throw std::invalid_argument("Expected compensated population checkpoint without avalanche");
+    auto assembler = makeArclengthAssembler();
+    const auto boundary = buildBoundaryConditions(*assembler);
+    NewtonLinearSystemEvaluation result;
+    result.potentialScale = buildScalingSpec().V0;
+    const auto physical = assembler->compensatedPopulationDiagnostics(
+        state.psi, state.n, state.p, state.populationLow, boundary, false, &result.physicalJacobian);
+    result.residual = physical.residual;
+    return result;
+}
+
 NewtonResult NewtonSolver::solveCompensatedPopulation(const DDSolution& initial) const
 {
     auto assembler = makeArclengthAssembler();

@@ -487,6 +487,44 @@ Scharfetter {
                              solver["mobility"]["electron_mu_const_cm2_V_s"])
             self.assertEqual(right["srh_doping_dependence"]["hole_temperature_exponent"], -1.5)
 
+    def test_regional_population_sidecar_does_not_override_physics(self):
+        cmd = nonlinear_junction(self.root)
+        cmd.write_text("Physics { Recombination(SRH(DopingDep)) }\n" +
+                       cmd.read_text().split("\n", 1)[1])
+        sidecar = self.root / "numerics.json"
+        controls = {"state_variables": "potential_density", "primary_variable_coordinates": "unit",
+                    "compensated_population_state": True, "continuity_row_scaling": {"enabled": False},
+                    "quasi_fermi_reference": "none", "quasi_fermi_update_limit_V": 0.0}
+        spec = {"schema": "vela.sdevice_sidecar.v1", "solver": controls}
+        args = (str(cmd), "--check", "--vela-config", str(sidecar))
+        sidecar.write_text(json.dumps(spec))
+        self.assert_exit(0, self.call(*args))
+        solver = json.loads((self.work / "simulation_stage01.json").read_text())["solver"]
+        self.assertTrue(solver["compensated_population_state"])
+        self.assertEqual({r["name"] for r in solver["region_physics"]}, {"left", "right"})
+        # Valid for a non-regional sidecar. Exercise the regional guard,
+        # rather than failing schema validation on an unknown option.
+        controls["mobility"] = {"edge_averaging": "element_box"}
+        sidecar.write_text(json.dumps(spec))
+        result = self.call(*args)
+        self.assert_exit(4, result)
+        self.assertIn("regional Physics", result.stderr)
+
+    def test_regional_population_requires_supported_bulk_transport(self):
+        from vela_sdevice.deck_emit.regional import validate_regional_stage
+        from vela_sdevice.deck_emit.common import DeckEmitError
+        model = {"method": "newton", "state_variables": "potential_density",
+                 "primary_variable_coordinates": "unit", "mobility": {"model": "constant"},
+                 "impact_ionization": {"model": "none"}}
+        validate_regional_stage(model, {})
+        validate_regional_stage({**model, "compensated_population_state": True}, {})
+        for change in ({"mobility": {"model": "masetti"}},
+                       {"primary_variable_coordinates": "physical"},
+                       {"impact_ionization": {"model": "van_overstraeten"}},
+                       {"arithmetic_precision": "extended80", "require_end_to_end_precision": False}):
+            with self.subTest(change=change), self.assertRaisesRegex(DeckEmitError, "regional Physics"):
+                validate_regional_stage({**model, **change}, {})
+
     def test_regional_capability_matrix(self):
         from copy import deepcopy
         from vela_sdevice.deck_emit.regional import validate_regional_stage

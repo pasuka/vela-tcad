@@ -424,10 +424,19 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                 fields.append(added[-1])
         _decision(decisions, "CurrentPlot", measurements, "current_plot.json", added,
                   "Evaluate spatial requests on selected current rows. Added implicit nodal fields listed here.")
+    # Numerical coordinates do not override the named regions from CMD/PAR.
+    regional_population = (
+        solver_overrides.get("state_variables") == "potential_density"
+        and solver_overrides.get("primary_variable_coordinates") == "unit"
+        and set(sidecar) <= {"schema", "description", "solver"}
+        and set(solver_overrides) <= {
+            "state_variables", "primary_variable_coordinates", "quasi_fermi_reference",
+            "quasi_fermi_update_limit_V", "compensated_population_state", "continuity_row_scaling",
+        })
     regional = apply_regional_physics(
         ir["physics"], mesh, report, solver,
         special_profile=slot_context or slot_idvd_population or bvmethods_strategy or two_terminal
-        or igbt_breakdown or electron_initialization or sidecar)
+        or igbt_breakdown or electron_initialization or (sidecar and not regional_population))
     if mixed_policy == "regional_qf_mixed":
         if not regional:
             raise DeckEmitError("E407", detail="--allow-mixed-extended80 requires effective regional Physics "
@@ -763,7 +772,9 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
                     "min_weight": 1e-12, "max_weight": 1e18},
                 global_continuity_closure={"mode": "enforce", "tolerance": 0.01, "source_floor": 1e-14})
             _decision(decisions, "Coupled", source["equations"], "solver.method", "newton",
-                      "Continue the accepted state with referenced quasi-Fermi coordinates", stage=index)
+                      ("Continue the accepted state with population coordinates"
+                       if use_sidecar and solver_overrides.get("state_variables") == "potential_density"
+                       else "Continue the accepted state with referenced quasi-Fermi coordinates"), stage=index)
         if sti_bv:
             deck["solver"]["line_search"] = False
         if sti_bv and (not input_state or sti_binding) and method == "newton":

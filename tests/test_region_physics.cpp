@@ -3,6 +3,7 @@
 #include "vela/solver/GummelSolver.h"
 #include "vela/post/RegionalAvalanche.h"
 #include <filesystem>
+#include <limits>
 #include <fstream>
 #include <random>
 #include <sstream>
@@ -172,6 +173,96 @@ TEST_CASE("Regional SG mobility and recombination agree with the residual and it
     }
 }
 
+TEST_CASE("Regional population continuity balances SG flux and has a consistent tangent",
+          "[region_physics][population]")
+{
+    auto json = localSolver();
+    json["state_variables"] = "potential_density";
+    json["primary_variable_coordinates"] = "unit";
+    json["coupled_operator"] = "legacy";
+    json["carrier_statistics"] = {{"model", "boltzmann"}};
+    const auto cfg = newtonConfigFromJson(json);
+    const auto mesh = twoRegions();
+    const MaterialDatabase materials;
+    const DopingModel doping(mesh.numNodes());
+    DDScalingSpec scaling;
+    scaling.stateVariables = cfg.stateVariables;
+    scaling.enabled = true;
+    scaling.V0 = constants::Vt_300;
+    scaling.C0 = 1.e21;
+    scaling.D0 = .01;
+    CoupledDDAssembler dd(mesh, materials, doping, constants::Vt_300, cfg.mobility,
+                          cfg.sourceConfig(), {}, {}, {}, {}, scaling);
+    CoupledDDState state;
+    state.psi = VectorXd::LinSpaced(4, 0.01, 0.04);
+    state.n = VectorXd::LinSpaced(4, 2.e21, 6.e21);
+    state.p = VectorXd::LinSpaced(4, 5.e21, 1.e21);
+    const VectorXd x = dd.pack(state);
+    const auto rows = dd.carrierContinuityTermDiagnostics(x, {});
+    const VectorXd residual = dd.residual(x, {});
+    REQUIRE(rows.size() == 4);
+    for (const auto& row : rows) {
+        CHECK(row.electronRecombination > 0.);
+        CHECK(row.electronRecombination == row.holeRecombination);
+        CHECK(residual[4+row.nodeId] == Catch::Approx(row.electronFlux + row.electronRecombination));
+        CHECK(residual[8+row.nodeId] == Catch::Approx(row.holeFlux + row.holeRecombination));
+    }
+    const auto J = dd.assembleJacobian(x, {}, false);
+    VectorXd dx = x;
+    dx.head(4) *= -0.5;
+    dx.tail(4) *= -1.;
+    const Real h = 1.e-5;
+    const VectorXd fd = (dd.residual(x+h*dx, {}) - dd.residual(x-h*dx, {})) / (2*h);
+    const VectorXd analytic = J*dx;
+    // The packed assembler stores psi/V0. The compensated API takes volts.
+    const VectorXd psiV = dd.unpack(x).psi * scaling.V0;
+    const VectorXd low = VectorXd::Zero(12);
+    SparseMatrixd compensatedJ;
+    const auto physical = dd.compensatedPopulationDiagnostics(
+        psiV, state.n, state.p, low, {}, false, &compensatedJ);
+    for (const auto& row : rows) {
+        const auto& term = physical.unconstrainedTerms.at(row.nodeId);
+        CHECK(term.electronRecombination == Catch::Approx(row.electronRecombination).epsilon(1.e-11));
+        CHECK(term.electronFlux == Catch::Approx(row.electronFlux).epsilon(1.e-11));
+        CHECK(term.holeFlux == Catch::Approx(row.holeFlux).epsilon(1.e-11));
+    }
+    // Isolate the regional sources. The same high population on both sides
+    // gives zero excess until the sub-ULP correction is included.
+    const Real ni = dd.intrinsicDensity().at(0);
+    const VectorXd equilibrium = VectorXd::Constant(4, ni);
+    VectorXd tail = VectorXd::Zero(12);
+    tail.segment(4,4).setConstant(ni * std::numeric_limits<Real>::epsilon() / 8.);
+    REQUIRE(ni + tail[4] == ni);
+    const auto excess = dd.compensatedPopulationDiagnostics(
+        VectorXd::Zero(4), equilibrium, equilibrium, tail, {}, false);
+    const auto deficit = dd.compensatedPopulationDiagnostics(
+        VectorXd::Zero(4), equilibrium, equilibrium, -tail, {}, false);
+    for (int node : {0, 1, 2}) {
+        CHECK(excess.unconstrainedTerms[node].electronRecombination > 0.);
+        CHECK(deficit.unconstrainedTerms[node].electronRecombination < 0.);
+    }
+    // The right-only vertex uses Auger, which may suppress generation.
+    CHECK(excess.unconstrainedTerms[3].electronRecombination > 0.);
+
+    // Compensated Newton uses relative population corrections. Perturb both
+    // densities independently so a missing Auger or SRH derivative is visible.
+    const VectorXd direction = VectorXd::LinSpaced(12, -.7, 1.);
+    const auto shifted = [&](Real step) {
+        return dd.compensatedPopulationDiagnostics(
+            psiV + scaling.V0 * step * direction.head(4),
+            state.n + step * state.n.cwiseProduct(direction.segment(4, 4)),
+            state.p + step * state.p.cwiseProduct(direction.tail(4)), low, {}, false).residual;
+    };
+    const VectorXd centered = (shifted(h) - shifted(-h)) / (2*h);
+    const VectorXd tangent = compensatedJ * direction;
+    for (int block : {0,4,8}) {
+        CHECK((tangent-centered).segment(block,4).norm() <= 2.e-6 * centered.segment(block,4).norm());
+        CAPTURE(block);
+        REQUIRE(fd.segment(block,4).norm() > 0.);
+        CHECK((fd-analytic).segment(block,4).norm() <= 2.e-6 * fd.segment(block,4).norm());
+    }
+}
+
 TEST_CASE("Regional configuration rejects invalid inputs and inactive solver paths", "[region_physics]")
 {
     auto json = localSolver();
@@ -183,7 +274,18 @@ TEST_CASE("Regional configuration rejects invalid inputs and inactive solver pat
     SECTION("incomplete mobility") { row.erase("mup"); }
     SECTION("unknown parameter") { row["tau_bad"] = 1.e-9; }
     SECTION("negative Auger coefficient") { row["auger_cn_m6_per_s"] = -1; }
-    SECTION("coordinate mismatch") { json["state_variables"] = "potential_density"; }
+    SECTION("population without Unit coordinates") {
+        json["state_variables"] = "potential_density";
+        json["coupled_operator"] = "legacy";
+        json["carrier_statistics"] = {{"model", "boltzmann"}};
+    }
+    SECTION("regional population with field-dependent transport") {
+        json["state_variables"] = "potential_density";
+        json["primary_variable_coordinates"] = "unit";
+        json["coupled_operator"] = "legacy";
+        json["carrier_statistics"] = {{"model", "boltzmann"}};
+        json["mobility"] = {{"model", "masetti"}};
+    }
     SECTION("unsupported source") { row["recombination"] = {"avalanche"}; }
     SECTION("unknown mesh region") {
         row["name"] = "missing";

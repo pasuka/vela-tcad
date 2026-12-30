@@ -952,6 +952,45 @@ bias must be at most 1% of the largest absolute terminal current.
 The MOS case uses 1 V gate bias and the fixture's population and
 interface discretization with constant mobility and SRH only.
 PN covers Auger, BJT covers Fermi statistics and OldSlotboom.
-These tests do not establish agreement with external
-reference curves at uncalibrated temperatures. See `isothermal-reports`
-for the emitted CMD files, logs and final current summaries in A/um.
+All three tests check Unit potential and density coordinates in each
+coupled deck. PN and BJT use compensated population Newton. For their
+voltage ramps every accepted point must satisfy the enforced local
+carrier-row and global continuity checks. BJT uses the effective-potential
+Fermi SG formulation required by this operator. The MOS fixture keeps its
+own population stopping policy. Its terminal balance check alone does
+not certify local continuity. The 300 K runs also capture the final device
+system. The PN test checks that a zero-bias checkpoint is rejected at the
+end of the forward sweep. Agreement with external curves at other
+temperatures is outside these tests. See `isothermal-reports` for the
+emitted CMD files, logs and current summaries in A/µm.
+
+### Frozen density systems
+
+Use a completed single-voltage stage and its unmodified mesh, material,
+doping, CSV and HDF5 files. Keep one directory per run. For example, from
+the project root run
+
+```sh
+python scripts/validation/capture_density_baseline.py --runner build/vela_example_runner --deck path/to/trial_vela/simulation_stage01.json --output build/frozen-pn
+```
+
+The capture tool reads the last converged point, uses the inner voltage
+for a load line and reassembles the device without an external circuit or
+a Newton update. The runner checks the original stage and its input files
+against checkpoint metadata and requires matching contact biases. The
+tool checks the three nodal blocks in `system/physical.mtx`
+and `system/vectors.csv`. The CSV uses zero-based row indices and repeats
+the nodal potential (V) and densities (m⁻³) for each block. Matrix Market
+indices start at one. The RHS is −F. For compensated states, `packed`
+and `state_low` hold the high and low parts in internal units. Multiply a
+direction by `column_scale` to obtain physical potential and internal
+density increments. Prescribed rows are identities. The tangent precedes
+row equilibration. Compensated captures require avalanche to be disabled.
+Ordinary population captures use the packed device coordinates. The summary records input and output hashes and terminal
+currents (A/µm).
+
+For native comparisons match the mesh, active rows, terminal biases,
+units, column scales, residual signs and Newton iteration. A pre-update
+Jacobian belongs with its pre-update RHS. A comparison to an accepted
+state on a different set of degrees of freedom must identify the common
+rows and retain any circuit unknown separately.

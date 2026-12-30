@@ -351,6 +351,14 @@ The `frozen_population` profile assembles `physical.mtx` and `vectors.csv`
 from the supplied state with `potential_density` variables at the named
 `contact` bias. It records the packed unknown and unpacked physical fields
 alongside the RHS. It performs no linear solve or Newton update.
+For a compensated checkpoint without avalanche, the matrix is the
+transport tangent used by compensated Newton before row equilibration.
+The CSV adds the state correction and the scale of each column. For
+an accepted sweep baseline, the [capture tool](../scripts/validation/capture_density_baseline.py)
+also sets `accepted_stage_file` to the original stage JSON. The probe then
+checks the accepted state role, density coordinates, contact biases,
+reference potential, mesh identity and configuration and input hashes.
+Ordinary restart and diagnostic state loading retain their bias semantics.
 
 Only this probe accepts top-level
 `diagnostic_freeze_transport_qf_mobility: true`. It removes the direct QF-gradient
@@ -6315,10 +6323,34 @@ Region = "right" {
 
 - The supported path uses a silicon-only Tri3 mesh with barycentric volumes,
   one uniform lattice temperature, Boltzmann statistics, edge SG mobility and
-  coupled Newton in quasi-Fermi coordinates. Poisson initialization is
-  supported. Tunneling, quantum corrections, surface mobility,
-  population operators, sidecars and special device profiles are excluded.
+  coupled Newton. Quasi-Fermi coordinates remain the default for this
+  regional path. Poisson initialization is supported. Tunneling, quantum
+  corrections, surface mobility and special device profiles are excluded.
   Uniform decks retain the existing strategy selection.
+- For regional concentration Newton use the legacy operator in double
+  precision with constant mobility, no avalanche, and the following
+  numerical sidecar. The two densities are the independent carrier
+  variables. Compensation stores low parts for potential and both
+  populations. Its stopping test uses the physical residual and the
+  configured continuity gates. The region-specific SRH and Auger rates
+  and derivatives are reduced using each region's control-volume share.
+  The regional sidecar accepts only the solver keys shown here, plus
+  optional top-level `description`. Physical parameters stay in CMD/PAR.
+
+  ```json
+  {
+    "schema": "vela.sdevice_sidecar.v1",
+    "solver": {
+      "state_variables": "potential_density",
+      "primary_variable_coordinates": "unit",
+      "compensated_population_state": true,
+      "quasi_fermi_reference": "none",
+      "quasi_fermi_update_limit_V": 0.0,
+      "continuity_row_scaling": {"enabled": false}
+    }
+  }
+  ```
+
 - The default arithmetic is double. For regional QF, `Math { ExtendedPrecision(80) }`
   together with `--allow-mixed-extended80` selects `regional_qf_mixed`.
   Direct JSON requires the extended80 runner, `solver.arithmetic_precision`

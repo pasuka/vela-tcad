@@ -1,5 +1,6 @@
 """Run short, generic sd-sim temperature sweeps on three device topologies."""
 import argparse
+import csv
 import json
 import math
 import os
@@ -15,6 +16,7 @@ from run_mos_sdevice_ci import stage_simplemos
 from test_sdevice_orchestrator import nonlinear_junction
 from vela_sdevice.materials import default_models_par_path
 from vela_sdevice.plt import read_plt_document
+from validation.capture_density_baseline import capture
 
 
 def stage(work, case, temperature):
@@ -78,17 +80,50 @@ Solve {{
     return terminal, goal, set(contacts)
 
 
+def check_checkpoint(runner, folder, final_index, case):
+    deck = folder / f"simulation_stage{final_index:02d}.json"
+    frozen = folder.parent / "frozen"
+    summary = capture(runner, deck, frozen)
+    if summary["compensated"] != (case in ("pn", "bjt")):
+        raise ValueError("Unexpected frozen Newton coordinates")
+    if case != "pn":
+        return
+
+    # The equilibrium archive has the same mesh and node count. It must
+    # still be rejected at the end of the forward-bias ramp.
+    probe = json.loads((frozen / "probe.json").read_text(encoding="utf-8"))
+    probe["state_file"] = str((folder / "stage00_state.h5").resolve())
+    probe["linear_system_output_dir"] = "mismatch"
+    (frozen / "wrong_stage.json").write_text(json.dumps(probe), encoding="utf-8")
+    result = subprocess.run([runner, "--config", "wrong_stage.json"], cwd=frozen,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if not result.returncode or "does not match accepted contact biases" not in result.stdout:
+        raise ValueError(f"Unexpected cross-stage probe result: {result.stdout}")
+
+
 def run(launcher, root, case, temp):
     work = Path(tempfile.mkdtemp(dir=root, prefix=f"{case}-{temp}-"))
     print(work, flush=True)
     terminal, goal, contacts = stage(work, case, temp)
+    if case in ("pn", "bjt"):
+        # Keep CMD/PAR physics and the existing continuity gates. The legacy
+        # operator otherwise inherits contact QF references on warm starts.
+        controls = {"state_variables": "potential_density", "primary_variable_coordinates": "unit",
+                    "quasi_fermi_reference": "none", "quasi_fermi_update_limit_V": 0.,
+                    "compensated_population_state": True,
+                    "continuity_row_scaling": {"enabled": False}}
+        if case == "bjt":
+            # Integral Fermi SG for the compensated population operator.
+            controls["carrier_statistics"] = {"sg_formulation": "effective_potential"}
+        (work / "numerics.json").write_text(json.dumps(
+            {"schema": "vela.sdevice_sidecar.v1", "solver": controls}), encoding="utf-8")
     env = dict(os.environ, VELA_PYTHON=sys.executable, VELA_BIN=str(launcher.parent),
                VELA_LINEAR_SOLVER="umfpack", VELA_LINEAR_THREADS="1", OMP_NUM_THREADS="1")
     with (work / "run.log").open("wb") as log:
         result = subprocess.run([str(launcher), "--exit-on-failure", "--keep-intermediate", "--plot-final-only",
                         "--threads", "1", "--physical-constants-profile", "sentaurus_u2022_12",
                         *(["--doping-mode", "reported"] if case == "bjt" else []),
-                        *(["--vela-config", "numerics.json"] if case == "mos" else []), "trial.cmd"],
+                        "--vela-config", "numerics.json", "trial.cmd"],
                        env=env, cwd=work, stdout=log, stderr=subprocess.STDOUT)
     output = work / "trial_vela"
     if result.returncode:
@@ -103,7 +138,44 @@ def run(launcher, root, case, temp):
     stages = read("run_manifest.json")["stages"]
     if not stages or not all(s["runner_exit_code"] == 0 and s["goal_reached"] for s in stages):
         raise ValueError("Incomplete solve")
-    solver = read(f"simulation_stage{len(stages)-1:02d}.json")["solver"]
+    for index in range(len(stages)):
+        solver = read(f"simulation_stage{index:02d}.json")["solver"]
+        if (solver.get("state_variables") != "potential_density"
+                or solver.get("primary_variable_coordinates") != "unit"):
+            raise ValueError(f"{case} stage {index} must use Unit population coordinates")
+        if index:
+            with (output / f"stage{index:02d}.csv").open() as stream:
+                points = list(csv.DictReader(stream))
+            if not points:
+                raise ValueError(f"Empty sweep at {temp} K")
+        if case in ("pn", "bjt"):
+            if not solver.get("compensated_population_state"):
+                raise ValueError("Expected compensated population Newton")
+            if index:
+                for gate in ("carrier_row_convergence", "global_continuity_closure"):
+                    if solver.get(gate, {}).get("mode") != "enforce":
+                        raise ValueError(f"Missing enforced {gate}")
+                if any(
+                    row["converged"] != "1"
+                    or row["newton_convergence_reason"] != "compensated_population_residual"
+                    or row["carrier_row_violations"] != "0"
+                    or row["global_continuity_closure_satisfied"] != "1"
+                    for row in points
+                ):
+                    raise ValueError(f"Unqualified concentration sweep at {temp} K")
+        if index:
+            for row in points:
+                for name in contacts:
+                    # CSV components use the signed particle-flux convention.
+                    electron, hole, total = (float(row[f"contact_{name}_{key}_A_per_um"])
+                                             for key in ("electron", "hole", "total"))
+                    scale = max(abs(electron), abs(hole), abs(total))
+                    if (not all(map(math.isfinite, (electron, hole, total)))
+                            or abs(electron - hole - total) > 8 * math.ulp(scale)):
+                        raise ValueError(f"Inconsistent current components for {name} at {temp} K")
+    if temp == 300:
+        runner = launcher.with_name("vela_example_runner" + launcher.suffix)
+        check_checkpoint(runner, output, len(stages) - 1, case)
     si = next(m for m in read("materials.json")["materials"] if m["name"] == "Si")
     if solver["temperature_K"] != temp or si["temperature_K"] != temp:
         raise ValueError("Inconsistent temperature")

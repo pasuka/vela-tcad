@@ -103,7 +103,8 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
         mobilityConfig_.carrierCurrentDiscretization != "scharfetter_gummel_edge" ||
         !supportedMobility ||
         mobilityConfig_.contactElectricFieldFallback ||
-        recombination_.augerEnabled() || recombination_.bandToBandEnabled() ||
+        (recombination_.augerEnabled() && regionalSources_.empty()) ||
+        recombination_.bandToBandEnabled() ||
         (!integralFermi && std::any_of(bands_.ni.begin(), bands_.ni.end(), [](Real v) { return v <= 0.; })) ||
         (impactIonizationEnabled_ &&
          (!detail::usesElementEdgeGssLauxAvalancheSource(impactIonizationConfig_) ||
@@ -537,7 +538,7 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
                 add(2*count+i, count+i, dn);
                 add(2*count+i, 2*count+i, dp);
             }
-        } else if (!integralFermi && recombination_.srhEnabled()) {
+        } else if (!integralFermi && (recombination_.srhEnabled() || !regionalSources_.empty())) {
             Real excess;
             if constexpr (binary64) {
                 experimental::ExpansionProductSum product;
@@ -551,10 +552,35 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
                      std::log1p(static_cast<ArithmeticReal>(hp[i])));
                 excess = static_cast<Real>(static_cast<ArithmeticReal>(bands_.ni[i])*bands_.ni[i] * std::expm1(logExcess));
             }
-            term.electronRecombination = term.holeRecombination =
-                recombination_.srhRateFromExcessProduct(excess,electrons[i],holes[i],bands_.ni[i],
-                    recombination_.srhDopingConcentration(doping_.donors(i),doping_.acceptors(i))) *
-                srhVol_[i]*sourceFactor/continuityScale;
+            if (regionalSources_.empty()) {
+                term.electronRecombination = term.holeRecombination =
+                    recombination_.srhRateFromExcessProduct(excess,electrons[i],holes[i],bands_.ni[i],
+                        recombination_.srhDopingConcentration(doping_.donors(i),doping_.acceptors(i))) *
+                    srhVol_[i]*sourceFactor/continuityScale;
+            } else {
+                // Reduce the rates and their full derivatives with the same dual-volume shares.
+                // Forming n*p-ni^2 again in binary64 would lose the low parts near equilibrium.
+                const auto source = regionalSources_.integrate<3>(i, [&](const RecombinationModel& model) {
+                    const Real doping = model.srhDopingConcentration(doping_.donors(i), doping_.acceptors(i));
+                    const Real rate = model.totalRateFromExcessProduct(
+                        excess, electrons[i], holes[i], bands_.ni[i], doping);
+                    if (!transportJacobian)
+                        return std::array<Real, 3>{rate, 0., 0.};
+                    const auto partial = model.totalRateDerivativesFromExcessProduct(
+                        excess, electrons[i], holes[i], bands_.ni[i], doping);
+                    return std::array<Real, 3>{rate,
+                        partial.dRateDn + holes[i] * partial.dRateDExcess,
+                        partial.dRateDp + electrons[i] * partial.dRateDExcess};
+                });
+                const Real scale = recombinationVol_[i] * sourceFactor / continuityScale;
+                term.electronRecombination = term.holeRecombination = scale * source[0];
+                if (transportJacobian) {
+                    for (int row : {count+i, 2*count+i}) {
+                        add(row, count+i, scale * source[1] * n[i]);
+                        add(row, 2*count+i, scale * source[2] * p[i]);
+                    }
+                }
+            }
         }
         const auto thermionic = bcs.thermionic.find(i);
         if (thermionic != bcs.thermionic.end()) {

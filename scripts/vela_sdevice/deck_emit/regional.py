@@ -39,6 +39,11 @@ def validate_regional_stage(solver, sweep):
     require(isfinite(temperature) and temperature > 0, "a positive finite temperature")
     _check_values("transport", solver)
     precision = solver.get("arithmetic_precision", "double")
+    if solver.get("state_variables") == "potential_density":
+        require(precision == "double" and solver.get("primary_variable_coordinates") == "unit"
+                and solver["mobility"]["model"] == "constant"
+                and solver["impact_ionization"]["model"] == "none",
+                "double Unit population coordinates with constant mobility and no avalanche")
     require(precision == "double" or (
         precision == "extended80" and solver.get("require_end_to_end_precision") is False
         and "extended80_stage_profile" not in solver),

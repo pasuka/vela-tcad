@@ -1,6 +1,6 @@
 {
   "transport": {
-    "state_variables": ["potential_quasi_fermi"],
+    "state_variables": ["potential_quasi_fermi", "potential_density"],
     "coupled_operator": ["legacy"],
     "split_dd_state": [false],
     "recombination_volume_policy": ["legacy_node"]

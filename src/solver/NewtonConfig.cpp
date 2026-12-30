@@ -453,6 +453,12 @@ static void parseRegionPhysics(const nlohmann::json& parent, NewtonConfig& cfg, 
         require("impact_ionization", "source_jacobian", impact.sourceJacobianMode);
     }
     require("transport", "state_variables", cfg.stateVariables);
+    if (cfg.stateVariables == "potential_density" &&
+        (cfg.primaryVariableCoordinates != "unit" || parent.value("arithmetic_precision", "double") != "double" ||
+         cfg.mobility.model != "constant" || impact.model != "none"))
+        throw std::invalid_argument(
+            "region_physics with potential_density requires double Unit coordinates, "
+            "constant mobility and no avalanche");
     require("transport", "coupled_operator", cfg.coupledOperator);
     require("transport", "split_dd_state", cfg.splitDDState);
     if (impact.model != "none" && impact.temperature_K != cfg.temperature_K)
@@ -461,7 +467,7 @@ static void parseRegionPhysics(const nlohmann::json& parent, NewtonConfig& cfg, 
     if (cfg.electronQuantumPotential.enabled || usesFermiDirac(cfg.carrierStatistics) ||
         !cfg.mobility.supportsRegionalMobility() || cfg.carrierDiagonalFloor.enabled ||
         cfg.bandToBand.model != "none" || !cfg.recombinationMaterials.empty())
-        throw std::invalid_argument("region_physics requires classical isothermal Newton QF with constant or Masetti SG mobility");
+        throw std::invalid_argument("region_physics requires classical isothermal Newton with constant or Masetti SG mobility");
     for (const auto& row : rows) {
         if (!row.is_object() || !row.contains("name") || !row.at("name").is_string())
             throw std::invalid_argument("region_physics requires named region objects");

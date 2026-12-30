@@ -1533,7 +1533,37 @@ nlohmann::json runNewtonLinearSystemProbe(const std::string& configFile, const n
     NewtonProblem problem = loadNewtonProblem(configFile, cfg);
     problem.newton.diagnosticFreezeTransportQfMobility = cfg.value("diagnostic_freeze_transport_qf_mobility", false);
     DDStateCliScope stateScope(problem, cfg, cfgDir);
-    const auto state = readExternalState(cfgDir, cfg, problem.mesh.numNodes());
+    const auto state = [&] {
+        // A restart can legitimately change bias. A baseline must reproduce the
+        // accepted stage, including fixed contacts and all physical inputs.
+        if (!cfg.contains("accepted_stage_file"))
+            return readExternalState(cfgDir, cfg, problem.mesh.numNodes());
+#ifdef VELA_ENABLE_HDF5_STATE
+        if (outputProfile != "frozen_population")
+            throw std::invalid_argument("accepted_stage_file requires frozen_population");
+        const auto& expected = *vela::activeDDStateArchiveMetadata();
+        const auto archive = vela::readStateArchive(
+            resolvePath(cfgDir, cfg.at("state_file").get<std::string>()), problem.mesh.numNodes(),
+            expected.at("mesh_sha256").get<std::string>());
+        const auto& saved = archive.metadata;
+        const auto contact = cfg.at("contact").get<std::string>();
+        if (saved.at("state_role") != "accepted" || saved.at("state_variables") != "potential_density" ||
+            saved.at("bias_contact") != contact || saved.at("bias_V") != problem.biases.at(contact) ||
+            saved.at("contact_biases_V") != expected.at("contact_biases_V"))
+            throw std::invalid_argument("Frozen population checkpoint does not match accepted contact biases");
+        std::ifstream stage(resolvePath(cfgDir, cfg.at("accepted_stage_file").get<std::string>()));
+        if (!stage)
+            throw std::invalid_argument("Cannot read accepted population stage");
+        const auto source = vela::canonicalizeDeck(nlohmann::json::parse(stage));
+        if (saved.at("source_config_sha256") != vela::stateSha256(source.dump()) ||
+            saved.at("potential_origin_V") != expected.at("potential_origin_V") ||
+            saved.at("input_file_sha256") != expected.at("input_file_sha256"))
+            throw std::invalid_argument("Frozen population checkpoint does not match stage inputs");
+        return vela::restoreDDSolution(archive, problem.newton.inputScaling);
+#else
+        throw std::invalid_argument("Accepted population stages require HDF5 state support");
+#endif
+    }();
     const auto solver = makeNewtonSolver(problem);
     const std::filesystem::path directory = resolvePath(cfgDir, cfg.at("linear_system_output_dir").get<std::string>());
     const auto createOutputDirectory = [&] {
@@ -1554,23 +1584,43 @@ nlohmann::json runNewtonLinearSystemProbe(const std::string& configFile, const n
             throw std::invalid_argument("frozen_population requires potential_density coordinates");
         const auto contact = cfg.at("contact").get<std::string>();
         const auto bias = problem.biases.at(contact);
-        const auto system = solver.makeArclengthSystem(contact, 1e-4, false, &state);
-        const auto packed = solver.packArclengthState(state, &state);
-        const auto matrix = system.jacobian(packed, bias);
-        const vela::VectorXd rhs = -system.residual(packed, bias);
-        const auto evaluated = solver.unpackArclengthState(packed, &state);
+        vela::SparseMatrixd matrix;
+        vela::VectorXd packed, rhs;
+        auto evaluated = state;
+        const bool compensated = problem.newton.compensatedPopulationState;
+        double potentialScale = 1.;
+        if (compensated) {
+            auto frozen = solver.frozenCompensatedPopulation(state);
+            matrix = std::move(frozen.physicalJacobian);
+            rhs = -frozen.residual;
+            potentialScale = frozen.potentialScale;
+            packed.resize(rhs.size());
+            packed << state.psi, state.n, state.p;
+        } else {
+            if (state.populationLow.size())
+                throw std::invalid_argument("Compensated checkpoint requires compensated population settings");
+            const auto system = solver.makeArclengthSystem(contact, 1e-4, false, &state);
+            packed = solver.packArclengthState(state, &state);
+            matrix = system.jacobian(packed, bias);
+            rhs = -system.residual(packed, bias);
+            evaluated = solver.unpackArclengthState(packed, &state);
+        }
         const auto count = evaluated.psi.size();
         const auto& units = problem.newton.inputScaling.unitSystem();
         createOutputDirectory();
         writeMatrix("physical.mtx", matrix);
         std::ofstream out(directory / "vectors.csv");
         out.exceptions(std::ios::badbit | std::ios::failbit);
-        out << "index,packed,rhs,potential_V,electrons_m3,holes_m3\n" << std::setprecision(17);
+        out << "index,packed,rhs,potential_V,electrons_m3,holes_m3"
+            << (compensated ? ",state_low,column_scale" : "") << '\n' << std::setprecision(17);
         for (Eigen::Index i = 0; i < rhs.size(); ++i) {
             const auto node = i % count;
             out << i << ',' << packed(i) << ',' << rhs(i) << ',' << evaluated.psi(node) << ','
                 << units.internalConcentrationToM3(evaluated.n(node)) << ','
-                << units.internalConcentrationToM3(evaluated.p(node)) << '\n';
+                << units.internalConcentrationToM3(evaluated.p(node));
+            if (compensated)
+                out << ',' << state.populationLow[i] << ',' << (i < count ? potentialScale : packed[i]);
+            out << '\n';
         }
         return {{"accepted_updates", 0}, {"qualified", false}, {"output_profile", outputProfile},
                 {"output_directory", directory.string()}, {"bias_V", bias}};

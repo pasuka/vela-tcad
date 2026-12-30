@@ -930,6 +930,9 @@ public:
         const std::vector<std::string>& contacts) const;
     NewtonStepEvaluation evaluateStep(
         const DDSolution& state, Real directionalAuditScale = 0.0) const;
+    /// Frozen compensated transport tangent before row equilibration.
+    /// Columns multiply dpsi/V0, dn/n and dp/p. Prescribed rows are identities.
+    NewtonLinearSystemEvaluation frozenCompensatedPopulation(const DDSolution& state) const;
     NewtonLinearSystemEvaluation evaluateLinearSystem(const DDSolution& state,
         NewtonLinearSystemEvaluation* mobilityAlternative = nullptr,
         int factorRefinementSteps = 0) const;

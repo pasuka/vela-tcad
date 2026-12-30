@@ -1,4 +1,5 @@
 import copy
+import tempfile
 import importlib.util
 from pathlib import Path
 import unittest
@@ -7,6 +8,43 @@ p=Path(__file__).resolve().parents[2]/"scripts/run_bvmethods_profile_regression.
 spec=importlib.util.spec_from_file_location("bv_profile",p)
 module=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+
+class FrozenPopulationTests(unittest.TestCase):
+    def test_reject_incomplete_or_misaligned_device_system(self):
+        spec = importlib.util.spec_from_file_location(
+            "capture_density", p.parent / "validation" / "capture_density_baseline.py")
+        capture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(capture)
+        matrix = ("%%MatrixMarket matrix coordinate real general\n"
+                  "3 3 3\n1 1 2\n2 2 1\n3 3 1\n")
+        table = ("index,rhs,packed,potential_V,electrons_m3,holes_m3\n"
+                 "0,-2,1,0.4,1e20,3e13\n1,4,2,0.4,1e20,3e13\n2,-6,1,0.4,1e20,3e13\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            def inspect(m=matrix, t=table):
+                (folder / "physical.mtx").write_text(m)
+                (folder / "vectors.csv").write_text(t)
+                return capture.inspect_system(folder, 1)
+            self.assertEqual(inspect()["rhs_inf_by_block"], [2., 4., 6.])
+            paired = table.splitlines()
+            paired[0] += ",state_low,column_scale"
+            for i in range(1, len(paired)):
+                paired[i] += ",1e-20,1"
+            for scale in ("1", "0"):
+                paired[1] = paired[1].rsplit(",", 1)[0] + "," + scale
+                (folder / "vectors.csv").write_text("\n".join(paired))
+                if scale == "1":
+                    self.assertEqual(capture.inspect_system(folder, 1, compensated=True)["rows"], 3)
+                else:
+                    with self.assertRaises(ValueError):
+                        capture.inspect_system(folder, 1, compensated=True)
+            with self.assertRaises(ValueError):
+                inspect(m=matrix.replace("3 3 1", "2 3 1"))
+            with self.assertRaises(ValueError):
+                inspect(t=table.replace("2,-6", "2,nan"))
+            with self.assertRaises(ValueError):
+                inspect(t=table.replace("1e20", "2e20", 1))
+
 
 class ProfileManifestTests(unittest.TestCase):
     def manifest(self):
