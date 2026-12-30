@@ -113,14 +113,24 @@ class BVMethodsCmdProfileTests(unittest.TestCase):
     def test_density_refinement_evidence_requires_strict_execution(self):
         from run_bvmethods_ci import density_refinement_summary
         point = dict(density_refinement_steps=2, carrier_row_effective="enforce",
-                     global_continuity_effective="enforce")
+                     global_continuity_effective="enforce", physical_acceptance_configured="enforce",
+                     physical_acceptance_mode="enforce", terminal_kcl_effective="enforce",
+                     load_line_convergence_mode="enforce", load_line_effective="enforce",
+                     load_line_enforced=True, coupled_acceptance_checked=True,
+                     actual_load_line_satisfied=True, terminal_kcl_satisfied=True)
         unchanged = {**point, "density_refinement_steps": 0}
         self.assertEqual(density_refinement_summary([point, unchanged]), dict(
             density_refinement_steps=2, density_refined_points=1, max_density_refinement_steps=2))
-        for invalid in (dict(carrier_row_effective="report"), dict(global_continuity_effective="off"),
-                        dict(density_refinement_steps=True), dict(density_refinement_steps=7)):
+        for key in ("carrier_row_effective", "global_continuity_effective", "load_line_effective",
+                    "load_line_convergence_mode", "physical_acceptance_configured",
+                    "physical_acceptance_mode", "terminal_kcl_effective", "load_line_enforced",
+                    "coupled_acceptance_checked"):
+            for value in (None, "report" if point[key] == "enforce" else False):
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
+                    density_refinement_summary([point, {**point, key: value}])
+        for count in (True, 7, -1):
             with self.assertRaises(ValueError):
-                density_refinement_summary([point, {**point, **invalid}])
+                density_refinement_summary([point, {**point, "density_refinement_steps": count}])
         with self.assertRaises(ValueError):
             density_refinement_summary([unchanged])
 

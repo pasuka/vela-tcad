@@ -5402,7 +5402,9 @@ low parts already satisfied both continuity tests.
 After staging the BVMethods inputs, run the full curve and strict continuity
 check with `python scripts/run_bvmethods_ci.py run --output <staged-directory>
 --launcher <path-to-sd-sim> --numerical-control strict-density`. The report
-requires both gates to be enforced at every point and at least one correction.
+requires at least one correction during the sweep. Every accepted point must
+record a coupled physical check with enforced carrier rows, global continuity,
+terminal KCL and load line. A passing value in report mode is insufficient.
 The usual native curve, breakdown, current stop and published PLT checks apply.
 
 With global closure reporting enabled, the point CSV additionally records

@@ -127,12 +127,22 @@ def continuity_summary(checks, left):
 
 def density_refinement_summary(checks):
     """Reject a successful curve if the requested strict path was bypassed."""
+    # A reported load residual can be within tolerance even when the circuit
+    # would have accepted a violation. Verify enforcement independently.
+    required_modes = ('physical_acceptance_configured', 'physical_acceptance_mode',
+                      'load_line_convergence_mode', 'load_line_effective', 'terminal_kcl_effective',
+                      'carrier_row_effective', 'global_continuity_effective')
     steps = []
     for i, d in enumerate(checks, start=1):
         count = d.get('density_refinement_steps')
-        if (type(count) is not int or not 0 <= count <= 6 or
-                any(d.get(k + '_effective') != 'enforce' for k in ('carrier_row', 'global_continuity'))):
-            raise ValueError(f'Expected strict density refinement at point {i}')
+        if type(count) is not int or not 0 <= count <= 6:
+            raise ValueError(f'Invalid density refinement count at point {i}')
+        for key in required_modes:
+            if d.get(key) != 'enforce':
+                raise ValueError(f'Expected {key}=enforce at point {i}')
+        for key in ('coupled_acceptance_checked', 'load_line_enforced'):
+            if d.get(key) is not True:
+                raise ValueError(f'Expected {key}=true at point {i}')
         steps.append(count)
     if not any(steps):
         raise ValueError('BVMethods did not exercise density refinement')
