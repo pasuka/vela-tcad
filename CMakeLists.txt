@@ -572,7 +572,7 @@ if(TARGET PkgConfig::VELA_MUMPS)
     endif()
     message(STATUS "MUMPS OpenMP direct solver enabled")
     if(MINGW)
-        foreach(dll libmumps-dto.dll libesmumps.dll libscotch.dll libscotcherr.dll libmetis.dll libopenblas.dll libgomp-1.dll libgfortran-5.dll libquadmath-0.dll libbz2-1.dll liblzma-5.dll zlib1.dll)
+        foreach(dll libmumps-dto.dll libesmumps.dll libscotch.dll libscotcherr.dll libmetis.dll libopenblas.dll libgomp-1.dll libgfortran-5.dll libquadmath-0.dll libbz2-1.dll liblzma-5.dll zlib1.dll libz-1.dll)
             if(EXISTS "${VELA_MINGW_RUNTIME_DIR}/${dll}")
                 configure_file("${VELA_MINGW_RUNTIME_DIR}/${dll}" "${CMAKE_CURRENT_BINARY_DIR}/${dll}" COPYONLY)
             endif()
@@ -732,6 +732,19 @@ endif()
 # ---------------------------------------------------------------------------
 add_executable(vela_example_runner src/tools/vela_example_runner.cpp)
 target_link_libraries(vela_example_runner PRIVATE vela_core)
+if(MINGW AND VELA_ENABLE_HDF5_STATE AND TARGET hdf5-shared)
+    # The concurrency regression starts the launcher with a system-only PATH.
+    # Use the linked HDF5 version and stage the UCRT64 compression dependencies.
+    add_custom_command(TARGET vela_example_runner POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:hdf5-shared>" "$<TARGET_FILE_DIR:vela_example_runner>"
+        VERBATIM)
+    foreach(dll IN ITEMS libsz-2.dll libaec-0.dll libz-ng2.dll zlib1.dll)
+        if(EXISTS "${VELA_MINGW_RUNTIME_DIR}/${dll}")
+            configure_file("${VELA_MINGW_RUNTIME_DIR}/${dll}" "${CMAKE_CURRENT_BINARY_DIR}/${dll}" COPYONLY)
+        endif()
+    endforeach()
+endif()
 
 # Each runner links a single arithmetic implementation. Keep both core builds
 # on the same dependency, compiler-option and source configuration.
@@ -1350,9 +1363,9 @@ include(Catch)
 function(vela_catch_discover_tests target_name)
     if(WIN32)
         vela_windows_msys2_test_env(_vela_env)
-        catch_discover_tests(${target_name} ${ARGN} PROPERTIES ENVIRONMENT "${_vela_env}")
+        catch_discover_tests(${target_name} ${ARGN} PROPERTIES LABELS smoke ENVIRONMENT "${_vela_env}")
     else()
-        catch_discover_tests(${target_name} ${ARGN})
+        catch_discover_tests(${target_name} ${ARGN} PROPERTIES LABELS smoke)
     endif()
 endfunction()
 
@@ -1365,7 +1378,7 @@ vela_catch_discover_tests(test_linear_solver)
 vela_catch_discover_tests(test_slot_population_hold)
 # Preserve the caller's optional MKL loader PATH and Catch2's skip metadata.
 # The Windows presets already supply the UCRT64 runtime PATH.
-catch_discover_tests(test_mkl_pardiso)
+catch_discover_tests(test_mkl_pardiso PROPERTIES LABELS smoke)
 vela_catch_discover_tests(test_performance_profiler)
 vela_catch_discover_tests(test_box_geometry)
 vela_catch_discover_tests(test_csv_utils)
@@ -3069,3 +3082,6 @@ add_test(NAME bvmethods_precision_reference
     COMMAND ${Python3_EXECUTABLE} -m unittest tests.regression.test_bvmethods_precision_reference)
 set_tests_properties(bvmethods_precision_reference PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 vela_set_windows_msys2_test_path(bvmethods_precision_reference)
+
+# Keep this last so that every configure-time registration receives a tier.
+include(cmake/CTestTiers.cmake)

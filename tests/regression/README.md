@@ -1,5 +1,51 @@
 # Reference TCAD regression tests
 
+## CTest tiers
+
+Every registration has one execution tier in addition to its existing device
+and feature labels. The [tier rules](../../cmake/CTestTiers.cmake) apply to
+explicit tests. Catch2 discovery labels individual native tests as smoke.
+
+| Selection | Additional coverage |
+| --- | --- |
+| smoke | Native tests, CLI and input checks, PN2D zero bias, ABA Poisson and Gate Contacts solver checks |
+| standard | Remaining integration tests, SDE, PN2D sweeps and mesh controls, BVMethods, IGBT IV, DD/DG transfers and output curves, SimpleMOS and PN/BJT/MOS isothermal sweeps |
+| full | SLOT and STI LDMOS, Templates D5, IGBT BVoff and its rename check, four TrenchGate NMOS cases |
+
+Run the [tier driver](../../scripts/run_ctest_tier.py) from the repository
+root after building all targets. It includes each preceding tier and uses
+one CTest invocation for execution. A direct `ctest -L '^full$'` selects
+only the additional release tests and their fixtures. An unfiltered
+`ctest` runs all registered tests, including any heavy tests.
+
+```powershell
+cmake --preset windows-ucrt64-release-sentaurus2022 -C cmake/CTestDaily.cmake
+cmake --build --preset windows-ucrt64-release-sentaurus2022
+python -m scripts.run_ctest_tier standard --build-dir build-release/sentaurus2022 --parallel 4
+```
+
+Use the project runtime dependencies including oneMKL and pinned Gmsh.
+Set `VELA_MKL_RT_LIBRARY` to the oneMKL runtime and limit solver and BLAS
+threads to one per test. Use `smoke` for a quick run or add `--check-only`
+to inspect the exact selection. On Windows the driver places temporary
+test files under `Testing/tmp` in the build tree to keep HDF5 paths short.
+The daily configuration registers both
+MOS reference tests together. The tier filter excludes Templates D5.
+For release qualification use [the VM package action](../../docs/office_vm_workflow.md#release-qualification).
+
+Push, pull request and manual `all` runs share one 60-minute CTest step
+within the 120-minute job. Four CTest slots are independent of the two
+compiler jobs. The existing fixture dependencies, resource locks and
+serial rules remain active. Targeted manual runs keep their family labels.
+The workflow reports elapsed test time and warns at 50 minutes on completion.
+A timeout fails the run.
+
+Inspect `ctest-tiers.json` for the per-tier registrations, `ctest.xml` for
+the JUnit results and `ctest-coverage.json` for elapsed time and discrepancies.
+The driver checks required registrations, fixture expansion and explicit
+dependencies before execution and counts repeated test names separately.
+Missing, unexpected, skipped or failed results fail the tier run.
+
 `poisson_arithmetic_probe` runs the built CLI against a small semiconductor
 fixture, checks the read-only arithmetic export against production binary128
 residuals, preserves inputs and existing output files, and rejects unsupported

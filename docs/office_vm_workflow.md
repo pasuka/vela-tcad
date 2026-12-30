@@ -84,6 +84,28 @@ GCC 16 is required. Check actual Eigen discovery when changing dependencies.
 Choose build/test concurrency according to the host allocation; example job
 counts do not imply exclusive ownership of a machine's CPUs.
 
+## Release qualification
+
+Run the package action on a fresh synchronized source snapshot with the
+Vela environment. It uses a separate `build-mamba-gcc16-eigen5-release-full`
+directory and [release configuration](../cmake/CTestFull.cmake). Provide
+the pinned Gmsh Python API, library and executable, oneMKL and the
+[RHEL packaging inputs](sdevice_packaging.md#rhel-8-x86_64). The committed
+SLOT, STI and TrenchGate NMOS fixtures travel with the snapshot.
+
+```powershell
+./scripts/Invoke-VelaVm.ps1 -Action Start -RemoteDir $remote `
+    -Command 'bash scripts/remote-vm/build.sh package 4'
+```
+
+The second argument sets build and test parallelism. Optional packager
+arguments such as `--patchelf` and `--license-root` follow it. This action
+builds all targets and runs [all three tiers](../tests/regression/README.md#ctest-tiers)
+before creating a package. It stops if configuration, build, inventory or
+test verification fails. The GitHub time limit does not apply here. Check
+the job exit code, `ctest-coverage.json` and the resulting `packages/` directory
+in this build. Validate the extracted distribution separately.
+
 ## Detached tasks and file transfer
 
 `Run` is synchronous and propagates failures. `Start` detaches a task with

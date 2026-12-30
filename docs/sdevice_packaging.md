@@ -52,6 +52,9 @@ Build in a RHEL 8 x86_64 environment with Conda CPython 3.12, the oneMKL
 runtime and the Vela C++ dependencies. The Vela VM build workflow in
 [Office VM workflow](office_vm_workflow.md) provides this configuration.
 Build the launchers, both solver runners and the TDR importer before packaging.
+For VM releases use the [full qualification action](office_vm_workflow.md#release-qualification)
+to build, test all three tiers and package in sequence. The direct packager
+below assumes qualification has already completed.
 From the activated build environment, run the following command with the
 actual CMake build directory and the path to `patchelf`:
 

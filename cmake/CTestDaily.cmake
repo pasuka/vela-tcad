@@ -1,0 +1,8 @@
+# Initial cache shared by GitHub CI and the release qualification build.
+set(VELA_PHYSICAL_CONSTANTS_PROFILE sentaurus_u2022_12 CACHE STRING "Reference constants" FORCE)
+foreach(_suite IN ITEMS PN2D BVMETHODS REFERENCE_U2022 BJTCURRENTBC
+        TRANSPORTMODELS_IDVD TRANSPORTMODELS_IDVG TRANSPORTMODELS_DG_IDVD
+        TRANSPORTMODELS_DG_IDVG SINGLEDEVICE_IDVG TRENCHGATE_IGBT_IV
+        ISOTHERMAL MOS_REFERENCE)
+    set(VELA_ENABLE_${_suite}_CI ON CACHE BOOL "Register ${_suite} regressions" FORCE)
+endforeach()

@@ -6,10 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       suite:
-        description: Regression suite
+        description: Regression suite (all runs Smoke and Standard)
         type: choice
         options:
           - all
+          - smoke
           - pn2d
           - bvmethods
           - reference-u2022
@@ -170,16 +171,10 @@ jobs:
               sources+=("-DFETCHCONTENT_SOURCE_DIR_HIGHFIVE=$PWD/build/_deps/highfive-src")
             fi
           fi
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -S . -B build -G Ninja -C cmake/CTestDaily.cmake -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DPython3_EXECUTABLE=/usr/bin/python3 \
-            -DVELA_PHYSICAL_CONSTANTS_PROFILE=sentaurus_u2022_12 -DVELA_ENABLE_PN2D_CI=ON \
             -DVELA_ENABLE_UMFPACK=ON -DVELA_ENABLE_METIS=ON \
-            -DVELA_ENABLE_BVMETHODS_CI=ON -DVELA_ENABLE_REFERENCE_U2022_CI=ON \
-            -DVELA_ENABLE_TRANSPORTMODELS_IDVD_CI=ON -DVELA_ENABLE_TRANSPORTMODELS_IDVG_CI=ON \
-            -DVELA_ENABLE_TRANSPORTMODELS_DG_IDVD_CI=ON -DVELA_ENABLE_TRANSPORTMODELS_DG_IDVG_CI=ON \
-            -DVELA_ENABLE_SINGLEDEVICE_IDVG_CI=ON \
-            -DVELA_ENABLE_TRENCHGATE_IGBT_IV_CI=ON \
             -DVELA_ENABLE_OPENBLAS_THREAD_CONTROL=ON \
             -DVELA_ENABLE_MUMPS=OFF -DVELA_ENABLE_SUPERLU_MT=OFF \
             -DVELA_ENABLE_STRUMPACK=OFF "${sources[@]}" | tee configure.log
@@ -241,8 +236,22 @@ jobs:
 
       - name: Run CTest
         if: success() || (failure() && steps.build.outcome == 'success')
+        timeout-minutes: 60
         run: |
-          args=(--test-dir build --output-on-failure --no-tests=error --parallel 4
+          set -euo pipefail
+          SECONDS=0
+          report_time() {
+            echo "CTest ($REQUESTED_SUITE) used ${SECONDS}s of 3600s." >> "$GITHUB_STEP_SUMMARY"
+            if (( SECONDS >= 3000 )); then echo "::warning::CTest used at least 50 minutes"; fi
+          }
+          trap report_time EXIT
+          if [[ "$REQUESTED_SUITE" == all || "$REQUESTED_SUITE" == smoke ]]; then
+            tier=standard
+            if [[ "$REQUESTED_SUITE" == smoke ]]; then tier=smoke; fi
+            /usr/bin/python3 -m scripts.run_ctest_tier "$tier" --build-dir build --parallel 4
+            exit 0
+          fi
+          args=(--test-dir build --output-on-failure --no-tests=error --parallel 4 -LE '^full$'
                 --output-junit "$PWD/build/ctest.xml")
           if [[ "$REQUESTED_SUITE" == pn2d ]]; then
             args+=(-L '^pn2d-ci$')
@@ -252,6 +261,9 @@ jobs:
           elif [[ "$REQUESTED_SUITE" == reference-u2022 ]]; then
             build/test_mkl_pardiso '[mkl_runtime]'
             args+=(-L '^reference-u2022$')
+          else
+            echo "Unknown regression suite $REQUESTED_SUITE" >&2
+            exit 2
           fi
           ctest "${args[@]}"
 
@@ -275,6 +287,10 @@ jobs:
           name: release-regression
           path: |
             build/ctest.xml
+            build/ctest-tiers.json
+            build/ctest-coverage.json
+            build/isothermal-reports/**/*.json
+            build/mos-sdevice-reports/**/*.json
             build/pn2d-reports/*.json
             build/pn2d-reports/*.log
             build/bvmethods-reports/**/*.json
