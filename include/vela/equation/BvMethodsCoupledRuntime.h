@@ -10,6 +10,9 @@ class BvMethodsCoupledRuntime final : public CoupledStateRuntime {
 public:
     explicit BvMethodsCoupledRuntime(const CoupledDDAssembler& owner);
     ~BvMethodsCoupledRuntime();
+    // A separate runtime binds the low parts for one fixed-bias refinement
+    // state. Its caches cannot alias evaluations of the rounded coordinates.
+    BvMethodsCoupledRuntime(const CoupledDDAssembler&, const VectorXd& psi_V, const VectorXd& low);
     VectorXd transportResidual(const VectorXd& x) const override {
         return transportResidual(x, BvMethodsTransportPurpose::other);
     }

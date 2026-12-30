@@ -1,4 +1,6 @@
 #include "NewtonInternal.h"
+#include "vela/equation/BvMethodsCoupledRuntime.h"
+#include "vela/solver/LinearSolver.h"
 #include "vela/numerics/ExpansionProductSum.h"
 #include "vela/numerics/WeightedSparseRows.h"
 #include "vela/equation/SplitDDRuntime.h"
@@ -459,6 +461,95 @@ NewtonSolver::makeArclengthConvergenceEvaluator(const std::string& activeContact
     };
 }
 
+DDSolution NewtonSolver::refineBvDensity(
+    const std::string& contact, Real bias, const VectorXd& packed,
+    NewtonStateConvergenceEvaluation& checks, Real& norm, int& iterations) const
+{
+    auto assembler = makeArclengthAssembler();
+    auto biases = contactBiases_;
+    biases.at(contact) = bias;
+    const auto bc = buildBoundaryConditions(*assembler,biases);
+    const int n = mesh_.numNodes();
+    const double vt = assembler->potentialScale();
+    if (packed.size()!=3*n || !packed.allFinite() ||
+        cfg_.populationUpdate.protection!="local_nonpositive")
+        throw std::invalid_argument("BVMethods refinement requires finite density state and local_nonpositive");
+    auto control=cfg_.populationUpdate;
+    if (cfg_.populationMinimumDensity_cm3>0.)
+        control.minimumDensity=cfg_.inputScaling.unitSystem().m3ToInternalConcentration(
+            cfg_.populationMinimumDensity_cm3*1e6);
+    bool protectedStep=false;
+    VectorXd x = packed, low = VectorXd::Zero(3*n);
+    VectorXd psi = x.head(n)*vt;
+    for (int i=0;i<n;++i) low[i]=std::fma(x[i],vt,-psi[i]);
+    std::vector<Index> electrons,holes;
+    for (auto [node,_] : bc.phin) electrons.push_back(node);
+    for (auto [node,_] : bc.phip) holes.push_back(node);
+    LinearSolver linear;
+    for (iterations=0;;++iterations) {
+        BvMethodsCoupledRuntime runtime(*assembler,psi,low);
+        const auto physical=runtime.physicalDiagnostics(x,bc);
+        if (!physical.residual.allFinite())
+            throw std::runtime_error("Nonfinite BVMethods refinement residual");
+        norm=physical.residual.lpNorm<Eigen::Infinity>();
+        checks.blockNorms=blockResidualInfo(physical.residual,n);
+        checks.carrierRows=evaluateCarrierRowConvergence(physical.constrainedTerms,cfg_.carrierRowConvergence);
+        checks.globalContinuity=evaluateGlobalContinuityClosure(
+            physical.unconstrainedTerms,electrons,holes,cfg_.globalContinuityClosure);
+        if ((checks.carrierRows.satisfied && checks.globalContinuity.satisfied) || iterations==6) {
+            auto result=makeSolution(*assembler,x,0);
+            result.populationPsi.resize(0);
+            result.populationPotentialScale_V=0.;
+            result.psi=psi;
+            result.populationLow=low;
+            return result;
+        }
+        VectorXd columns=VectorXd::Ones(3*n);
+        for (int i=n;i<3*n;++i) if(x[i]>0.)columns[i]=x[i];
+        auto matrix=runtime.jacobian(x,bc,protectedStep && cfg_.populationDerivativeRecovery=="after_protection",&columns);
+        protectedStep=false;
+        VectorXd rowMax=VectorXd::Zero(3*n);
+        for (int col=0;col<matrix.outerSize();++col)
+            for (SparseMatrixd::InnerIterator it(matrix,col);it;++it)
+                rowMax[it.row()]=std::max(rowMax[it.row()],std::abs(it.value()));
+        if (!rowMax.allFinite() || (rowMax.array()<=0.).any())
+            throw std::runtime_error("Invalid BVMethods refinement tangent");
+        for (int col=0;col<matrix.outerSize();++col)
+            for (SparseMatrixd::InnerIterator it(matrix,col);it;++it)
+                it.valueRef()/=rowMax[it.row()];
+        const VectorXd step=linear.solve(matrix,-physical.residual.cwiseQuotient(rowMax));
+        if (!step.allFinite()) throw std::runtime_error("Nonfinite density refinement step");
+        for (int i=0;i<3*n;++i) {
+            experimental::ExpansionProductSum sum;
+            sum.add(i<n ? psi[i] : x[i]);
+            sum.add(low[i]);
+            sum.addProduct(step[i],i<n ? vt : columns[i]);
+            const auto value=sum.parts();
+            if (!std::isfinite(value.high) || !std::isfinite(value.low))
+                throw std::runtime_error("Nonfinite BVMethods refinement candidate");
+            if(i<n) {
+                psi[i]=value.high;
+                x[i]=psi[i]/vt;
+            } else {
+                // Match the native free-carrier projection. Discard the tail of a
+                // projected update and always re-evaluate the full residual.
+                const int node=i%n;
+                const bool free = assembler->intrinsicDensity()[node]>0. &&
+                    !(i<2*n ? bc.phin : bc.phip).contains(node);
+                if (free && (value.high<=0. || value.high<control.minimumDensity)) {
+                    x[i]=std::max(control.minimumDensity,
+                                  value.high<=0. ? control.localRetainedFraction*x[i] : value.high);
+                    low[i]=0.;
+                    protectedStep |= value.high<=0.;
+                    continue;
+                }
+                x[i]=value.high;
+            }
+            low[i]=value.low;
+        }
+    }
+}
+
 DensityUpdateErrorEvaluator NewtonSolver::makeArclengthUpdateErrorEvaluator(
     const std::string& activeContact,
     const DensityUpdateConvergenceConfig& config,
@@ -721,7 +812,7 @@ Real NewtonSolver::evaluateStateTerminalCurrent(const DDSolution& state,
         assembler->setQuasiFermiReferenceFields(state.electronQfReference,state.holeQfReference);
     if (state.populationLow.size()) {
         const auto terms = assembler->compensatedPopulationDiagnostics(
-            state.psi,state.n,state.p,state.populationLow,{},false);
+            state.psi,state.n,state.p,state.populationLow,{},assembler->usesBvMethodsOperator());
         vela::ArithmeticReal sum = 0.;
         for (Index node : contact->node_ids) {
             const auto& row = terms.unconstrainedTerms[node];

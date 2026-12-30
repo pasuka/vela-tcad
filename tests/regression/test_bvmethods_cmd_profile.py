@@ -110,6 +110,53 @@ class BVMethodsCmdProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "RelErrControl"):
             apply_bvmethods_profile(d, ir, stage, {})
 
+    def test_density_refinement_evidence_requires_strict_execution(self):
+        from run_bvmethods_ci import density_refinement_summary
+        point = dict(density_refinement_steps=2, carrier_row_effective="enforce",
+                     global_continuity_effective="enforce")
+        unchanged = {**point, "density_refinement_steps": 0}
+        self.assertEqual(density_refinement_summary([point, unchanged]), dict(
+            density_refinement_steps=2, density_refined_points=1, max_density_refinement_steps=2))
+        for invalid in (dict(carrier_row_effective="report"), dict(global_continuity_effective="off"),
+                        dict(density_refinement_steps=True), dict(density_refinement_steps=7)):
+            with self.assertRaises(ValueError):
+                density_refinement_summary([point, {**point, **invalid}])
+        with self.assertRaises(ValueError):
+            density_refinement_summary([unchanged])
+
+    def test_density_refinement_requires_strict_circuit(self):
+        from run_bvmethods_ci import DECK, FAMILY, execution_deck
+        from vela_sdevice.deck_emit.math_resolution import math_resolution
+        from vela_sdevice.deck_emit import DeckEmitError
+        source = FAMILY / "source" / DECK
+        ir = parse_cmd_text(execution_deck(source.read_text(encoding="utf-8")), path_name=source.name)
+        materials = ("Si", "SiO2")
+        inputs = {"mesh_qualification": qualification(ir, materials),
+                  "materials_report": material_result(ir, materials).report}
+        from run_bvmethods_ci import NUMERICAL_CONTROLS
+        circuit = NUMERICAL_CONTROLS["strict-density"]["sweep"]["external_circuit"].copy()
+        sidecar = {"schema": "vela.sdevice_sidecar.v1", "bvmethods_operator_profile": "bvmethods_tri3_qf",
+                   "sweep": {"external_circuit": circuit}}
+        sv.validate(sv.load_schema(REPO / "schemas/vela.sdevice_sidecar.v1.schema.json"), sidecar)
+        result = emit(ir, **inputs, sidecar=sidecar)
+        deck = result.decks[1]
+        sv.validate(sv.load_schema(REPO / "configs/schema/vela-simulation.schema.json"), deck)
+        self.assertEqual(deck["solver"]["state_variables"], "potential_density")
+        for emitted in result.decks:
+            self.assertEqual(emitted["solver"]["state_variables"], "potential_density")
+            self.assertEqual(emitted["solver"]["primary_variable_coordinates"], "unit")
+        self.assertTrue(math_resolution(result)["stages"][1]["external_circuit"]["bvmethods_density_refinement"])
+        self.assertNotIn("bvmethods_density_refinement", result.decks[0]["sweep"].get("external_circuit", {}))
+        with self.assertRaisesRegex(DeckEmitError, "bvmethods_density_refinement"):
+            emit(ir, **inputs, sidecar={**sidecar, "apply_to": [0]})
+        for key in ("load_line_convergence_mode", "physical_acceptance_mode"):
+            circuit[key] = "report"
+            with self.assertRaisesRegex(DeckEmitError, "bvmethods_density_refinement"):
+                emit(ir, **inputs, sidecar=sidecar)
+            circuit[key] = "enforce"
+        with self.assertRaisesRegex(DeckEmitError, "bvmethods_density_refinement"):
+            emit(ir, **inputs, sidecar={**sidecar, "solver": {"state_variables": "potential_quasi_fermi"}})
+
     def test_qf_recenter_round_trip_is_scoped_to_the_selected_circuit_stage(self):
         from run_bvmethods_ci import DECK, FAMILY, execution_deck
         from vela_sdevice.deck_emit.math_resolution import math_resolution

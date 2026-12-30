@@ -25,7 +25,7 @@ _SOLVER_KEYS = (
 _CIRCUIT_KEYS = (
     "solver", "max_iterations", "coupled_line_search_mode", "coupled_update_convergence",
     "coupled_equation_tolerance", "load_line_tolerance_V", "load_line_convergence_mode",
-    "physical_acceptance_mode", "coupled_step_control", "coupled_state_predictor", "coupled_qf_recenter",
+    "physical_acceptance_mode", "bvmethods_density_refinement", "coupled_step_control", "coupled_state_predictor", "coupled_qf_recenter",
     "coupled_initial_outer_step_V", "coupled_min_outer_step_V", "coupled_max_outer_step_V",
     "coupled_outer_growth_factor", "coupled_outer_shrink_factor",
 )

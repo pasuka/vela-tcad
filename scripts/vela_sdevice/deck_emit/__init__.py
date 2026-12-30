@@ -947,6 +947,9 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             if entry["kind"] == "equilibrium":
                 sweep.pop("continuation", None)
         explicit_bvmethods = use_sidecar and sidecar.get("bvmethods_operator_profile")
+        if (use_sidecar and sweep.get("external_circuit", {}).get("bvmethods_density_refinement")
+                and not (explicit_bvmethods or bvmethods_strategy)):
+            raise DeckEmitError("E409", file="sidecar", detail="bvmethods_density_refinement requires bvmethods_tri3_qf")
         if (use_sidecar and sweep.get("external_circuit", {}).get("coupled_qf_recenter")
                 and not (explicit_bvmethods or bvmethods_strategy)):
             raise DeckEmitError("E409", file="sidecar", detail="coupled_qf_recenter requires bvmethods_tri3_qf")
@@ -1138,6 +1141,11 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         raise DeckEmitError("E407", detail="--population-linear-defect requires a population Newton stage")
     if sidecar and any(i >= len(decks) for i in sidecar.get("apply_to", [])):
         raise DeckEmitError("E409", file="sidecar", detail="apply_to names an absent stage")
+    if (sidecar and sidecar.get("sweep", {}).get("external_circuit", {}).get("bvmethods_density_refinement")
+            and not any(deck["sweep"].get("external_circuit", {}).get("bvmethods_density_refinement")
+                        for deck in decks)):
+        raise DeckEmitError("E409", file="sidecar",
+                            detail="bvmethods_density_refinement requires a selected external circuit stage")
     if (sidecar and sidecar.get("sweep", {}).get("external_circuit", {}).get("coupled_qf_recenter")
             and not any(deck["sweep"].get("external_circuit", {}).get("coupled_qf_recenter")
                         for deck in decks)):

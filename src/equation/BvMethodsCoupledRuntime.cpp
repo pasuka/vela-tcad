@@ -90,6 +90,7 @@ struct BvMethodsCoupledRuntime::Impl {
     std::vector<double> volumes;
     std::vector<bool> active;
     double scale,continuity;
+    VectorXd psiHigh, tails; // volts, internal n, internal p
     struct Evaluation {
         detail::BvMethodsTri3Evaluation transport,av;
         VectorXd srh;
@@ -213,6 +214,34 @@ struct BvMethodsCoupledRuntime::Impl {
             const auto state=owner.populationPhysicalFields(x);
             s.phin=state.phin_V;s.phip=state.phip_V;
             s.n=state.n;s.p=state.p;s.populationCoordinates=true;
+            if (tails.size()) {
+                s.psi=psiHigh;
+                s.phinLow=VectorXd::Zero(n);
+                s.phipLow=VectorXd::Zero(n);
+                for(int i=0;i<n;++i) if(active[i]) {
+                    // Densities remain independent unknowns. Difference the
+                    // derived electrochemical potentials before rounding.
+                    const auto inverse=[&](double v, double dv, double dos, double sign,
+                                           double& high, double& low) {
+                        using JD=experimental::BasicJoyceDixonStatistics<long double>;
+                        const long double eta=JD::inverseDensity(v,dos);
+                        const auto u=eta-std::log(static_cast<long double>(owner.bands_.ni[i])/dos);
+                        const long double band=sign*owner.Vt_*u;
+                        experimental::ExpansionProductSum sum;
+                        sum.add(psiHigh[i]);
+                        sum.add(tails[i]);
+                        const auto parts=experimental::expansionCoefficient(band);
+                        sum.add(parts.high);
+                        sum.add(parts.low);
+                        sum.add(sign*owner.Vt_*(dv/densitySlope(v,dos)));
+                        const auto value=sum.parts();
+                        high=value.high;
+                        low=value.low;
+                    };
+                    inverse(s.n[i],tails[n+i],owner.bands_.Nc[i],-1.,s.phin[i],s.phinLow[i]);
+                    inverse(s.p[i],tails[2*n+i],owner.bands_.Nv[i],1.,s.phip[i],s.phipLow[i]);
+                }
+            }
             return s;
         }
         const auto en = owner.electronQuasiFermiReferenceField();
@@ -420,6 +449,11 @@ struct BvMethodsCoupledRuntime::Impl {
             AvJet excess;
             if(owner.usesPopulationState()) {
                 excess=experimental::populationRecombinationExcess(nj,pj,gn,gp,owner.bands_.ni[i]);
+                if (tails.size()) {
+                    const double split=((s.phip[i]-s.phin[i])+(s.phipLow[i]-s.phinLow[i]))/vt;
+                    excess.value=split>=0. ? -nj.value*pj.value*std::expm1(-split)
+                        : gn.value*gp.value*owner.bands_.ni[i]*owner.bands_.ni[i]*std::expm1(split);
+                }
             } else {
                 const auto fn=AvJet::variable(s.phin[i],1),fp=AvJet::variable(s.phip[i],2);
                 auto difference = fp-fn;
@@ -467,7 +501,9 @@ struct BvMethodsCoupledRuntime::Impl {
         for(Index e=0;e<owner.mesh_.numEdges();++e) {
             const auto& edge=owner.mesh_.getEdge(e);if(edge.length<1e-30)continue;
             const int i=edge.n0,j=edge.n1;const double g=owner.edgeAssemblyKernels_[e].poissonCoupling;
-            const double flux=(g/epsRef)*(x[i]-x[j]);r[i]+=flux;r[j]-=flux;
+            const double drop=tails.size()
+                ? ((psiHigh[i]-psiHigh[j])+(tails[i]-tails[j]))/scale : x[i]-x[j];
+            const double flux=(g/epsRef)*drop;r[i]+=flux;r[j]-=flux;
             if(derivatives)for(auto [a,c,v]:{std::tuple{i,i,g},std::tuple{j,j,g},std::tuple{i,j,-g},std::tuple{j,i,-g}})
                 if(!b.psi.contains(a))entries.emplace_back(a,c,(v/epsRef)*(columns?(*columns)[c]:1.));
         }
@@ -475,17 +511,33 @@ struct BvMethodsCoupledRuntime::Impl {
             double charge=-constants::q*s.p[i]*owner.poissonVolumes_[i].hole*area;
             charge-=constants::q*owner.doping_.netDoping(i)*owner.poissonVolumes_[i].dopant*area;
             charge+=constants::q*s.n[i]*owner.poissonVolumes_[i].electron*area;
+            if(tails.size()) {
+                experimental::ExpansionProductSum net;
+                net.addProduct(owner.poissonVolumes_[i].electron,s.n[i]);
+                net.addProduct(owner.poissonVolumes_[i].electron,tails[n+i]);
+                net.addProduct(-owner.poissonVolumes_[i].hole,s.p[i]);
+                net.addProduct(-owner.poissonVolumes_[i].hole,tails[2*n+i]);
+                net.addProduct(-owner.poissonVolumes_[i].dopant,owner.doping_.netDoping(i));
+                charge=constants::q*area*net.parts().high;
+            }
             charge-=owner.fixedInterfaceChargeRhs_[i];r[i]+=charge/rowScale;
             if(b.psi.contains(i)) {r[i]=x[i]-b.psi.at(i);if(derivatives)entries.emplace_back(i,i,columns?(*columns)[i]:1.);}
             else if(derivatives && active[i]) {
                 entries.emplace_back(i,n+i,(constants::q*owner.poissonVolumes_[i].electron*area/rowScale)*(columns?(*columns)[n+i]:1.));
                 entries.emplace_back(i,2*n+i,(-constants::q*owner.poissonVolumes_[i].hole*area/rowScale)*(columns?(*columns)[2*n+i]:1.));
             }
+            if(tails.size() && b.psi.contains(i))
+                r[i]=((psiHigh[i]-b.psi.at(i)*scale)+tails[i])/scale;
             for(int block:{1,2}) {
                 const auto& bc=block==1?b.phin:b.phip;const int row=block*n+i;
                 if(!active[i]) {r[row]=x[row];if(derivatives)entries.emplace_back(row,row,columns?(*columns)[row]:1.);continue;}
                 if(!bc.contains(i))continue;
                 r[row]=(block==1?s.phin[i]:s.phip[i])/scale-bc.at(i);
+                if(tails.size()) {
+                    const double voltage=b.ohmicBias.contains(i)?b.ohmicBias.at(i):bc.at(i)*scale;
+                    r[row]=(((block==1?s.phin[i]:s.phip[i])-voltage)
+                            +(block==1?s.phinLow[i]:s.phipLow[i]))/scale;
+                }
                 if(derivatives) {
                     const double c=block==1?s.n[i]:s.p[i],dos=block==1?owner.bands_.Nc[i]:owner.bands_.Nv[i];
                     const double slope=densitySlope(c,dos);
@@ -544,6 +596,16 @@ struct BvMethodsCoupledRuntime::Impl {
     }
 };
 BvMethodsCoupledRuntime::BvMethodsCoupledRuntime(const CoupledDDAssembler& a):impl_(std::make_unique<Impl>(a)){}
+BvMethodsCoupledRuntime::BvMethodsCoupledRuntime(const CoupledDDAssembler& a,
+        const VectorXd& psi, const VectorXd& low):BvMethodsCoupledRuntime(a) {
+    if(!a.usesPopulationState() || !a.scaling_.enabled ||
+       a.carrierStatisticsModel_!=CarrierStatisticsModel::FermiDiracJoyceDixon ||
+       a.scaling_.populationSgCurrent!="quasi_fermi" || psi.size()!=a.mesh_.numNodes() ||
+       low.size()!=3*psi.size() || !psi.allFinite() || !low.allFinite())
+        throw std::invalid_argument("BVMethods refinement requires finite Unit Joyce-Dixon populations");
+    impl_->psiHigh=psi;
+    impl_->tails=low;
+}
 BvMethodsCoupledRuntime::~BvMethodsCoupledRuntime()=default;
 VectorXd BvMethodsCoupledRuntime::residual(const VectorXd& x,const CoupledDDBoundaryConditions& b)const {
     auto& p=*impl_;p.validateBoundary(b);p.sync();

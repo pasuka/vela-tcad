@@ -420,6 +420,23 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
     gummel.poissonPerCellPermittivity = newton.poissonPerCellPermittivity;
     newton.poissonChargeVolumePolicy = poissonChargeVolumePolicy;
     gummel.poissonChargeVolumePolicy = poissonChargeVolumePolicy;
+    const auto& sweepConfig=cfg.at("sweep");
+    const bool refineDensity=sweepConfig.contains("external_circuit") &&
+        sweepConfig.at("external_circuit").value("bvmethods_density_refinement",false);
+    if (refineDensity && !(newton.coupledOperator=="bvmethods_tri3_qf" &&
+        newton.stateVariables=="potential_density" && newton.primaryVariableCoordinates=="unit" &&
+        newton.populationStoppingRule=="native_approx" && newton.populationSgCurrent=="quasi_fermi" &&
+        newton.carrierStatistics.model=="fermi_dirac_joyce_dixon" &&
+        newton.populationUpdate.protection=="local_nonpositive" &&
+        newton.populationDerivativeRecovery!="automatic" &&
+        newton.populationSgBootstrapLinearization=="unchanged" &&
+        sweep.externalResistor.enabled && !sweep.externalResistor.prescribedCurrent &&
+        sweep.externalResistor.solver=="coupled_newton" &&
+        sweep.externalResistor.physicalAcceptanceMode=="enforce" &&
+        sweep.externalResistor.loadLineConvergenceMode=="enforce" &&
+        newton.carrierRowConvergence.mode=="enforce" && newton.globalContinuityClosure.mode=="enforce" &&
+        !sweep.dopingWellCurrent))
+        throw std::invalid_argument("bvmethods_density_refinement requires a strict BVMethods Unit density load line");
     if (newton.compensatedPopulationState &&
         (sweep.externalResistor.enabled || sweep.voltageToCurrent.enabled ||
          sweep.continuation.arclength.enabled))
@@ -5286,7 +5303,9 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 newton.coupledOperator == "bvmethods_tri3_qf" &&
                 newton.stateVariables == "potential_quasi_fermi" &&
                 sweep.externalResistor.physicalAcceptanceMode == "enforce";
-            if (((approximateNative && enforcePhysicalAcceptance) || strictBvQuasiFermi) &&
+            if (refineDensity && coupleThroughWell)
+                throw std::invalid_argument("BVMethods density refinement requires direct contact current");
+            if (!refineDensity && ((approximateNative && enforcePhysicalAcceptance) || strictBvQuasiFermi) &&
                 (newton.carrierRowConvergence.mode == "enforce" ||
                  newton.globalContinuityClosure.mode == "enforce")) {
                 needsCorrection = [&](const ArclengthState& state) {
@@ -5350,6 +5369,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
             CoupledLoadLineResult pendingCoupled;
             bool hasPendingCoupled = false;
             NewtonStateConvergenceEvaluation pendingConvergence;
+            std::optional<DDSolution> pendingRefinement;
             std::string pendingAcceptanceDiagnostics;
             std::uint64_t coupledPhysicalRejectionId = 0;
             std::ofstream coupledUpdateCsv;
@@ -5501,17 +5521,32 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                             <<','<<t.physicalLinearAbsolute<<','<<t.physicalLinearBackward<<','<<t.mappedRhsNorm<<','<<t.extendedLinearRefinementUsed<<','<<t.extendedLinearRefinementCorrections<<'\n';
                         experimentNewton.flush();
                     }
+                    pendingRefinement.reset();
                     pendingAcceptanceDiagnostics.clear();
                     if (pendingCoupled.converged) {
                         pendingConvergence = coupledConvergence(
                             pendingCoupled.state.x, pendingCoupled.state.lambda);
-                        const DDSolution candidate = coupledStateUnpacker(pendingCoupled.state.x);
+                        int refinementSteps=0;
+                        if (refineDensity) {
+                            const auto before=continuityChecks(pendingConvergence);
+                            if (before.finite && (!before.rowsPass || !before.globalPass)) {
+                                pendingRefinement=coupledDeviceSolver.refineBvDensity(
+                                    sweep.contact,pendingCoupled.state.lambda,pendingCoupled.state.x,
+                                    pendingConvergence,pendingCoupled.equationResidualNorm,refinementSteps);
+                            }
+                        }
+                        const DDSolution candidate = pendingRefinement ? *pendingRefinement
+                            : coupledStateUnpacker(pendingCoupled.state.x);
                         vela::ArithmeticReal kcl = VELA_ARITHMETIC_LITERAL(0.0);
                         Real electronTerminalAbsSum = 0., holeTerminalAbsSum = 0.;
                         Real actualDirectedCurrent = std::numeric_limits<Real>::quiet_NaN();
                         bool finiteCurrents = true;
+                        std::unordered_map<std::string, ContactCurrentDetailedResult> refinedContacts;
+                        if (pendingRefinement)
+                            refinedContacts=contactCurrent.computeCompensatedContacts(candidate);
                         for (const Contact& contact : mesh.contacts()) {
-                            const auto terminal = contactCurrent.compute(candidate, contact.name);
+                            const auto terminal = pendingRefinement ? refinedContacts.at(contact.name).totals
+                                : contactCurrent.compute(candidate, contact.name);
                             const Real current = currentPerInternalDepthToAPerUm(
                                 sweep.scaling, terminal.totalCurrent);
                             electronTerminalAbsSum += std::abs(currentPerInternalDepthToAPerUm(
@@ -5557,7 +5592,7 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                             {"newton_stopping_reason", pendingCoupled.convergenceReason},
                             {"device_residual_identity", "vela_device_infinity_norm_not_native_RhsMin"},
                             {"coupled_normalized_residual", std::max(pendingCoupled.equationResidualNorm / pendingCoupled.effectiveEquationTolerance,
-                                std::abs(pendingCoupled.loadLineResidual_V) / coupledConfig.loadLineTolerance_V)},
+                                std::abs(pendingRefinement ? actualLoadResidual : pendingCoupled.loadLineResidual_V) / coupledConfig.loadLineTolerance_V)},
                             {"residual_stopping_scope", "device_and_circuit"},
                             {"circuit_update_reference_V", coupledConfig.updateConvergence.contactReference_V},
                             {"circuit_update_alias_count", pendingCoupled.updateError.counts[3]},
@@ -5607,11 +5642,19 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                             {"primary_variable_coordinates",populationUnit?"unit":"physical"},
                             {"stopping_rule",approximateNative?"native_approx":"legacy"},
                             {"mapped_rhs_calibration_available",nativeMapping.available()}}.dump();
+                        if (refineDensity) {
+                            auto audit=nlohmann::json::parse(pendingAcceptanceDiagnostics);
+                            audit["density_refinement_steps"]=refinementSteps;
+                            pendingAcceptanceDiagnostics=audit.dump();
+                        }
                         runtimeLogInfo("external_circuit: physical acceptance " + pendingAcceptanceDiagnostics);
-                        if (!physicalFinite || (enforcePhysicalAcceptance && (!rowsPass || !globalPass || !kclPass || !loadAccepted))) {
+                        const bool refinementPass=!pendingRefinement ||
+                            pendingCoupled.equationResidualNorm<=pendingCoupled.effectiveEquationTolerance;
+                        if (!physicalFinite || !refinementPass || (enforcePhysicalAcceptance && (!rowsPass || !globalPass || !kclPass || !loadAccepted))) {
                             pendingCoupled.converged = false;
                             pendingCoupled.failureReason = "coupled_physical_acceptance: " +
                                 std::string(!physicalFinite ? "nonfinite_residual" :
+                                    !refinementPass ? "refinement_residual" :
                                     !rowsPass ? "carrier_row_convergence" :
                                     !globalPass ? "global_continuity_closure" :
                                     !kclPass ? "terminal_kcl" : "actual_load_line");
@@ -5769,7 +5812,8 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 }
                 SolvePointAttempt attempt;
                 attempt.ok = true;
-                attempt.solution = coupledStateUnpacker(pendingCoupled.state.x);
+                attempt.solution = pendingRefinement ? *pendingRefinement
+                    : coupledStateUnpacker(pendingCoupled.state.x);
                 if (sweep.dopingWellCurrent) {
                     attempt.wellCurrents = coupledWell->components(pendingCoupled.state.x);
                     const Real scale = sweep.externalResistor.currentDirection *
@@ -5826,6 +5870,9 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                     previousCoupledState = coupledState;
                 }
                 previousOuterVoltage = outerVoltage;
+                // Preserve the coupled Newton predictor in its original coordinates.
+                // The fixed-bias correction belongs to the accepted physical state
+                // (currents, validation and checkpoint), never to this predictor.
                 coupledState = pendingCoupled.state;
                 recenterAccepted();
                 biasHistory.setBias(pendingCoupled.state.lambda);

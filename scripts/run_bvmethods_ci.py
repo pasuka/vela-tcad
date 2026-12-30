@@ -125,7 +125,22 @@ def continuity_summary(checks, left):
                     i not in failed_rows and i not in failed_global for i in bracket))
 
 
-def qualify(run, published, *, accepted_csv=None):
+def density_refinement_summary(checks):
+    """Reject a successful curve if the requested strict path was bypassed."""
+    steps = []
+    for i, d in enumerate(checks, start=1):
+        count = d.get('density_refinement_steps')
+        if (type(count) is not int or not 0 <= count <= 6 or
+                any(d.get(k + '_effective') != 'enforce' for k in ('carrier_row', 'global_continuity'))):
+            raise ValueError(f'Expected strict density refinement at point {i}')
+        steps.append(count)
+    if not any(steps):
+        raise ValueError('BVMethods did not exercise density refinement')
+    return dict(density_refined_points=sum(x > 0 for x in steps),
+                density_refinement_steps=sum(steps), max_density_refinement_steps=max(steps))
+
+
+def qualify(run, published, *, accepted_csv=None, strict_density=False):
     status = read_json(run / 'run_manifest.json')
     stages = status['stages']
     plan = read_json(run / 'stage_plan.json')['stages']
@@ -174,6 +189,8 @@ def qualify(run, published, *, accepted_csv=None):
     if accepted_csv is not None:
         shutil.copyfile(scan_csv, accepted_csv)
     continuity = continuity_summary(checks, left)
+    if strict_density:
+        continuity.update(density_refinement_summary(checks))
     load_failures = sum(not d['actual_load_line_satisfied'] for d in checks)
     kcl_failures = sum(not d['terminal_kcl_satisfied'] for d in checks)
     nonfinite = sum(not d['physical_residuals_finite'] for d in checks)
@@ -212,6 +229,9 @@ def qualify(run, published, *, accepted_csv=None):
 
 
 NUMERICAL_CONTROLS = {
+    'strict-density': {'sweep': {'external_circuit': {
+        'bvmethods_density_refinement': True, 'physical_acceptance_mode': 'enforce',
+        'load_line_convergence_mode': 'enforce'}}},
     'coefficient-box': {'solver': {'bvmethods_numerics': {'avalanche_weights': 'coefficient_box'}}},
     'integral-statistics': {'bvmethods_statistics': 'fermi_dirac'},
     'effective-sg': {'bvmethods_statistics': 'fermi_dirac',
@@ -236,6 +256,7 @@ def run_case(output, launcher, numerical_control=None, *, tdr_format=None):
             data = json.loads(PROFILES['bvmethods-method-v1'])
             overrides = NUMERICAL_CONTROLS[numerical_control]
             data.setdefault('solver', {}).update(overrides.get('solver', {}))
+            data.setdefault('sweep', {}).update(overrides.get('sweep', {}))
             if 'bvmethods_statistics' in overrides:
                 data['bvmethods_statistics'] = overrides['bvmethods_statistics']
             write_json(sidecar, data)
@@ -251,7 +272,8 @@ def run_case(output, launcher, numerical_control=None, *, tdr_format=None):
                 command.extend(('--tdr-format', tdr_format))
             with (output / 'full-bv.log').open('w', encoding='utf-8') as log:
                 subprocess.run(command, cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
-            report = qualify(run, work / 'n5_des.plt', accepted_csv=output / 'full-bv-accepted.csv')
+            report = qualify(run, work / 'n5_des.plt', accepted_csv=output / 'full-bv-accepted.csv',
+                             strict_density=numerical_control == 'strict-density')
             if tdr_format:
                 report['tdr_output'] = require_final_tdr(read_json(run / 'run_manifest.json'),
                                                         output / 'full-bv.tdr')

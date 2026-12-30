@@ -1040,6 +1040,8 @@ public:
     /// and contact bias, without running Newton or altering the physical state.
     std::function<NewtonStateConvergenceEvaluation(const VectorXd&, Real)>
     makeArclengthConvergenceEvaluator(const std::string& activeContact) const;
+    DDSolution refineBvDensity(const std::string& contact, Real bias, const VectorXd& packed,
+        NewtonStateConvergenceEvaluation& checks, Real& norm, int& iterations) const;
     DensityUpdateErrorEvaluator makeArclengthUpdateErrorEvaluator(
         const std::string& activeContact,
         const DensityUpdateConvergenceConfig& config,

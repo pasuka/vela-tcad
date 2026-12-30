@@ -802,6 +802,10 @@
             "coupled_extended_precision_fallback": {
               "type": "boolean"
             },
+            "bvmethods_density_refinement": {
+              "type": "boolean",
+              "description": "Opt in to fixed-bias density refinement of strict BVMethods coupled series-resistor candidates."
+            },
             "coupled_qf_recenter": {
               "type": "boolean",
               "description": "Recenter nodal quasi-Fermi increments at accepted BVMethods coupled Newton points."

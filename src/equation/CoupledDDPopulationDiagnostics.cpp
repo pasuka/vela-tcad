@@ -1,4 +1,5 @@
 #include "CoupledDDParallel.h"
+#include "vela/equation/BvMethodsCoupledRuntime.h"
 #include "CoupledDDTransport.h"
 #include "vela/numerics/ExpansionProductSum.h"
 #include "vela/numerics/SplitCoordinate.h"
@@ -67,6 +68,12 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
     const VectorXd& low, const CoupledDDBoundaryConditions& bcs,
     bool includeImpactIonization, SparseMatrixd* transportJacobian) const
 {
+    if (usesBvMethodsOperator()) {
+        if (transportJacobian || (!includeImpactIonization && impactIonizationEnabled_))
+            throw std::invalid_argument("Unsupported BVMethods compensated diagnostic projection");
+        BvMethodsCoupledRuntime runtime(*this,psi,low);
+        return runtime.physicalDiagnostics(packPopulation(psi,n,p),bcs);
+    }
     ScopedPerformanceTimer whole(transportJacobian ? "compensated_population.jacobian_and_residual"
                                                     : "compensated_population.residual_only");
     std::optional<ScopedPerformanceTimer> phase(std::in_place, "compensated_population.prepare");

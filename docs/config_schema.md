@@ -5359,6 +5359,52 @@ k; `accepted_alpha` describes the next transition k to k+1. It is not the alpha
 of the RMS numerator. `convergence_reason` is the final stopping reason of the
 whole attempt, repeated on its rows, not a per-row declaration of convergence.
 
+#### Strict BVMethods density refinement
+
+For a voltage sweep with a series resistor, the following optional SDevice
+sidecar selects Unit density variables throughout the qualified BVMethods
+deck. Only the series-resistor stage uses the refinement. Scoping the entire
+sidecar to that stage would also remove the density profile from equilibrium.
+
+```json
+{
+  "schema": "vela.sdevice_sidecar.v1",
+  "bvmethods_operator_profile": "bvmethods_tri3_qf",
+  "sweep": {
+    "external_circuit": {
+      "physical_acceptance_mode": "enforce",
+      "load_line_convergence_mode": "enforce",
+      "bvmethods_density_refinement": true
+    }
+  }
+}
+```
+
+The switch defaults to false. It requires coupled Newton, direct terminal
+current, Unit `potential_density`, `native_approx`, Joyce-Dixon statistics,
+`quasi_fermi` SG current, local nonpositive protection, unchanged SG bootstrap,
+full or after-protection derivatives, and enforced local and global continuity.
+The unknowns remain potential and electron and hole densities. Quasi-Fermi
+potentials are derived for flux and recombination evaluation.
+
+When the initial coupled stopping check succeeds but continuity fails, up to
+six additional device Newton corrections use the same inner bias. The solver
+accumulates low parts in volts and internal concentration units. It recomputes
+the residual, carrier rows, global balance, terminal currents, KCL and actual
+load line before accepting the point. The normal step controller handles a
+failed acceptance check. The original coupled state remains the continuation
+predictor. The published physical solution and HDF5 checkpoint include the
+correction. The coupled iteration count and update error describe the original
+Newton solve. See `validation_diagnostics.density_refinement_steps` for the
+additional work. A zero count can also mean that the initial evaluation with
+low parts already satisfied both continuity tests.
+
+After staging the BVMethods inputs, run the full curve and strict continuity
+check with `python scripts/run_bvmethods_ci.py run --output <staged-directory>
+--launcher <path-to-sd-sim> --numerical-control strict-density`. The report
+requires both gates to be enforced at every point and at least one correction.
+The usual native curve, breakdown, current stop and published PLT checks apply.
+
 With global closure reporting enabled, the point CSV additionally records
 `global_{electron,hole}_{absolute_mismatch,net_scale,contact_node_flux_abs_sum,source_abs_sum}`.
 These retain the assembler's continuity-row units. The contact-node sum is not

@@ -443,6 +443,58 @@ TEST_CASE("BVMethods reports the active mobility precision", "[bvmethods_profile
 #include "vela/equation/BvMethodsTri3Operator.h"
 #include "vela/solver/experimental/ExactValueBits.h"
 
+TEST_CASE("BVMethods density tails drive conservative Tri3 flux and SRH", "[bvmethods_profile]") {
+    using namespace vela;
+    ProfileFixture fixture;
+    fixture.scaling.enabled = true;
+    fixture.scaling.V0 = constants::Vt_300;
+    fixture.scaling.permittivityReference_F_per_m = 1.04e-10;
+    const VectorXd flat = VectorXd::Zero(18);
+    auto qf = fixture.assembler();
+    const auto n = qf->electronDensity(flat);
+    const auto p = qf->holeDensity(flat);
+    fixture.scaling.stateVariables = "potential_density";
+    auto assembler = fixture.assembler();
+    const VectorXd psi = VectorXd::Zero(6);
+    VectorXd low = VectorXd::Zero(18);
+    auto evaluate = [&] {
+        return assembler->compensatedPopulationDiagnostics(psi,n,p,low,{});
+    };
+    const auto base = evaluate();
+    for (int block : {1,2}) {
+        CAPTURE(block);
+        const double value = block==1 ? n[0] : p[0];
+        const double tail = value * std::numeric_limits<double>::epsilon() / 8;
+        REQUIRE(value+tail == value);
+        low[6*block] = tail;
+        const auto plus = evaluate();
+        low[6*block] = -tail;
+        const auto minus = evaluate();
+        low.setZero();
+        const auto flux = [block](const auto& r) {
+            return block==1 ? r.electronFlux : r.holeFlux;
+        };
+        CHECK(flux(base.unconstrainedTerms[0]) == 0.);
+        CHECK(flux(plus.unconstrainedTerms[0]) * flux(minus.unconstrainedTerms[0]) < 0.);
+        CHECK(plus.unconstrainedTerms[0].electronRecombination >
+              minus.unconstrainedTerms[0].electronRecombination);
+        long double sum=0., magnitude=0.;
+        for (const auto& row : plus.unconstrainedTerms) {
+            sum += flux(row);
+            magnitude += std::abs(flux(row));
+        }
+        CHECK(std::abs(sum) <= 1e-14L*magnitude);
+    }
+    low[0]=1e-20;
+    const auto shifted=evaluate();
+    CHECK(shifted.unconstrainedTerms[0].electronFlux != 0.);
+    CHECK(shifted.unconstrainedTerms[0].holeFlux != 0.);
+    CHECK(shifted.unconstrainedTerms[0].electronRecombination ==
+          Approx(base.unconstrainedTerms[0].electronRecombination).margin(1e-40));
+    low.resize(12);
+    CHECK_THROWS_AS(evaluate(), std::invalid_argument);
+}
+
 TEST_CASE("BVMethods Poisson-only assembly preserves the coupled potential block",
           "[bvmethods_profile][poisson_only]")
 {

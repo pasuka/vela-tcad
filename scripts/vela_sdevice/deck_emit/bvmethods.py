@@ -180,6 +180,22 @@ def apply_bvmethods_profile(deck, ir, stage, sidecar, *, source_stage=None, init
     if "coupled_max_step_retries" in numerical_circuit:
         sweep["max_retries"] = numerical_circuit["coupled_max_step_retries"]
     if circuit := sweep.get("external_circuit"):
+        if numerical_circuit.get("bvmethods_density_refinement"):
+            if (variables != "potential_density" or sg != "quasi_fermi"
+                    or solver["primary_variable_coordinates"] != "unit"
+                    or solver["population_stopping_rule"] != "native_approx"
+                    or solver["population_update"].get("protection") != "local_nonpositive"
+                    or recovery == "automatic" or statistical != "unchanged"
+                    or circuit.get("solver", "coupled_newton") != "coupled_newton"
+                    or solver["carrier_statistics"]["model"] != "fermi_dirac_joyce_dixon"
+                    or circuit.get("mode") != "series_resistor"
+                    or stage.get("sweep", {}).get("mode") == "current"
+                    or circuit.get("physical_acceptance_mode") != "enforce"
+                    or circuit.get("load_line_convergence_mode", "enforce") != "enforce"
+                    or any(solver.get(key, {}).get("mode") != "enforce" for key in
+                           ("global_continuity_closure", "carrier_row_convergence"))):
+                raise ValueError("bvmethods_density_refinement requires strict Unit density series-resistor controls")
+            circuit["bvmethods_density_refinement"] = True
         if "coupled_qf_recenter" in numerical_circuit:
             circuit["coupled_qf_recenter"] = numerical_circuit["coupled_qf_recenter"]
         if circuit.get("coupled_qf_recenter") and (
