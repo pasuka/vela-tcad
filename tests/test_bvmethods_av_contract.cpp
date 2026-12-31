@@ -1129,6 +1129,29 @@ TEST_CASE("BVMethods residual values are independent of derivative request and r
             const auto value=element.transport(state,false,true,true),ad=element.transport(state,true,true,true);
             REQUIRE(exactValueBits(value.source)==exactValueBits(ad.source));
             REQUIRE(exactValueBits(value.absoluteSource)==exactValueBits(ad.absoluteSource));
+            if (population && !trial) {
+                for (bool scalar : {false, true}) {
+                    if (scalar && !element.supportsTransportValues(state)) continue;
+                    std::vector<Tri3FluxSample> samples;
+                    const auto sampled = scalar
+                        ? element.transportValues(state,true,true,false,false,false,nullptr,&samples)
+                        : element.transport(state,true,true,true,false,nullptr,0.,false,{},&samples);
+                    REQUIRE_FALSE(samples.empty());
+                    REQUIRE(samples.size() % 6 == 0);
+                    VectorXd rows = VectorXd::Zero(18);
+                    for (const auto& s : samples) {
+                        REQUIRE(s.node0 < 6);
+                        REQUIRE(s.node1 < 6);
+                        REQUIRE(s.node0 != s.node1);
+                        const int base = s.electron ? 6 : 12;
+                        rows[base+s.node0] += s.flux;
+                        rows[base+s.node1] -= s.flux;
+                    }
+                    for (int i=6; i<18; ++i)
+                        REQUIRE(std::abs(rows[i]-sampled.source[i]) <=
+                                32*std::numeric_limits<double>::epsilon()*sampled.absoluteSource[i]);
+                }
+            }
             const auto av=element.evaluate(state,false),avAd=element.evaluate(state,true);
             REQUIRE(exactValueBits(av.source)==exactValueBits(avAd.source));
             REQUIRE(exactValueBits(av.electronGeneration)==exactValueBits(avAd.electronGeneration));

@@ -9,7 +9,143 @@ spec=importlib.util.spec_from_file_location("bv_profile",p)
 module=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
+
+class DensityComparisonTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location(
+            "density_comparison", p.parent / "validation" / "compare_bvmethods_density.py")
+        cls.tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.tool)
+
+    def test_reordered_density_columns_and_wrong_iteration(self):
+        native = [dict(row=i, block=b, node=j, var_before=v) for i, (b, j, v) in
+                  enumerate([(0, 1, 4.), (1, -1, 0.), (2, 1, 2.), (0, 0, 1.), (3, 1, 3.)], 1)]
+        vela = [dict(index=i, packed=v) for i, v in
+                enumerate([1., 4., 0., 2.9648702e10, 0., 4.4473053e10])]
+        self.assertEqual(self.tool.map_rows(native, vela, 2)[0], [1, -1, 3, 0, 5])
+        native[2]["var_before"] += 1e-5
+        with self.assertRaisesRegex(ValueError, "pre-update"):
+            self.tool.map_rows(native, vela, 2)
+        native[2]["var_before"] = 2.
+        native[-1]["node"] = 0
+        with self.assertRaisesRegex(ValueError, "supports"):
+            self.tool.map_rows(native, vela, 2)
+
+    def test_native_closure_includes_circuit_column(self):
+        native = [dict(direction=2, rhs_before=7), dict(direction=3, rhs_before=3)]
+        matrix = {(0, 0): 2, (0, -1): 1, (-1, -1): 1}
+        self.assertEqual(self.tool.linear_defect(native, [0, -1], matrix), 0.)
+        native[0]["rhs_before"] = 4
+        with self.assertRaisesRegex(ValueError, "pairing"):
+            self.tool.linear_defect(native, [0, -1], matrix)
+
+    def test_flux_orientation_and_stale_terms(self):
+        terms = [dict(node_id=0), dict(node_id=1)]
+        for name in ("electron", "hole"):
+            terms[0].update({name + "_continuity_active": 0, name + "_flux": 5})
+            for key, value in dict(continuity_active=1, residual=-2, gauge=0,
+                                   recombination=3, impact=-1, boundary=1).items():
+                terms[1][name + "_" + key] = value
+        vectors = [dict(rhs=2) for _ in range(6)]
+        balance = self.tool.closure(terms, vectors, {0, 1, 3, 5}, 2)
+        self.assertEqual(balance["electron"]["balance_defect"], 0.)
+        self.assertEqual(balance["hole"]["relative_mismatch"], 0.5)
+        vectors[5]["rhs"] = -2
+        with self.assertRaisesRegex(ValueError, "solved terms"):
+            self.tool.closure(terms, vectors, {0, 1, 3, 5}, 2)
+
+    def test_pp5_drain_rhs_includes_load_mismatch(self):
+        t = self.tool
+        amp = 1.602192e-19*t.NATIVE_CM3*1e-4
+        row = dict(var_before=0.002/t.VT, rhs_before=2e-10/amp)
+        mat = {(-1, -1): t.VT/(1e7*amp)}
+        inner, current, _ = t.drain_row([row], [-1], mat, 0.01)
+        self.assertAlmostEqual(inner, 0.002)
+        self.assertAlmostEqual(current, 6e-10, delta=1e-24)
+        with self.assertRaisesRegex(ValueError, "resistance"):
+            t.drain_row([row], [-1], {(-1, -1): 1.}, 0.01)
+
+    def test_edge_orientation_and_missing_support(self):
+        import sys
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(p.parent), *sys.path]):
+            from validation.audit_density_current import compare_edges, check_edges
+
+        edges = [dict(cell=0, node0=i, node1=(i+1) % 3, carrier=k, flux=i+1, flux_A_per_um=i+1)
+                 for k in ("electron", "hole") for i in range(3)]
+        terms = [dict(node_id=i, electron_flux=f, hole_flux=f, electron_flux_abs_sum=a,
+                      hole_flux_abs_sum=a) for i, (f, a) in enumerate([(-2, 4), (1, 3), (1, 5)])]
+        self.assertEqual(check_edges(edges, terms, 1.)["cells"], 1)
+        with self.assertRaisesRegex(ValueError, "cycle"):
+            check_edges(edges[:-1], terms, 1.)
+        for value in (0, -1, 2):
+            with self.assertRaisesRegex(ValueError, "A/um"):
+                check_edges([dict(edges[0], flux_A_per_um=value), *edges[1:]], terms, 1.)
+        with self.assertRaisesRegex(ValueError, "scale"):
+            check_edges(edges, terms, -1.)
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "diff.csv"
+            reverse = [dict(e, node0=e["node1"], node1=e["node0"], flux_A_per_um=-e["flux"]) for e in edges]
+            with self.assertRaisesRegex(ValueError, "support"):
+                compare_edges(reverse[:-1], edges, target)
+            mesh = [dict(e, cell="") for e in edges]
+            for invalid in (edges * 2, mesh * 2, edges + reverse, edges + mesh):
+                with self.assertRaisesRegex(ValueError, "duplicate"):
+                    compare_edges(invalid, edges, target)
+            zero = [dict(e, node0=3, node1=4, flux=0, flux_A_per_um=0) for e in mesh[::3]]
+            with self.assertRaisesRegex(ValueError, "support"):
+                compare_edges(mesh + zero, mesh, target)
+            self.assertEqual(compare_edges(reverse, edges, target)["l1_A_per_um"], 0.)
+
+    def test_union_includes_one_sided_nonzeros(self):
+        stats = self.tool.stats([(4., 4., 0, 0), (2., 0., 0, 1), (0., -1., 1, 0)])
+        self.assertEqual((stats["native_only"], stats["vela_only"]), (1, 1))
+        self.assertEqual(stats["relative_l1"], 0.5)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.mtx"
+            path.write_text("%%MatrixMarket matrix coordinate real general\n2 2 2\n1 1 1\n1 1 2\n")
+            with self.assertRaisesRegex(ValueError, "Duplicate"):
+                self.tool.matrix(path, [0, 1])
+
+
 class FrozenPopulationTests(unittest.TestCase):
+    def test_frozen_provenance_and_terminal_coverage(self):
+        import json
+        import sys
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(p.parent), *sys.path]):
+            from validation.capture_density_baseline import digest, terminal_point, verify_probe, convergence
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "terminal.csv"
+            for content in ("bias_V,converged\n0,1\n", "bias_V,converged\n1,1,0\n",
+                            "bias_V,converged,bias_V\n1,1,1\n"):
+                path.write_text(content)
+                with self.assertRaises(ValueError):
+                    terminal_point(path, {"stop": 1.})
+            self.assertIsNone(convergence({}, {})["continuity_passed"])
+            identity = dict(configuration_sha256="cfg", inputs={"node_doping_file": "doping"},
+                            state_sha256="state", mesh_sha256="mesh")
+            for name in ("physical.mtx", "vectors.csv", "port.csv", "port.json", "edges.csv"):
+                (root / name).write_text(name)
+            artifacts = {k: digest(root / k) for k in ("physical.mtx", "vectors.csv")}
+            (root / "binding.json").write_text(json.dumps(dict(identity=identity, artifacts=artifacts)))
+            binding = dict(identity=identity, csv_sha256=digest(root / "port.csv"),
+                           config_file_sha256=digest(root / "port.json"), edges_sha256=digest(root / "edges.csv"))
+            def verify(**changes):
+                (root / "port.log").write_text(json.dumps(dict(binding=dict(binding, **changes))))
+                return verify_probe(root, root / "port", root / "edges.csv")
+            self.assertEqual(verify()["binding"], binding)
+            for key in identity:
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    verify(identity={**identity, key: "other"})
+            for name in (*artifacts, "port.csv", "port.json", "edges.csv"):
+                (root / name).write_text("other")
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    verify()
+                (root / name).write_text(name)
+
     def test_reject_incomplete_or_misaligned_device_system(self):
         spec = importlib.util.spec_from_file_location(
             "capture_density", p.parent / "validation" / "capture_density_baseline.py")

@@ -1,5 +1,8 @@
 #include "DCSweepPointSolver.h"
 #include "DCSweepState.h"
+#ifdef VELA_ENABLE_HDF5_STATE
+#include "vela/io/StateIdentity.h"
+#endif
 #include "DCSweepConfigParsing.h"
 #include "DCSweepDiagnostics.h"
 #include "vela/core/ArithmeticPrecision.h"
@@ -4568,8 +4571,15 @@ DCSweepResult DCSweep::runWithResult(const std::string& configFile) const
                 runtimeLogInfo("vtk_fields_skipped: " + skipped);
             }
         }
-        if (converged && !sweep.writeStateFile.empty())
-            stateFiles.save(sweep.writeStateFile, sol, voltage, "accepted");
+        if (converged && !sweep.writeStateFile.empty()) {
+            std::string terminalRowHash;
+#ifdef VELA_ENABLE_HDF5_STATE
+            // Bind the exact printed values and accepted position, not just the bias.
+            if (sol.stateVariables == "potential_density")
+                terminalRowHash = stateSha256(nlohmann::json::array({header, row, points.size()+1}).dump());
+#endif
+            stateFiles.save(sweep.writeStateFile, sol, voltage, "accepted", terminalRowHash);
+        }
         if (converged)
             stateFiles.saveAccepted(sweep.writeStateEveryPointPrefix, voltage, sol);
         if (converged)

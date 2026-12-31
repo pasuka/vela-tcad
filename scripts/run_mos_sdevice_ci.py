@@ -162,6 +162,60 @@ def match_curve(rows, reference, swept, fixed, bias):
     return candidate
 
 
+def low_current(launcher, runner, work):
+    """Retain the drain ramp and absolute gate steps of the n17 reference."""
+    reports = []
+    for steps in (1, 3):
+        folder = work / f"gate_{steps * 50}mV"
+        folder.mkdir()
+        reports.append(low_current_point(launcher, runner, folder, steps))
+    (work / "low_current.json").write_text(json.dumps(reports, indent=2, allow_nan=False), encoding="utf-8")
+
+
+def low_current_point(launcher, runner, work, steps):
+    from validation.audit_density_current import audit
+
+    goal = steps / 20
+    stage_simplemos(work)
+    cmd = work / "simplemos_des.cmd"
+    text = cmd.read_text(encoding="ascii")
+    for before, after in (("InitialStep= 0.01 ", f"InitialStep= {0.025/goal:.17g} "),
+                          ("MinStep= 1e-5 MaxStep= 0.05", f"MinStep= {2.5e-5/goal:.17g} MaxStep= {min(1., 0.125/goal):.17g}"),
+                          ('Name="gate" Voltage= 2.5', f'Name="gate" Voltage= {goal}'),
+                          ("Intervals=50", f"Intervals={steps}")):
+        if text.count(before) != 1:
+            raise ValueError(f"Unexpected SimpleMOS gate sweep: {before}")
+        text = text.replace(before, after)
+    cmd.write_text(text, encoding="ascii")
+    simulate(launcher, work, cmd.name, "IdVg_simplemos.plt", ("--vela-config", "numerics.json"))
+    os.environ.update(VELA_LINEAR_SOLVER="umfpack", VELA_LINEAR_THREADS="1", OMP_NUM_THREADS="1",
+                      OPENBLAS_NUM_THREADS="1")
+    deck = work / "simplemos_des_vela/simulation_stage02.json"
+    report = audit(runner, deck, work / "frozen", ["source", "drain", "substrate"])
+    summary = json.loads((work / "frozen/summary.json").read_text())
+    if summary["contact"] != "gate" or not math.isclose(summary["inner_voltage_V"], goal):
+        raise ValueError(f"Expected {goal} V gate checkpoint")
+    with (work / "reference.csv").open(encoding="ascii", newline="") as stream:
+        native, = [float(r["drain_A_per_um"]) for r in csv.DictReader(stream)
+                   if math.isclose(float(r["gate_V"]), goal)]
+    ports = report["contacts"]
+    estimate = ports["drain"]["first_order_A_per_um"]
+    # The regular 2% full-scale gate cannot resolve a femtoamp signal.
+    # Apply 2% locally to the diagnostic only. The raw curve is tested separately.
+    if steps == 1 and not math.isclose(estimate, native, rel_tol=0.02):
+        raise ValueError(f"Unexpected first-order drain current {estimate} vs {native}")
+    if abs(math.fsum(port["first_order_A_per_um"] for port in ports.values())) > 1e-6*abs(native):
+        raise ValueError("Unbalanced first-order port estimates")
+    comparison = {}
+    for key in ("raw", "operator", "first_order"):
+        value = ports["drain"][key + "_A_per_um"]
+        comparison[key] = dict(current_A_per_um=value, relative_error=(value-native)/abs(native),
+                               same_sign=value*native > 0)
+    return dict(gate_V=goal, reference_A_per_um=native, drain=comparison,
+                convergence=report["convergence"], estimate_gate_applied=steps == 1,
+                selected_contact_sums_A_per_um=report["selected_contact_sums_A_per_um"])
+
+
 def simplemos(launcher, work):
     stage_simplemos(work)
     with (work / "reference.csv").open(encoding="ascii", newline="") as stream:
@@ -250,11 +304,17 @@ def main():
     parser.add_argument("case", choices=("simplemos", "templates-ldmos"))
     parser.add_argument("--launcher", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--low-current-runner", type=Path)
     args = parser.parse_args()
+    if args.low_current_runner and args.case != "simplemos":
+        parser.error("--low-current-runner requires simplemos")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=f"{args.case}-", dir=output))
     print(f"sd-sim comparison artifacts: {work}", flush=True)
+    if args.low_current_runner:
+        low_current(args.launcher.resolve(strict=True), args.low_current_runner.resolve(strict=True), work)
+        return
     func = simplemos if args.case == "simplemos" else d5
     func(args.launcher.resolve(strict=True), work)
 

@@ -404,6 +404,16 @@ ArclengthSystem NewtonSolver::makeArclengthSystem(const std::string& activeConta
     return system;
 }
 
+std::vector<Tri3FluxSample> NewtonSolver::evaluateTri3FluxSamples(const DDSolution& state) const
+{
+    auto assembler = makeArclengthAssembler();
+    if (!assembler->usesBvMethodsOperator() || !assembler->usesPopulationState() ||
+        state.populationLow.size() || state.stateVariables != "potential_density")
+        throw std::invalid_argument("Tri3 flux probe requires ordinary BVMethods density coordinates");
+    const auto x = packReferencedSolution(*assembler, state, buildBoundaryConditions(*assembler));
+    return BvMethodsCoupledRuntime(*assembler).transportFluxSamples(x);
+}
+
 VectorXd NewtonSolver::packArclengthState(
     const DDSolution& state, const DDSolution* referenceState) const
 {

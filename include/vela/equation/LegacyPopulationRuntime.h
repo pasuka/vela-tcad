@@ -12,6 +12,8 @@ public:
     ~LegacyPopulationRuntime() override;
     std::array<Real, 3> dopingWellContinuity(
         const VectorXd&, const std::vector<bool>&) const;
+    std::vector<CoupledDDEdgeFluxDiagnostic> edgeDiagnostics(
+        const VectorXd&, const CoupledDDBoundaryConditions&) const;
     VectorXd transportResidual(const VectorXd&) const override;
     SparseMatrixd transportJacobian(const VectorXd&) const override;
     VectorXd residual(const VectorXd&,const CoupledDDBoundaryConditions&) const override;

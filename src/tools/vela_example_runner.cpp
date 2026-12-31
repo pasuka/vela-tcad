@@ -1522,6 +1522,31 @@ void writeNewtonStepProbeCsv(const std::filesystem::path& path,
     }
 }
 
+#ifdef VELA_ENABLE_HDF5_STATE
+std::string densityFileHash(const std::filesystem::path& path)
+{
+    std::ifstream input(path, std::ios::binary);
+    if (!input) throw std::runtime_error("Cannot fingerprint density probe input or output");
+    return vela::stateSha256(std::string(std::istreambuf_iterator<char>(input), {}));
+}
+
+nlohmann::json densityBinding(const std::string& configFile, nlohmann::json cfg)
+{
+    const auto& metadata = *vela::activeDDStateArchiveMetadata();
+    const auto state = resolvePath(configDirectory(configFile), cfg.at("state_file").get<std::string>());
+    // Retain all physical settings, including the complete biased contacts list.
+    for (const char* key : {"simulation_type", "contact", "linear_system_output_profile",
+                            "linear_system_output_dir", "output_csv", "residual_output_csv",
+                            "density_flux_output_csv", "carrier_term_probe"})
+        cfg.erase(key);
+    return {{"identity", {{"state_sha256", densityFileHash(state)},
+                          {"mesh_sha256", metadata.at("mesh_sha256")},
+                          {"inputs", metadata.at("input_file_sha256")},
+                          {"configuration_sha256", vela::stateSha256(cfg.dump())}}},
+            {"config_file_sha256", densityFileHash(configFile)}};
+}
+#endif
+
 nlohmann::json runNewtonLinearSystemProbe(const std::string& configFile, const nlohmann::json& cfg)
 {
     const std::string outputProfile = cfg.value("linear_system_output_profile", "full");
@@ -1559,6 +1584,10 @@ nlohmann::json runNewtonLinearSystemProbe(const std::string& configFile, const n
             saved.at("potential_origin_V") != expected.at("potential_origin_V") ||
             saved.at("input_file_sha256") != expected.at("input_file_sha256"))
             throw std::invalid_argument("Frozen population checkpoint does not match stage inputs");
+        if (cfg.contains("expected_terminal_row_sha256") &&
+            (!saved.contains("terminal_row_sha256") ||
+             saved.at("terminal_row_sha256") != cfg.at("expected_terminal_row_sha256")))
+            throw std::invalid_argument("Terminal row does not match accepted population checkpoint");
         return vela::restoreDDSolution(archive, problem.newton.inputScaling);
 #else
         throw std::invalid_argument("Accepted population stages require HDF5 state support");
@@ -1622,6 +1651,18 @@ nlohmann::json runNewtonLinearSystemProbe(const std::string& configFile, const n
                 out << ',' << state.populationLow[i] << ',' << (i < count ? potentialScale : packed[i]);
             out << '\n';
         }
+        out.close();
+#ifdef VELA_ENABLE_HDF5_STATE
+        if (cfg.contains("state_file")) {
+            auto binding = densityBinding(configFile, cfg);
+            for (const auto* name : {"physical.mtx", "vectors.csv"})
+                binding["artifacts"][name] = densityFileHash(directory / name);
+            std::ofstream manifest(directory / "binding.json");
+            manifest.exceptions(std::ios::failbit | std::ios::badbit);
+            manifest << binding.dump(2);
+            manifest.close();
+        }
+#endif
         return {{"accepted_updates", 0}, {"qualified", false}, {"output_profile", outputProfile},
                 {"output_directory", directory.string()}, {"bias_V", bias}};
     }
@@ -3493,6 +3534,36 @@ nlohmann::json runNewtonCarrierTermProbe(const std::string& configFile, const nl
         output.exceptions(std::ios::failbit|std::ios::badbit);
         output<<report.dump(2);
     }
+    if (cfg.contains("density_flux_output_csv")) {
+        const auto path = resolvePath(cfgDir, cfg.at("density_flux_output_csv").get<std::string>());
+        if (std::filesystem::exists(path) ||
+            std::filesystem::weakly_canonical(path) == std::filesystem::weakly_canonical(
+                resolvePath(cfgDir, cfg.at("output_csv").get<std::string>())))
+            throw std::invalid_argument("Density flux output requires a new, separate file");
+        const bool tri3 = problem.newton.coupledOperator == "bvmethods_tri3_qf";
+        if (state.populationLow.size() || state.stateVariables != "potential_density")
+            throw std::invalid_argument("Edge samples require uncompensated density coordinates");
+        std::ofstream out;
+        out.exceptions(std::ios::failbit | std::ios::badbit);
+        out.open(path);
+        out << "cell,node0,node1,carrier,flux,flux_A_per_um\n" << std::setprecision(17);
+        auto write = [&](vela::Index i, vela::Index j, bool electron, double flux) {
+            out << ',' << i << ',' << j << ',' << (electron ? "electron" : "hole")
+                << ',' << flux << ',' << flux * diagnostics.continuityResidualToAPerUm << '\n';
+        };
+        if (tri3) {
+            for (const auto& s : solver.evaluateTri3FluxSamples(state)) {
+                out << s.cell;
+                write(s.node0, s.node1, s.electron, s.flux);
+            }
+        } else {
+            for (const auto& edge : solver.evaluateSgEdgeFluxDiagnostics(state)) {
+                write(edge.node0, edge.node1, true, edge.electronFlux);
+                write(edge.node0, edge.node1, false, edge.holeFlux);
+            }
+        }
+        out.close();
+    }
     writeNewtonCarrierTermProbeCsv(
         resolvePath(cfgDir, cfg.at("output_csv").get<std::string>()),
         problem.mesh,
@@ -3504,7 +3575,7 @@ nlohmann::json runNewtonCarrierTermProbe(const std::string& configFile, const nl
         diagnostics,
         options.electronImpactScale,
         options.holeImpactScale);
-    return {
+    nlohmann::json result = {
         {"nodes", problem.mesh.numNodes()},
         {"row_count", diagnostics.rows.size()},
         {"scaled_state", diagnostics.residual.scaledState},
@@ -3527,6 +3598,18 @@ nlohmann::json runNewtonCarrierTermProbe(const std::string& configFile, const nl
             {"combined", adjustedBlocks.combined},
         }},
     };
+#ifdef VELA_ENABLE_HDF5_STATE
+    if (state.stateVariables == "potential_density" && cfg.contains("state_file")) {
+        auto binding = densityBinding(configFile, cfg);
+        binding["csv_sha256"] = densityFileHash(resolvePath(cfgDir, cfg.at("output_csv").get<std::string>()));
+        if (cfg.contains("density_flux_output_csv"))
+            binding["edges_sha256"] = densityFileHash(
+                resolvePath(cfgDir, cfg.at("density_flux_output_csv").get<std::string>()));
+        result["binding"] = std::move(binding);
+        result["flux_to_A_per_um"] = diagnostics.continuityResidualToAPerUm;
+    }
+#endif
+    return result;
 }
 
 void writeSgEdgeFluxProbeCsv(
@@ -4607,6 +4690,14 @@ nlohmann::json runTerminalCurrentAdjointProbe(const std::string& configFile,
         {"diagnostic_schema", "vela.terminal_current_adjoint_probe.v1"},
         {"read_only", true},
     };
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    out.close();
+#ifdef VELA_ENABLE_HDF5_STATE
+    if (state.stateVariables == "potential_density" && cfg.contains("state_file")) {
+        result["binding"] = densityBinding(configFile, cfg);
+        result["binding"]["csv_sha256"] = densityFileHash(outputPath);
+    }
+#endif
     if (cfg.contains("electron_volume_response"))
         result["electron_volume_response"] = qualifyElectronVolumeResponse(
             configFile, cfg, problem, solver, state, contact, currentScale, evaluation);

@@ -273,7 +273,8 @@ struct BvMethodsCoupledRuntime::Impl {
     }
     detail::BvMethodsTri3Evaluation assembleTransport(const detail::BvMethodsQfState& state,
         bool jac,bool approximate,const VectorXd* columns,double floor,
-        std::string_view stage,detail::BvMethodsRepresentativeMobilities* mobilityValues=nullptr) const {
+        std::string_view stage,detail::BvMethodsRepresentativeMobilities* mobilityValues=nullptr,
+        std::vector<Tri3FluxSample>* samples=nullptr) const {
         const bool generalized=owner.carrierStatistics_.sgFormulation!=FermiSgFormulation::EffectivePotential;
         const bool supportsScalarValues=element->supportsTransportValues(state);
         const auto mode=jac || !supportsScalarValues
@@ -289,13 +290,13 @@ struct BvMethodsCoupledRuntime::Impl {
             if(auditCanali)incrementPerformanceCounter("bvmethods.tri3.canali_audit_transport_calls");
             incrementPerformanceCounter("bvmethods.tri3.scalar_value_calls");
             ScopedPerformanceTimer timer(stage);
-            return element->transportValues(state,generalized,true,reusePowers,valueOnlyCanali,auditCanali,valueOnlyCanali?mobilityValues:nullptr);
+            return element->transportValues(state,generalized,true,reusePowers,valueOnlyCanali,auditCanali,valueOnlyCanali?mobilityValues:nullptr,samples);
         }
         auto reference=[&] {
             ScopedPerformanceTimer timer(stage);
             const auto canali=canaliEvaluationOptions();
             if(canali.sharedPower)incrementPerformanceCounter("bvmethods.tri3.canali_shared_transport");
-            return element->transport(state,jac,generalized,true,approximate,columns,floor,reusePowers,canali);
+            return element->transport(state,jac,generalized,true,approximate,columns,floor,reusePowers,canali,samples);
         }();
         if(mode==TransportValueMode::shadow) {
             incrementPerformanceCounter("bvmethods.tri3.scalar_shadow_checks");
@@ -654,6 +655,15 @@ VectorXd BvMethodsCoupledRuntime::avalancheResidual(const VectorXd& x,const Coup
 SparseMatrixd BvMethodsCoupledRuntime::avalancheJacobian(const VectorXd& x,const CoupledDDBoundaryConditions& b)const {
     return impl_->project(impl_->evaluate(x,true).av.jacobian,b);
 }
+std::vector<Tri3FluxSample> BvMethodsCoupledRuntime::transportFluxSamples(const VectorXd& x) const {
+    auto& p=*impl_;
+    p.sync();
+    std::vector<Tri3FluxSample> result;
+    p.assembleTransport(p.makeState(x),false,false,nullptr,0.,
+                        "bvmethods.tri3.flux_probe",nullptr,&result);
+    return result;
+}
+
 VectorXd BvMethodsCoupledRuntime::transportResidual(const VectorXd& x,BvMethodsTransportPurpose purpose)const {
     auto& p=*impl_;p.sync();
     const auto mode=portValueReuse();

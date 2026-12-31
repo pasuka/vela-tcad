@@ -1,4 +1,5 @@
 #pragma once
+#include "vela/equation/Tri3FluxSample.h"
 #include <optional>
 #include <bit>
 #include <cstdint>
@@ -426,7 +427,8 @@ public:
  // Diagnostic approximate linearization only: retain the live mobility value,
  // but omit its tangent. Production calls retain the full derivative default.
  BvMethodsTri3Evaluation transport(const BvMethodsQfState& state,bool derivatives,bool generalized,bool coefficientAveraging=false,bool freezeMobilityDerivatives=false,const VectorXd* columns=nullptr,double statisticalFloor_cm3=0.,
-    bool reuseLombardiPowers=false,CanaliEvaluationOptions canali={}) const {
+    bool reuseLombardiPowers=false,CanaliEvaluationOptions canali={},
+    std::vector<Tri3FluxSample>* samples=nullptr) const {
   requireCoefficientAveragingGeometry(coefficientAveraging);
   const auto units=problem_.newton.inputScaling.unitSystem();const int n=problem_.mesh.numNodes();BvMethodsTri3Evaluation out;
   out.electronGeneration=VectorXd::Zero(n);out.holeGeneration=VectorXd::Zero(n);out.absoluteSource=VectorXd::Zero(3*n);out.source=VectorXd::Zero(3*n);out.allGeneration=VectorXd::Zero(n);
@@ -515,6 +517,11 @@ public:
     }
    auto tn=experimental::evaluateBvMethodsTri3Transport(averagingAreas,edge,ns,fn,mn,vt_,true,gn,directPopulationSg_?&an:nullptr,a.geometry.nodeOrder,freezeN);
    auto tp=experimental::evaluateBvMethodsTri3Transport(averagingAreas,edge,ps,fp,mp,vt_,false,gp,directPopulationSg_?&ap:nullptr,a.geometry.nodeOrder,freezeP);
+   if(samples)for(int k=0;k<3;++k) {
+    const auto i=a.nodes[k], j=a.nodes[(k+1)%3];
+    samples->push_back({a.id,i,j,true,tn.edgeFlux_per_cm_s[k].value*factor_});
+    samples->push_back({a.id,i,j,false,tp.edgeFlux_per_cm_s[k].value*factor_});
+   }
    for(int k=0;k<3;++k)for(int block=1;block<=2;++block){
     const int row=block*n+a.nodes[k];const auto& f=block==1?tn.nodeFlux_per_cm_s[k]:tp.nodeFlux_per_cm_s[k];out.source[row]+=f.value*factor_;out.absoluteSource[row]+=(std::abs((block==1?tn.edgeFlux_per_cm_s[k]:tp.edgeFlux_per_cm_s[k]).value)+std::abs((block==1?tn.edgeFlux_per_cm_s[(k+2)%3]:tp.edgeFlux_per_cm_s[(k+2)%3]).value))*factor_;
     if(derivatives)for(int j=0;j<9;++j){const double tangent=j<3?1.:(j<6?nodes[a.nodes[j%3]].tangentN:nodes[a.nodes[j%3]].tangentP);const int column=(j/3)*n+a.nodes[j%3];double value=columns?(f.derivative[j]*factor_*potentialScale_)*((*columns)[column]/tangent):(f.derivative[j]*factor_*potentialScale_)/tangent;if(value!=0)entries.emplace_back(row,(j/3)*n+a.nodes[j%3],value);}
@@ -528,7 +535,8 @@ public:
 
  BvMethodsTri3Evaluation transportValues(const BvMethodsQfState& state,bool generalized,
     bool coefficientAveraging,bool reuseLombardiPowers,bool valueOnlyCanali,bool auditCanali,
-    BvMethodsRepresentativeMobilities* mobilityValues=nullptr) const {
+    BvMethodsRepresentativeMobilities* mobilityValues=nullptr,
+    std::vector<Tri3FluxSample>* samples=nullptr) const {
   if(!supportsTransportValues(state))throw std::invalid_argument("Scalar Tri3 transport requires population QF SG");
   requireCoefficientAveragingGeometry(coefficientAveraging);
   const auto units=problem_.newton.inputScaling.unitSystem();
@@ -612,6 +620,7 @@ public:
        mobility,vt_,electron,einstein,logRatio);
     for(int k=0;k<3;++k) {
      const int row=block*n+a.nodes[k];
+     if(samples)samples->push_back({a.id,a.nodes[k],a.nodes[(k+1)%3],electron,flux.edges[k]*factor_});
      out.source[row]+=flux.nodes[k]*factor_;
      out.absoluteSource[row]+=(std::abs(flux.edges[k])+std::abs(flux.edges[(k+2)%3]))*factor_;
     }

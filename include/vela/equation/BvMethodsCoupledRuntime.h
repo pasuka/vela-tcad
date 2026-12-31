@@ -1,4 +1,5 @@
 #pragma once
+#include "vela/equation/Tri3FluxSample.h"
 #include "vela/equation/CoupledStateRuntime.h"
 
 namespace vela {
@@ -13,6 +14,7 @@ public:
     // A separate runtime binds the low parts for one fixed-bias refinement
     // state. Its caches cannot alias evaluations of the rounded coordinates.
     BvMethodsCoupledRuntime(const CoupledDDAssembler&, const VectorXd& psi_V, const VectorXd& low);
+    std::vector<Tri3FluxSample> transportFluxSamples(const VectorXd&) const;
     VectorXd transportResidual(const VectorXd& x) const override {
         return transportResidual(x, BvMethodsTransportPurpose::other);
     }

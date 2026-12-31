@@ -70,13 +70,16 @@ DDSolution SweepStateFiles::load(const std::filesystem::path& path) const
 }
 
 void SweepStateFiles::save(const std::filesystem::path& path, const DDSolution& solution,
-                           Real bias, const char* role) const
+                           Real bias, const char* role,
+              const std::string& terminalRowHash) const
 {
 #ifdef VELA_ENABLE_HDF5_STATE
     auto metadata = *activeDDStateArchiveMetadata();
     metadata["bias_V"] = bias;
     metadata["bias_contact"] = sweep.contact;
     metadata["state_role"] = role;
+    if (!terminalRowHash.empty())
+        metadata["terminal_row_sha256"] = terminalRowHash;
     if (sweep.frozenSupplyVoltage_V)
         metadata["supply_voltage_V"] = *sweep.frozenSupplyVoltage_V;
     metadata["contact_biases_V"] = baseBiases;

@@ -2837,13 +2837,17 @@ if(VELA_ENABLE_MOS_REFERENCE_CI)
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_mos_sdevice_ci.py"
             simplemos --launcher $<TARGET_FILE:sd-sim>
             --output "${CMAKE_CURRENT_BINARY_DIR}/mos-sdevice-reports")
+    add_test(NAME simplemos_density_current_audit
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_mos_sdevice_ci.py"
+            simplemos --launcher $<TARGET_FILE:sd-sim> --low-current-runner $<TARGET_FILE:vela_example_runner>
+            --output "${CMAKE_CURRENT_BINARY_DIR}/mos-sdevice-reports")
     add_test(NAME templates_ldmos_d5_idvd_sdevice
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_mos_sdevice_ci.py"
             templates-ldmos --launcher $<TARGET_FILE:sd-sim>
             --output "${CMAKE_CURRENT_BINARY_DIR}/mos-sdevice-reports")
     set_tests_properties(templates_ldmos_d5_idvd_sdevice PROPERTIES
         PROCESSORS 2 RESOURCE_LOCK vela_heavy_sim)
-    foreach(_mos_test IN ITEMS simplemos_idvg_sdevice templates_ldmos_d5_idvd_sdevice)
+    foreach(_mos_test IN ITEMS simplemos_idvg_sdevice simplemos_density_current_audit templates_ldmos_d5_idvd_sdevice)
         set_tests_properties(${_mos_test} PROPERTIES LABELS "mos-reference;sdevice;reference" TIMEOUT 14400)
         vela_set_windows_msys2_test_path(${_mos_test})
     endforeach()

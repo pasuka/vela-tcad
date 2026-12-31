@@ -1035,6 +1035,10 @@ The capture tool reads the last converged point, uses the inner voltage
 for a load line and reassembles the device without an external circuit or
 a Newton update. The runner checks the original stage and its input files
 against checkpoint metadata and requires matching contact biases. The
+density checkpoint records a SHA-256 digest of the CSV header, final row
+and row count. Regenerate older checkpoints for this audit. The digest
+binds the reported endpoint, without certifying intermediate row values.
+Normal restart semantics are unchanged. The
 tool checks the three nodal blocks in `system/physical.mtx`
 and `system/vectors.csv`. The CSV uses zero-based row indices and repeats
 the nodal potential (V) and densities (m^-3) for each block. Matrix Market
@@ -1051,3 +1055,105 @@ units, column scales, residual signs and Newton iteration. A pre-update
 Jacobian belongs with its pre-update RHS. A comparison to an accepted
 state on a different set of degrees of freedom must identify the common
 rows and retain any circuit unknown separately.
+
+### BVMethods pp5 matrix comparison
+
+[compare_bvmethods_density.py](../../scripts/validation/compare_bvmethods_density.py)
+compares the 300 K U-2022.12 pp5 debug export and Vela Unit, double
+precision, uncompensated density assembly with continuity row scaling off.
+Run it once per Newton iteration from the project root, for example
+
+```sh
+python scripts/validation/compare_bvmethods_density.py build/native/ten_mV_11 build/replay/system build/check-11 --terms build/replay/terms.csv
+```
+
+Use the **pre-update** device state and inner voltage for the Vela probe.
+At fixed bias use the previous undamped update's TDR only after checking
+its fields against the next VAR values. A final accepted checkpoint can
+be a different state. Keep the HDF5 seed separate from accepted states.
+Use the same device mesh and original node IDs throughout.
+
+- Supply a reduced Matrix Market file and CSV with the same stem. The
+  CSV requires one-based `row`, native `block`, zero-based `node`,
+  `var_before`, `rhs_before` (RHS1) and `direction` (SOL). Preserve
+  the same order in both axes. Blocks 0, 2 and 3 represent potential,
+  electrons and holes. Collapse the 11 identical circuit aliases to
+  block 1, node −1, verifying duplicate entries before retaining one.
+- The Vela directory contains `physical.mtx` and `vectors.csv` from
+  `frozen_population`. Optionally supply the CSV from
+  `newton_carrier_term_probe` with `solved_equation_terms` enabled for
+  exactly the same state. The reported relative mismatch uses the larger
+  magnitude of contact flux and integrated source. It is a diagnostic
+  without the solver's absolute floor or acceptance decision.
+- The tool verifies the native linear equation before restricting to
+  the common 6842 device coordinates at fixed contact voltage. It uses
+  the union of nonzero positions, including one-sided entries. Inspect
+  `entries.csv`, `rhs.csv` and `summary.json` in a new output folder.
+  Relative L1 uses the converted native block norm. For near-zero RHS
+  inspect absolute differences. A successful comparison means valid
+  inputs and completed analysis, with no numerical equivalence implied.
+
+Keep `system/binding.json` with the exported matrix and vectors. For
+`--terms` and `--drain-probe`, keep each runner JSON, single-result log and
+CSV together with the same stem. Start from the system probe configuration
+and change only the probe type, terminal selector and output options.
+The comparison verifies the exact files and matching state, mesh, physical
+inputs and configuration fingerprints. These checks detect accidental
+file substitutions and assume trusted producer logs and manifests.
+
+With a matching drain `terminal_current_adjoint_probe` JSON, output log and
+CSV sharing the same stem, add `--drain-probe build/replay/adjoint --outer-V 0.01`
+for the 10 mV load point. Use the applied **outer** voltage from the native
+deck. The pp5 circuit row gives the pre-update drain current in A/um as
+`(Vouter - VT * var_before) / R - q * CN * 1e-4 * RHS1` with R = 1e7 ohm um.
+The diagonal must match the load derivative. The check compares the drain
+gradient on the common device columns in `drain.csv`. Supply artifacts from
+one checkpoint only. The inner voltage check alone cannot identify the iteration.
+
+### Low-current density diagnostic
+
+`simplemos_density_current_audit` runs the first 50 mV of the SimpleMOS
+gate ramp at Vd = 50 mV. It uses the MOS reference CI configuration and
+the original n17 mesh, models and drain ramp. The full raw curve test remains
+separate. To inspect another accepted classical double-precision SG or Tri3
+voltage sweep using uncompensated Unit density coordinates, run
+
+```sh
+python scripts/validation/audit_density_current.py --runner build/vela_example_runner --deck build/replay/simulation_stage02.json --output build/current-audit --contact drain --contact source --contact substrate
+```
+
+Use a new directory. This captures a frozen system, exports solved carrier
+terms and oriented edges, and checks signed and absolute row sums.
+On the legacy SG path this check covers the active continuity rows, since
+Dirichlet conditions replace the other rows. On the BVMethods Tri3 path
+the probe retains the unconstrained transport terms at contacts.
+For each conducting contact it verifies `J^T lambda = grad I` against the
+exported matrix. The historical scaled derivative column names phin and phip
+denote the packed density variables here. `audit.json` distinguishes the
+raw table current, the operator current, and the first-order estimate
+`I_operator + lambda^T RHS`, where RHS = -F. The estimate changes neither
+the state nor its convergence status. For SimpleMOS, inspect
+`low_current.json` at 50 and 150 mV gate bias. Both points report the
+raw, operator and estimated currents, signed relative errors and polarity,
+plus solver acceptance, local row violations and global closure.
+`continuity_passed` is null for missing checks. The 2% local test applies
+only to the 50 mV estimate. Both points check the sum over conducting
+contacts. A passing estimate cannot qualify the raw sign or continuity.
+
+The runner accepts a new path in `density_flux_output_csv` for a density
+`newton_carrier_term_probe`. The legacy SG path emits one contribution per mesh edge
+and carrier with a blank cell field. The BVMethods path emits one
+contribution per triangle edge and carrier. Add the value to node0 and subtract it from node1.
+`flux` uses continuity-row units. `flux_A_per_um` includes the positive
+charge and length conversion, with the particle-flux sign for both carriers.
+The terminal conventional current uses hole minus electron contributions.
+For an independent edge comparison supply `--edge-reference path/to/reference.csv`
+with columns `node0,node1,carrier,flux_A_per_um`, original node IDs,
+`electron` or `hole`, and the same state, units and sign convention.
+Use an optional `cell` column for separate triangle contributions. Supply
+one record per carrier and undirected edge in mesh mode, or per carrier,
+edge and distinct cell in triangle mode. The audit checks ampere conversion
+before summing and compares contact cuts to the terminal operator.
+The tool normalizes orientation, sums adjacent cell contributions and
+requires identical support including zero edges. Nodal RHS and current
+vectors alone cannot determine a unique set of directed edge fluxes.

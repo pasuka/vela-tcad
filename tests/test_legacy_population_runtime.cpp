@@ -221,6 +221,22 @@ TEST_CASE("Legacy population coordinates retain classical SLOT models and physic
         }
     }
     const auto terms=pa.carrierContinuityEquationTermDiagnostics(y,bc);
+    const auto edges = pa.sgEdgeFluxDiagnostics(y, bc);
+    REQUIRE_FALSE(edges.empty());
+    VectorXd scatter = VectorXd::Zero(12);
+    for (const auto& e : edges) {
+        scatter[4+e.node0] += e.electronFlux;
+        scatter[4+e.node1] -= e.electronFlux;
+        scatter[8+e.node0] += e.holeFlux;
+        scatter[8+e.node1] -= e.holeFlux;
+    }
+    for (int i=1; i<4; ++i) {
+        const auto& t = terms[i];
+        CHECK(std::abs(scatter[4+i]-t.electronFlux) <=
+              32*std::numeric_limits<double>::epsilon()*t.electronFluxAbsSum);
+        CHECK(std::abs(scatter[8+i]-t.holeFlux) <=
+              32*std::numeric_limits<double>::epsilon()*t.holeFluxAbsSum);
+    }
     for(int i=1;i<4;++i) {
         CHECK(terms[i].electronResidual==Catch::Approx(b[4+i]).margin(1e-30));
         CHECK(terms[i].holeResidual==Catch::Approx(b[8+i]).margin(1e-30));

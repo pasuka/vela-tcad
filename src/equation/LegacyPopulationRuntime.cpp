@@ -303,6 +303,14 @@ SparseMatrixd LegacyPopulationRuntime::avalancheJacobian(const VectorXd& y,const
 std::vector<CoupledDDPoissonTermDiagnostic> LegacyPopulationRuntime::populationPoissonTerms(const VectorXd& y,const CoupledDDBoundaryConditions& b)const {
     const auto x=impl_->bind(y,b);return impl_->qf->poissonTermDiagnostics(x,b);
 }
+std::vector<CoupledDDEdgeFluxDiagnostic> LegacyPopulationRuntime::edgeDiagnostics(
+    const VectorXd& y, const CoupledDDBoundaryConditions& bcs) const {
+    if (impl_->owner.mobilityConfig_.carrierCurrentDiscretization == "element_qf_gradient")
+        throw std::invalid_argument("Element gradient currents do not define SG edge samples");
+    const auto x = impl_->bind(y, bcs);
+    return impl_->qf->sgEdgeFluxDiagnostics(x, bcs);
+}
+
 VectorXd LegacyPopulationRuntime::transportResidual(const VectorXd&)const {
     throw std::invalid_argument("source-free BVMethods transport is not a legacy SLOT operator");
 }

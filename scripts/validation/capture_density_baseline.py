@@ -16,6 +16,59 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def verify_system(system):
+    binding = read(system / "binding.json")
+    if binding["artifacts"] != {k: digest(system / k) for k in ("physical.mtx", "vectors.csv")}:
+        raise ValueError("Changed frozen matrix or vectors")
+    return binding
+
+
+def verify_probe(system, stem, edges=None):
+    """Require the producer's file hashes and the same frozen device inputs."""
+    metadata, = [json.loads(s) for s in stem.with_suffix(".log").read_text(encoding="utf-8").splitlines()
+                 if s.startswith("{")]
+    binding = metadata.get("binding", {})
+    identity = verify_system(system)["identity"]
+    if (not all(identity.get(key) for key in ("configuration_sha256", "mesh_sha256", "state_sha256", "inputs"))
+            or binding.get("identity") != identity
+            or binding.get("config_file_sha256") != digest(stem.with_suffix(".json"))
+            or binding.get("csv_sha256") != digest(stem.with_suffix(".csv"))
+            or (edges is not None and binding.get("edges_sha256") != digest(edges))):
+        raise ValueError("Probe does not match frozen system or exported files")
+    return metadata
+
+
+def terminal_point(table, sweep):
+    with table.open(newline="", encoding="utf-8") as stream:
+        reader = csv.reader(stream, strict=True)
+        header = next(reader, [])
+        rows = list(reader)
+    if (not header or len(set(header)) != len(header) or not rows
+            or any(len(row) != len(header) for row in rows)):
+        raise ValueError("Malformed terminal table")
+    point = dict(zip(header, rows[-1]))
+    if point["converged"] not in ("1", "true"):
+        raise ValueError("Missing accepted final point")
+    if not sweep.get("external_circuit") and not math.isclose(
+            float(point["bias_V"]), float(sweep["stop"]), rel_tol=1e-13, abs_tol=1e-15):
+        raise ValueError("Sweep stopped before requested endpoint")
+    encoded = json.dumps([header, rows[-1], len(rows)], separators=(",", ":"), ensure_ascii=False)
+    return point, hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def convergence(point, solver):
+    violations = int(point["carrier_row_violations"]) if point.get("carrier_row_violations") else None
+    value = point.get("global_continuity_closure_satisfied")
+    closed = {"0": False, "1": True, "false": False, "true": True}.get(value)
+    mode = solver.get("carrier_row_convergence", {}).get("mode")
+    return dict(accepted=True, reason=point.get("newton_convergence_reason"),
+                carrier_row_mode=mode, carrier_row_violations=violations,
+                carrier_row_max_ratio=float(point["carrier_row_max_ratio"]) if point.get("carrier_row_max_ratio") else None,
+                global_continuity_closure_satisfied=closed,
+                continuity_passed=(violations == 0 and closed)
+                if violations is not None and mode in ("report", "enforce") and closed is not None else None)
+
+
 def inspect_system(folder, nodes, *, compensated=False):
     size = 3 * nodes
     with (folder / "physical.mtx").open() as stream:
@@ -74,11 +127,7 @@ def capture(runner, deck, output):
     root = deck.resolve().parent
     state = root / sweep["write_state_file"]
     table = root / cfg.pop("output_csv")
-    with table.open() as stream:
-        rows = list(csv.DictReader(stream))
-    if not rows or rows[-1]["converged"] not in ("1", "true"):
-        raise ValueError("Missing accepted final point")
-    point = rows[-1]
+    point, row_hash = terminal_point(table, sweep)
     contact = sweep["contact"]
     if (contact != point["bias_contact"]
             or sweep.get("current_contact", contact) != point["current_contact"]):
@@ -100,14 +149,20 @@ def capture(runner, deck, output):
     nodes = len(read(Path(cfg["mesh_file"]))["nodes"])
     output.mkdir(parents=True, exist_ok=False)
     cfg.update(simulation_type="newton_linear_system_probe", contact=contact, state_file=str(state),
-               accepted_stage_file=str(deck.resolve()),
+               accepted_stage_file=str(deck.resolve()), expected_terminal_row_sha256=row_hash,
                linear_system_output_profile="frozen_population", linear_system_output_dir="system")
     (output / "probe.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     with (output / "probe.log").open("w") as log:
         subprocess.run([runner.resolve(), "--config", "probe.json"], cwd=output, check=True,
                        stdout=log, stderr=subprocess.STDOUT)
+    binding = verify_system(output / "system")
+    if (binding["config_file_sha256"] != digest(output / "probe.json")
+            or binding["identity"]["state_sha256"] != inputs["state"]):
+        raise ValueError("Frozen system provenance mismatch")
     compensated = solver.get("compensated_population_state", False)
     summary = inspect_system(output / "system", nodes, compensated=compensated)
+    summary["convergence"] = convergence(point, solver)
+    summary["terminal_row_sha256"] = row_hash
     summary["coordinates"] = "dpsi/V0,dn/n,dp/p" if compensated else "device packed state"
     summary["compensated"] = compensated
     summary["terminal_A_per_um"] = {

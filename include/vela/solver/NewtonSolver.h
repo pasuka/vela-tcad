@@ -1,4 +1,5 @@
 #pragma once
+#include "vela/equation/Tri3FluxSample.h"
 
 #include "vela/core/PhysicalConstants.h"
 #include "vela/core/Types.h"
@@ -982,6 +983,7 @@ public:
     NewtonGlobalContinuityClosureEvaluation evaluateFrozenGlobalContinuityClosure(
         const DDSolution& state) const;
 
+    std::vector<Tri3FluxSample> evaluateTri3FluxSamples(const DDSolution&) const;
     NewtonCarrierTermDiagnosticsEvaluation evaluateCarrierTermDiagnostics(
         const DDSolution& state,
         bool solvedEquationTerms = false, bool includeRoundoff = false) const;

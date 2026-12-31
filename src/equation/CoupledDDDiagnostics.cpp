@@ -623,7 +623,11 @@ CoupledDDAssembler::sgEdgeFluxDiagnostics(
     const VectorXd& state,
     const CoupledDDBoundaryConditions& bcs) const
 {
-    if(coupledStateRuntime())throw std::invalid_argument("BVMethods element transport requires carrier-term diagnostics; legacy SG-edge diagnostics are unqualified");
+    if (auto runtime = coupledStateRuntime()) {
+        if (auto legacy = std::dynamic_pointer_cast<LegacyPopulationRuntime>(runtime))
+            return legacy->edgeDiagnostics(state, bcs);
+        throw std::invalid_argument("BVMethods element transport requires carrier-term diagnostics; legacy SG-edge diagnostics are unqualified");
+    }
     if(auto runtime=splitRuntime()) {
         auto edges=runtime->edges(state);
         for(auto& d:edges) {

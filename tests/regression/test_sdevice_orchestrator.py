@@ -77,12 +77,17 @@ def write_two_regions(root, nodes, triangles, contacts, pairs):
                                   .replace('    validity = [ "R.Si" ]\n', ''))
 
 
-def nonlinear_junction(root, lifetime="1e-8", *, intervals=40):
+def nonlinear_junction(root, lifetime="1e-8", *, intervals=40, refine_junction=False):
     """2 um by 1 um silicon PN junction. The central column is compensated."""
     if intervals < 2 or intervals % 2:
         raise ValueError("The junction must lie on a central grid column")
     cmd = inputs(root)
-    nodes = {2*x+y: (2*x / intervals, float(y)) for x in range(intervals+1) for y in range(2)}
+    def position(i):
+        x = 2*i / intervals
+        # Same number of cells, endpoints and compensated junction column.
+        return 1 + (x-1)*abs(x-1) if refine_junction else x
+
+    nodes = {2*x+y: (position(x), float(y)) for x in range(intervals+1) for y in range(2)}
     end = 2*intervals
     triangles = [tri for i in range(0, end, 2) for tri in ((i, i+2, i+3), (i, i+3, i+1))]
     contacts = {"anode": [0, 1], "cathode": [end, end+1]}

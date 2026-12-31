@@ -19,10 +19,10 @@ from vela_sdevice.plt import read_plt_document
 from validation.capture_density_baseline import capture
 
 
-def stage(work, case, temperature, *, intervals=40, pn_goal=0.2):
+def stage(work, case, temperature, *, intervals=40, pn_goal=0.2, refine_junction=False):
     physics = f"Physics {{ Temperature={temperature} Recombination(SRH(TempDependence) Auger) }}"
     if case == "pn":
-        nonlinear_junction(work, intervals=intervals)
+        nonlinear_junction(work, intervals=intervals, refine_junction=refine_junction)
         grid, terminal, goal = "mesh", "anode", pn_goal
         contacts = ["anode", "cathode"]
         # Exercise a regional parameter on each side of the PN junction.
@@ -92,6 +92,23 @@ def check_checkpoint(runner, folder, final_index, case):
     # The equilibrium archive has the same mesh and node count. It must
     # still be rejected at the end of the forward-bias ramp.
     probe = json.loads((frozen / "probe.json").read_text(encoding="utf-8"))
+    # Same bias and state, but a different printed current must also fail.
+    from validation.capture_density_baseline import terminal_point
+    cfg = json.loads(deck.read_text(encoding="utf-8"))
+    with (folder / cfg["output_csv"]).open(newline="", encoding="utf-8") as stream:
+        rows = list(csv.reader(stream))
+    col = rows[0].index("current_total_A_per_um")
+    rows[-1][col] = str(float(rows[-1][col]) + 1)
+    with (frozen / "wrong.csv").open("w", newline="", encoding="utf-8") as stream:
+        csv.writer(stream).writerows(rows)
+    _, wrong_hash = terminal_point(frozen / "wrong.csv", cfg["sweep"])
+    wrong = dict(probe, expected_terminal_row_sha256=wrong_hash, linear_system_output_dir="wrong_row")
+    (frozen / "wrong_row.json").write_text(json.dumps(wrong), encoding="utf-8")
+    result = subprocess.run([runner, "--config", "wrong_row.json"], cwd=frozen,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if not result.returncode or "Terminal row does not match" not in result.stdout or (frozen / "wrong_row").exists():
+        raise ValueError(f"Unexpected cross-table probe result: {result.stdout}")
+
     probe["state_file"] = str((folder / "stage00_state.h5").resolve())
     probe["linear_system_output_dir"] = "mismatch"
     (frozen / "wrong_stage.json").write_text(json.dumps(probe), encoding="utf-8")
@@ -101,10 +118,11 @@ def check_checkpoint(runner, folder, final_index, case):
         raise ValueError(f"Unexpected cross-stage probe result: {result.stdout}")
 
 
-def run(launcher, root, case, temp, *, intervals=40, pn_goal=0.2):
+def run(launcher, root, case, temp, *, intervals=40, pn_goal=0.2, refine_junction=False):
     work = Path(tempfile.mkdtemp(dir=root, prefix=f"{case}-{temp}-"))
     print(work, flush=True)
-    terminal, goal, contacts = stage(work, case, temp, intervals=intervals, pn_goal=pn_goal)
+    terminal, goal, contacts = stage(
+        work, case, temp, intervals=intervals, pn_goal=pn_goal, refine_junction=refine_junction)
     if case in ("pn", "bjt"):
         # Keep CMD/PAR physics and the existing continuity gates. The legacy
         # operator otherwise inherits contact QF references on warm starts.
@@ -237,6 +255,19 @@ def main():
             values = [r["current_A_per_um"] for r in results if r["bias_V"] == goal]
             if len(values) != 5 or abs(values[-1]-values[-2]) >= abs(values[1]-values[0]):
                 raise ValueError(f"PN mesh refinement did not reduce the current gap at {goal} V: {values}")
+        # This is a discretization control, not an absolute physical reference.
+        uniform = {(r["intervals"], r["bias_V"]): r["current_A_per_um"] for r in results}
+        graded = []
+        for intervals in (20, 40):
+            for goal in (-0.2, 0.01, 0.2):
+                row = run(args.launcher.resolve(), args.output, "pn", 300, intervals=intervals,
+                          pn_goal=goal, refine_junction=True)
+                target = uniform[320, goal]
+                current = row["current_A_per_um"]
+                if not (current*target > 0 and abs(current-target) < abs(uniform[intervals, goal]-target)):
+                    raise ValueError(f"Junction grading failed at {intervals} intervals, {goal} V")
+                graded.append(dict(row, intervals=intervals, reference_A_per_um=target))
+        (args.output / "pn_graded.json").write_text(json.dumps(graded, indent=2))
         print(results)
         return
     results = [run(args.launcher.resolve(), args.output, args.case, t) for t in (250, 300, 350, 400)]
