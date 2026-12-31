@@ -366,9 +366,16 @@ NewtonResult NewtonSolver::solveCompensatedPopulation(const DDSolution& initial)
         }
         return error;
     };
+    // Assemble the frozen PhuMob tangent while the live cell mobilities are
+    // available. Each line-search trial overwrites the matrix after the solve;
+    // only the tangent of the accepted state reaches the next linear solve.
+    const bool jointAssembly = cfg_.mobility.edgeAveraging == "element_box_phumob" &&
+        cfg_.impactIonization.model == "none";
+    SparseMatrixd jacobian;
     const auto evaluate = [&](const VectorXd& x, const VectorXd& tails) {
         return assembler->compensatedPopulationDiagnostics(
-            x.head(count),x.segment(count,count),x.tail(count),tails,boundary,true);
+            x.head(count), x.segment(count,count), x.tail(count), tails, boundary, true,
+            jointAssembly ? &jacobian : nullptr);
     };
     const auto blockInfo = [&](const VectorXd& residual) {
         const auto blocks = ResidualNorm::computeBlocks(residual,count);
@@ -405,12 +412,10 @@ NewtonResult NewtonSolver::solveCompensatedPopulation(const DDSolution& initial)
         if (iteration == cfg_.maxIter)
             break;
 
-        // physical already holds the full residual at this exact (state, low)
-        // pair. The transport tangent has no avalanche derivatives. Do not
-        // evaluate the GSS-Laux source again or replace the accepted residual.
-        SparseMatrixd jacobian;
-        assembler->compensatedPopulationDiagnostics(state.head(count), state.segment(count,count),
-            state.tail(count), low, boundary, false, &jacobian);
+        // Separate transport corrections omit the already evaluated avalanche source.
+        if (!jointAssembly)
+            assembler->compensatedPopulationDiagnostics(state.head(count), state.segment(count,count),
+                state.tail(count), low, boundary, false, &jacobian);
         VectorXd rhs;
         if (!population::equilibrateRows(jacobian, physical.residual, rhs)) {
             result.failureDiagnostics.failureReason = "invalid compensated population Jacobian row";

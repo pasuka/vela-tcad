@@ -91,7 +91,6 @@ void CoupledDDAssembler::buildEdgeAssemblyKernels()
     // when the ordinary PhuMob residual uses the general population path.
     const bool cacheIntrinsicDrift = bgnEnabled_ && (usesLegacyPopulationState() ||
         (usesPopulationState() && !usesFermiDirac_ &&
-         mobilityConfig_.model == "phumob_field_lombardi" &&
          mobilityConfig_.edgeAveraging == "element_box_phumob"));
     const bool vertexMasetti = usesVertexSampledMasetti(mobilityConfig_);
     using LowFieldMobilities = std::array<Real, 2>;

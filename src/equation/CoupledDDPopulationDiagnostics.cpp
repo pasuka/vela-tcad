@@ -90,12 +90,13 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
         carrierStatistics_.sgFormulation == FermiSgFormulation::EffectivePotential &&
         !electronQuantumPotentialConfig_.enabled && !impactIonizationEnabled_ &&
         bcs.thermionic.empty();
-    const bool elementPhuMob = !usesFermiDirac_ && !impactIonizationEnabled_ &&
-        !electronQuantumPotentialConfig_.enabled && bcs.thermionic.empty() &&
-        mobilityConfig_.model == "phumob_field_lombardi" &&
-        mobilityConfig_.edgeAveraging == "element_box_phumob" &&
-        usesElementDistanceLombardi(mobilityConfig_) &&
-        !bandgapNarrowingConfig_.sentaurusSgAffinity_eV;
+    const bool elementPhuMob = mobilityConfig_.edgeAveraging == "element_box_phumob" &&
+        !impactIonizationEnabled_ && !electronQuantumPotentialConfig_.enabled &&
+        bcs.thermionic.empty() && !bandgapNarrowingConfig_.sentaurusSgAffinity_eV &&
+        (mobilityConfig_.model == "phumob" ||
+         (!usesFermiDirac_ && usesElementDistanceLombardi(mobilityConfig_) &&
+          (mobilityConfig_.model == "phumob_lombardi" || usesElementHighField(mobilityConfig_))));
+    const bool elementDrive = elementPhuMob && usesElementHighField(mobilityConfig_);
     const bool mixedMaterials = integralFermi || elementPhuMob;
     const bool supportedMobility = elementPhuMob ||
         (integralFermi && mobilityConfig_.model == "masetti_field_lombardi") ||
@@ -118,7 +119,9 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
         mobilityConfig_.carrierCurrentDiscretization != "scharfetter_gummel_edge" ||
         !supportedMobility ||
         mobilityConfig_.contactElectricFieldFallback ||
-        (recombination_.augerEnabled() && regionalSources_.empty()) ||
+        (recombination_.augerEnabled() && regionalSources_.empty() &&
+         !(elementPhuMob && !integralFermi)) ||
+        (elementPhuMob && integralFermi && !regionalSources_.empty()) ||
         recombination_.bandToBandEnabled() ||
         (!mixedMaterials && std::any_of(bands_.ni.begin(), bands_.ni.end(), [](Real v) { return v <= 0.; })) ||
         (impactIonizationEnabled_ &&
@@ -182,7 +185,7 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
 
     constexpr bool binary64 = compiledArithmeticPrecision == ArithmeticPrecision::Double;
     std::vector<ArithmeticReal> electronLogCorrection, holeLogCorrection;
-    if (!integralFermi && (elementPhuMob || vectorQfMobilityEnabled_ || qfMobilityEnabled_ ||
+    if (!integralFermi && (elementDrive || vectorQfMobilityEnabled_ || qfMobilityEnabled_ ||
         (includeImpactIonization && impactIonizationEnabled_))) {
         electronLogCorrection.resize(count);
         holeLogCorrection.resize(count);
@@ -261,13 +264,19 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
     // Freeze mobility only for the linear correction. Rebuild it for every trial
     // state, using cell-relative drops so a common voltage cannot hide the tails.
     TransportState::PhuMobCells cells;
-    if (elementPhuMob) {
-        VectorXd potential(count), phin(count), phip(count);
+    if (elementPhuMob && mobilityConfig_.model == "phumob") {
+        // Bulk PhuMob needs live densities but no field reconstruction.
+        cells.prepare(*this, electrons, holes, psi, {}, {});
+    } else if (elementPhuMob) {
+        VectorXd potential(count), drive(elementDrive ? count : 0);
         detail::EdgeMobilityCarrierState live;
         live.electrons = &electrons;
         live.holes = &holes;
-        live.phin = &phin;
-        live.phip = &phip;
+        if (elementDrive) {
+            // Only the current carrier's drive is read in each pass.
+            live.phin = &drive;
+            live.phip = &drive;
+        }
         for (auto carrier : {CarrierType::Electron, CarrierType::Hole}) {
             const bool electron = carrier == CarrierType::Electron;
             auto& table = cells.values[electron ? 0 : 1];
@@ -281,7 +290,8 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
                 const Index anchor = nodes.front();
                 for (const Index node : nodes) {
                     potential[node] = static_cast<Real>(drop(anchor, node));
-                    (electron ? phin : phip)[node] = static_cast<Real>(qfDrop(electron, anchor, node));
+                    if (elementDrive)
+                        drive[node] = static_cast<Real>(qfDrop(electron, anchor, node));
                 }
                 table[id] = detail::elementBoxCellMobility(mesh_, doping_, *mobility_,
                     cellMaterials_[id], id, carrier, &mobilityConfig_, &live, &potential, nullptr, &samples);
@@ -552,13 +562,15 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
         term.electronFlux = static_cast<Real>(electronFlux[i]);
         term.holeFlux = static_cast<Real>(holeFlux[i]);
         term.electronImpact = term.holeImpact = -term.impactCombinedSource;
-        if (integralFermi && bands_.ni[i] > 0. && recombination_.srhEnabled()) {
+        const Real sourceVolume = elementPhuMob ? recombinationVol_[i] : srhVol_[i];
+        const bool sourceNode = bands_.ni[i] > 0. && (!elementPhuMob || recombinationNodes_[i]);
+        if (integralFermi && sourceNode && recombination_.srhEnabled()) {
             const Real splitting = holeFermi[i].statisticalPotential
                 .added(electronFermi[i].statisticalPotential).hi;
             const auto srh = generalizedSrhCarrierState(electrons[i], holes[i], bands_.ni[i], bands_.Nc[i], bands_.Nv[i],
                 splitting, Vt_, carrierStatisticsModel_);
             const Real doping = recombination_.srhDopingConcentration(doping_.donors(i), doping_.acceptors(i));
-            const Real scale = srhVol_[i] * sourceFactor / continuityScale;
+            const Real scale = sourceVolume * sourceFactor / continuityScale;
             term.electronRecombination = term.holeRecombination = scale *
                 recombination_.srhRateGeneralizedFromExcessProduct(srh.excessProduct,
                     electrons[i], holes[i], bands_.ni[i], bands_.ni[i], srh.electronDegeneracy,
@@ -584,7 +596,8 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
                 add(2*count+i, count+i, dn);
                 add(2*count+i, 2*count+i, dp);
             }
-        } else if (!integralFermi && bands_.ni[i] > 0. && (recombination_.srhEnabled() || !regionalSources_.empty())) {
+        } else if (!integralFermi && sourceNode && (recombination_.srhEnabled() ||
+                   recombination_.augerEnabled() || !regionalSources_.empty())) {
             Real excess;
             if constexpr (binary64) {
                 experimental::ExpansionProductSum product;
@@ -598,15 +611,15 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
                      std::log1p(static_cast<ArithmeticReal>(hp[i])));
                 excess = static_cast<Real>(static_cast<ArithmeticReal>(bands_.ni[i])*bands_.ni[i] * std::expm1(logExcess));
             }
-            if (regionalSources_.empty()) {
+            if (regionalSources_.empty() && !recombination_.augerEnabled()) {
                 term.electronRecombination = term.holeRecombination =
                     recombination_.srhRateFromExcessProduct(excess,electrons[i],holes[i],bands_.ni[i],
                         recombination_.srhDopingConcentration(doping_.donors(i),doping_.acceptors(i))) *
-                    srhVol_[i]*sourceFactor/continuityScale;
+                    sourceVolume * sourceFactor / continuityScale;
             } else {
                 // Reduce the rates and their full derivatives with the same dual-volume shares.
                 // Forming n*p-ni^2 again in binary64 would lose the low parts near equilibrium.
-                const auto source = regionalSources_.integrate<3>(i, [&](const RecombinationModel& model) {
+                const auto evaluateSource = [&](const RecombinationModel& model) {
                     const Real doping = model.srhDopingConcentration(doping_.donors(i), doping_.acceptors(i));
                     const Real rate = model.totalRateFromExcessProduct(
                         excess, electrons[i], holes[i], bands_.ni[i], doping);
@@ -617,7 +630,9 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
                     return std::array<Real, 3>{rate,
                         partial.dRateDn + holes[i] * partial.dRateDExcess,
                         partial.dRateDp + electrons[i] * partial.dRateDExcess};
-                });
+                };
+                const auto source = regionalSources_.empty()
+                    ? evaluateSource(recombination_) : regionalSources_.integrate<3>(i, evaluateSource);
                 const Real scale = recombinationVol_[i] * sourceFactor / continuityScale;
                 term.electronRecombination = term.holeRecombination = scale * source[0];
                 if (transportJacobian) {

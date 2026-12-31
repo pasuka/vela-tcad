@@ -1010,6 +1010,24 @@ end of the forward sweep. Agreement with external curves at other
 temperatures is outside these tests. See `isothermal-reports` for the
 emitted CMD files, logs and current summaries in A/um.
 
+With `VELA_ENABLE_ISOTHERMAL_CI=ON`, run
+`ctest --test-dir <build> -j2 -R '^isothermal_(pn|bjt|mos)_phumob$' --no-tests=error --output-on-failure`
+for three 300 K compensated controls. They share the SimpleMOS silicon
+parameter file and deliberately omit the regional constant mobility
+overrides of the temperature sweep. PN uses bulk PhuMob with SRH and
+Auger. BJT uses bulk PhuMob with effective-potential Fermi SG. MOS uses
+PhuMob and Lombardi without high-field saturation. Each test checks the
+emitted model, Unit density coordinates, enforced carrier rows and global
+closure through initialization and bias steps, terminal balance and the
+bound final HDF5 checkpoint. The final PLT currents must match the
+checkpoint-bound CSV at every terminal, with positive current at the
+forward-biased sweep contact. Absolute closure can apply at small source
+magnitudes. Both carriers must qualify for relative closure at the final
+bias. These tests establish internal consistency at the selected biases.
+Use the separate SimpleMOS low-current control for the high-field model.
+Keep compensation opt-in when comparing decks, since changing the stopping
+policy can change accepted bias steps and the available model combinations.
+
 Run `ctest --test-dir <build> -R '^isothermal_pn_compensated_mesh_sweep$' --no-tests=error --output-on-failure`
 for the additional standard-tier PN check. It uses the same two-region
 junction at 300 K with 20, 40, 80, 160 and 320 lateral intervals and

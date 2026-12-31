@@ -782,22 +782,26 @@ Newton numerical and geometry controls added for explicit validation profiles:
   with Ohmic contacts, Masetti mobility, optional SRH, and optional
   element-edge SG/GSS-Laux avalanche. Voltage-driven thermionic Schottky
   contacts also support compensation with constant mobility and avalanche
-  disabled. The classical Boltzmann path also accepts
-  `phumob_field_lombardi` with `element_box_phumob`, total impurity,
-  element-distance surface fields and edge SG. This combination supports
-  dielectric gate boundaries, signed transport charge/SRH volumes and
-  Old Slotboom narrowing. It excludes independent SG band offsets,
-  thermionic contacts, avalanche and quantum corrections. The cell
-  mobility uses live carrier densities and compensated potential and
-  quasi-Fermi differences at each residual evaluation. The unknowns
+  disabled. The `element_box_phumob` path uses total impurity, cell-material
+  permittivity, element-box edge geometry and edge SG. It accepts bulk
+  `phumob` with Boltzmann or effective-potential integral Fermi statistics.
+  The latter supports uniform SRH without Auger. Boltzmann also supports
+  `phumob_lombardi` and `phumob_field_lombardi` with element-distance
+  surface fields. The high-field variant uses element-vertex partial layers.
+  These PhuMob paths exclude independent SG band offsets, thermionic
+  contacts, avalanche and quantum corrections. Each trial evaluates live
+  cell mobilities once for the residual and frozen transport tangent.
+  Only the field-dependent models need field reconstruction. The unknowns
   remain potential and the two carrier concentrations.
   Compensation defaults to `false`. This path
   uses physical residual ceilings of `8e-28 C/m` (Poisson) and
   `5e-22 A/µm` (each continuity equation), with backtracking on the live
   residual. A continuity row can also meet its binary64 roundoff bound
   of 16 machine epsilons times the sum of absolute flux and source terms.
-  In the Boltzmann path, the SG/Poisson correction holds mobility, SRH
-  recombination and avalanche generation fixed during linearization.
+  In the Boltzmann path the SG/Poisson correction holds mobility and
+  avalanche generation fixed during linearization. Uniform SRH alone
+  is frozen. Regional sources and uniform PhuMob Auger (with or without
+  SRH) include the derivatives of the total recombination rate.
   This path and BVMethods density refinement share
   [row equilibration and compensated updates](../include/vela/solver/CompensatedPopulation.h).
   Both retain the rounding error of the step product and the addition, and

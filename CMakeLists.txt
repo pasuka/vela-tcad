@@ -2814,6 +2814,12 @@ if(VELA_ENABLE_ISOTHERMAL_CI)
                 --output "${CMAKE_CURRENT_BINARY_DIR}/isothermal-reports")
         set_tests_properties(isothermal_${_thermal_case}_sdevice PROPERTIES LABELS "isothermal;sdevice" TIMEOUT 3600)
         vela_set_windows_msys2_test_path(isothermal_${_thermal_case}_sdevice)
+        add_test(NAME isothermal_${_thermal_case}_phumob
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/regression/isothermal_devices.py"
+                ${_thermal_case} --element-phumob --launcher $<TARGET_FILE:sd-sim>
+                --output "${CMAKE_CURRENT_BINARY_DIR}/isothermal-reports")
+        set_tests_properties(isothermal_${_thermal_case}_phumob PROPERTIES LABELS "isothermal;sdevice" TIMEOUT 3600)
+        vela_set_windows_msys2_test_path(isothermal_${_thermal_case}_phumob)
     endforeach()
     add_test(NAME isothermal_pn_compensated_mesh_sweep
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/regression/isothermal_devices.py"

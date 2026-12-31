@@ -1923,10 +1923,17 @@ TEST_CASE("Compensated PhuMob preserves interface transport, inactive rows and r
     DopingModel doping(mesh.numNodes());
     for (Index i = 0; i < mesh.numNodes(); ++i)
         doping.setNodeDoping(i, 1e24 * (i + 1), 1e23);
-    auto mobility = elementLombardiConfig();
-    mobility.model = "phumob_field_lombardi";
-    mobility.highFieldDrivingForce = "quasi_fermi_gradient";
-    mobility.highFieldGradientDiscretization = "element_vertex_partial_layer";
+    const std::string model = GENERATE("phumob", "phumob_lombardi", "phumob_field_lombardi");
+    CAPTURE(model);
+    auto mobility = model == "phumob"
+        ? mobilityModelConfigFromJson(nlohmann::json{{"model", model},
+            {"edge_averaging", "element_box_phumob"}, {"doping_concentration_basis", "total_impurity"}})
+        : elementLombardiConfig();
+    if (model == "phumob_field_lombardi") {
+        mobility.model = model;
+        mobility.highFieldDrivingForce = "quasi_fermi_gradient";
+        mobility.highFieldGradientDiscretization = "element_vertex_partial_layer";
+    }
     auto spec = scaling();
     spec.enabled = true;
     spec.V0 = constants::Vt_300;
@@ -1934,11 +1941,19 @@ TEST_CASE("Compensated PhuMob preserves interface transport, inactive rows and r
     spec.D0 = .01;
     spec.stateVariables = "potential_density";
     spec.regionResolvedInterfaceAssembly.poissonChargeNodeVolume = "signed_transport";
-    spec.regionResolvedInterfaceAssembly.srhSignedTransportVolumeFraction = 1.;
+    const bool bulk = model == "phumob";
+    if (!bulk)
+        spec.regionResolvedInterfaceAssembly.srhSignedTransportVolumeFraction = 1.;
     BandgapNarrowingConfig narrowing;
     narrowing.model = "old_slotboom";
+    auto source = recombinationModelConfig({"srh"});
+    if (bulk) {
+        const bool withSrh = GENERATE(false, true);
+        source = withSrh ? recombinationModelConfig({"srh", "auger"})
+                         : recombinationModelConfig({"auger"});
+    }
     CoupledDDAssembler dd(mesh, materials, doping, constants::Vt_300, mobility,
-        recombinationModelConfig({"srh"}), narrowing, {}, {}, {}, spec);
+        source, narrowing, {}, {}, {}, spec);
     DDSolution state;
     state.psi = VectorXd::LinSpaced(5, 0.04, 0.10);
     state.n = VectorXd::LinSpaced(5, 2e22, 5e22);
@@ -1966,6 +1981,29 @@ TEST_CASE("Compensated PhuMob preserves interface transport, inactive rows and r
         CHECK(std::abs(constrained.residual[i]) < 1.e-14);
         CHECK(jacobian.coeff(i, i) == 1.);
     }
+    if (bulk) {
+        // With mobility frozen the opposite-carrier column contains only the
+        // derivative of the volume-integrated pair source in log coordinates.
+        const auto rate = [&](Real step) {
+            VectorXd holes = state.p;
+            holes[1] *= std::exp(step);
+            const auto trial = dd.compensatedPopulationDiagnostics(
+                state.psi, state.n, holes, state.populationLow, {});
+            return trial.unconstrainedTerms[1].electronRecombination;
+        };
+        constexpr Real h = 1.e-5;
+        const Real slope = (rate(h) - rate(-h)) / (2. * h);
+        REQUIRE(slope > 0.);
+        CHECK(jacobian.coeff(6, 11) == Catch::Approx(slope).epsilon(1.e-7));
+    }
+    // A separate SG affinity must never silently select the intrinsic drift.
+    auto separate = narrowing;
+    separate.sentaurusSgAffinity_eV = 4.0727403846153845;
+    CoupledDDAssembler unsupported(mesh, materials, doping, constants::Vt_300, mobility,
+        source, separate, {}, {}, {}, spec);
+    CHECK_THROWS_AS(unsupported.compensatedPopulationDiagnostics(
+        state.psi, state.n, state.p, state.populationLow, {}), std::invalid_argument);
+
     ContactCurrent post(mesh, materials, doping, mobility, 300., spec, narrowing);
     const auto port = post.computeCompensatedContacts(state).at("test").totals;
     const auto& row = comp.unconstrainedTerms[1];

@@ -20,7 +20,7 @@ from validation.capture_density_baseline import capture, terminal_point
 from validation.audit_density_current import audit
 
 
-def stage(work, case, temperature, *, intervals=40, pn_goal=0.2, refine_junction=False):
+def stage(work, case, temperature, *, intervals=40, pn_goal=0.2, refine_junction=False, element_phumob=False):
     physics = f"Physics {{ Temperature={temperature} Recombination(SRH(TempDependence) Auger) }}"
     if case == "pn":
         nonlinear_junction(work, intervals=intervals, refine_junction=refine_junction)
@@ -64,6 +64,12 @@ Auger {
             grid, terminal, goal = "simplemos", "drain", 0.05
             contacts = ["source", "drain", "gate", "substrate"]
         shutil.copyfile(default_models_par_path(), work / "models.par")
+    if element_phumob:
+        # One common Si material deck isolates the carrier statistics and geometry.
+        shutil.copyfile(ROOT / "reference_tcad/simplemos_sentaurus2022/ci_v2024_03/models.par",
+                        work / "models.par")
+        mobility = "PhuMob Enormal" if case == "mos" else "PhuMob"
+        physics = physics.replace("Physics {", "Physics { Mobility(" + mobility + ")")
     electrodes = " ".join(f'{{ Name="{c}" Voltage=0 }}' if c != "gate"
                           else '{ Name="gate" Voltage=1 Barrier=0 }' for c in contacts)
     (work / "trial.cmd").write_text(f'''File {{ Grid="{grid}.grd" Parameter="models.par"
@@ -81,11 +87,11 @@ Solve {{
     return terminal, goal, set(contacts)
 
 
-def check_checkpoint(runner, folder, final_index, case):
+def check_checkpoint(runner, folder, final_index, case, *, element_phumob=False):
     deck = folder / f"simulation_stage{final_index:02d}.json"
     frozen = folder.parent / "frozen"
     summary = capture(runner, deck, frozen)
-    if summary["compensated"] != (case in ("pn", "bjt")):
+    if summary["compensated"] != (element_phumob or case in ("pn", "bjt")):
         raise ValueError("Unexpected frozen Newton coordinates")
     if case != "pn":
         return summary
@@ -166,12 +172,13 @@ def compare_response(runner, output, final_index, contacts, env, verify_primal, 
 
 
 def run(launcher, root, case, temp, *, intervals=40, pn_goal=0.2, refine_junction=False,
-        response=False, verify_primal=False):
+        response=False, verify_primal=False, element_phumob=False):
     work = Path(tempfile.mkdtemp(dir=root, prefix=f"{case}-{temp}-"))
     print(work, flush=True)
     terminal, goal, contacts = stage(
-        work, case, temp, intervals=intervals, pn_goal=pn_goal, refine_junction=refine_junction)
-    if case in ("pn", "bjt"):
+        work, case, temp, intervals=intervals, pn_goal=pn_goal, refine_junction=refine_junction,
+        element_phumob=element_phumob)
+    if element_phumob or case in ("pn", "bjt"):
         # Keep CMD/PAR physics and the existing continuity gates. The legacy
         # operator otherwise inherits contact QF references on warm starts.
         controls = {"state_variables": "potential_density", "primary_variable_coordinates": "unit",
@@ -181,8 +188,17 @@ def run(launcher, root, case, temp, *, intervals=40, pn_goal=0.2, refine_junctio
         if case == "bjt":
             # Integral Fermi SG for the compensated population operator.
             controls["carrier_statistics"] = {"sg_formulation": "effective_potential"}
-        (work / "numerics.json").write_text(json.dumps(
-            {"schema": "vela.sdevice_sidecar.v1", "solver": controls}), encoding="utf-8")
+        sidecar = {"schema": "vela.sdevice_sidecar.v1", "solver": controls}
+        if element_phumob:
+            sidecar["mesh_geometry"] = dict(poisson_permittivity_policy="cell_material",
+                                            cell_box_policy="delaunay_transfer")
+            controls.update(mobility={"edge_averaging": "element_box_phumob"},
+                            region_resolved_interface_assembly={"transport_edge_geometry": "element_box"},
+                            carrier_row_convergence={"mode": "enforce"},
+                            global_continuity_closure=dict(mode="enforce", tolerance=.01, source_floor=1e-14))
+            if case == "mos":
+                controls["mobility"]["surface"] = {"discretization": "element_distance_gradient"}
+        (work / "numerics.json").write_text(json.dumps(sidecar), encoding="utf-8")
     env = dict(os.environ, VELA_PYTHON=sys.executable, VELA_BIN=str(launcher.parent),
                VELA_LINEAR_SOLVER="umfpack", VELA_LINEAR_THREADS="1", OMP_NUM_THREADS="1")
     with (work / "run.log").open("wb") as log:
@@ -213,15 +229,27 @@ def run(launcher, root, case, temp, *, intervals=40, pn_goal=0.2, refine_junctio
         if (solver.get("state_variables") != "potential_density"
                 or solver.get("primary_variable_coordinates") != "unit"):
             raise ValueError(f"{case} stage {index} must use Unit population coordinates")
-        if index:
+        if element_phumob:
+            expected = "phumob_lombardi" if case == "mos" else "phumob"
+            if (solver["mobility"]["model"] != expected
+                    or solver["mobility"]["edge_averaging"] != "element_box_phumob"
+                    or solver["carrier_statistics"]["model"] != ("fermi_dirac" if case == "bjt" else "boltzmann")
+                    or (case == "bjt" and (
+                        solver["carrier_statistics"]["sg_formulation"] != "effective_potential"
+                        or solver["bandgap_narrowing"]["model"] != "old_slotboom"))
+                    or (case == "mos" and
+                        solver["mobility"]["surface"]["discretization"] != "element_distance_gradient")
+                    or set(solver["recombination"]) != ({"srh", "auger"} if case == "pn" else {"srh"})):
+                raise ValueError(f"Unexpected PhuMob model binding in stage {index}")
+        if index or element_phumob:
             with (output / f"stage{index:02d}.csv").open() as stream:
                 points = list(csv.DictReader(stream))
             if not points:
                 raise ValueError(f"Empty sweep at {temp} K")
-        if case in ("pn", "bjt"):
+        if element_phumob or case in ("pn", "bjt"):
             if not solver.get("compensated_population_state"):
                 raise ValueError("Expected compensated population Newton")
-            if index:
+            if index or element_phumob:
                 for gate in ("carrier_row_convergence", "global_continuity_closure"):
                     if solver.get(gate, {}).get("mode") != "enforce":
                         raise ValueError(f"Missing enforced {gate}")
@@ -244,12 +272,14 @@ def run(launcher, root, case, temp, *, intervals=40, pn_goal=0.2, refine_junctio
                             or abs(electron - hole - total) > 8 * math.ulp(scale)):
                         raise ValueError(f"Inconsistent current components for {name} at {temp} K")
     runner = launcher.with_name("vela_example_runner" + launcher.suffix)
-    if temp == 300 or response:
-        control = check_checkpoint(runner, output, len(stages) - 1, case)
+    if element_phumob or temp == 300 or response:
+        control = check_checkpoint(runner, output, len(stages) - 1, case, element_phumob=element_phumob)
+        if element_phumob and not control["convergence"]["continuity_passed"]:
+            raise ValueError("Missing qualified endpoint closure for PhuMob")
     si = next(m for m in read("materials.json")["materials"] if m["name"] == "Si")
     if solver["temperature_K"] != temp or si["temperature_K"] != temp:
         raise ValueError("Inconsistent temperature")
-    if case == "pn":
+    if case == "pn" and not element_phumob:
         regions = {r["name"]: r for r in solver["region_physics"]}
         left, right = regions["left"], regions["right"]
         r = temp / 300
@@ -261,10 +291,19 @@ def run(launcher, root, case, temp, *, intervals=40, pn_goal=0.2, refine_junctio
                 or not math.isclose(right["auger_cn_cm6_per_s"], 1e-31 + r*(2.45e-31 - 2.2e-32*r), rel_tol=1e-8)):
             raise ValueError("Incorrect region or temperature binding")
     names, rows = read_plt_document((work / "curve.plt").read_text(encoding="ascii"))
-    if set(names) != contacts or not rows or abs(rows[-1][terminal]["outer_voltage_V"] - goal) > 1e-10:
+    if (set(names) != contacts or not rows or not math.isclose(
+            rows[-1][terminal]["outer_voltage_V"], goal, rel_tol=0., abs_tol=1.e-10)):
         raise ValueError("Missing terminal or final bias")
     if any(not math.isfinite(row[c]["total_current_A_per_um"]) for row in rows for c in names):
         raise ValueError("Invalid terminal current")
+    if element_phumob:
+        # These decks have unit area factor. PLT round-trips binary64 exactly,
+        # so compare even the weakest port against the checkpoint-bound CSV.
+        published = {c: rows[-1][c]["total_current_A_per_um"] for c in names}
+        if published != control["terminal_A_per_um"]:
+            raise ValueError(f"Published terminal currents differ from the frozen endpoint: {published}")
+        if goal > 0 and published[terminal] <= 0:
+            raise ValueError(f"Unexpected forward current polarity on {terminal}")
     currents = [rows[-1][c]["total_current_A_per_um"] for c in names]
     peak = max(map(abs, currents))
     if not peak or abs(math.fsum(currents)) > 0.01 * peak:
@@ -282,6 +321,8 @@ def main():
     parser.add_argument("case", choices=["pn", "bjt", "mos"])
     parser.add_argument("--launcher", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--element-phumob", action="store_true",
+                        help="Check 300 K compensated element PhuMob with a common Si parameter file")
     parser.add_argument("--pn-mesh-sweep", action="store_true",
                         help="Check compensated PN current on five meshes in both bias directions")
     parser.add_argument("--current-response", action="store_true",
@@ -296,6 +337,13 @@ def main():
         parser.error("--pn-mesh-sweep requires pn")
     args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=True)
+    if args.element_phumob:
+        if args.pn_mesh_sweep or args.current_response:
+            parser.error("--element-phumob is a separate 300 K control")
+        result = run(args.launcher.resolve(), args.output, args.case, 300, element_phumob=True)
+        (args.output / f"{args.case}_phumob.json").write_text(json.dumps(result, indent=2, allow_nan=False))
+        print(result)
+        return
     if args.pn_mesh_sweep:
         results = []
         for intervals in (20, 40, 80, 160, 320):
