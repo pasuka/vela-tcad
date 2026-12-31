@@ -71,13 +71,16 @@ def convergence(point, solver):
     closed = flag("global_continuity_closure_satisfied")
     qualified = [flag("global_" + carrier + "_continuity_closure_qualified")
                  for carrier in ("electron", "hole")]
-    global_check = closed if global_mode in enabled and all(qualified) else None
+    # Below the source floor the solver tests absolute mismatch. A known
+    # failure is still a failure, but a pass cannot establish relative closure.
+    global_check = closed if global_mode in enabled and (all(qualified) or closed is False) else None
     checks = (local, global_check)
     passed = False if False in checks else None if None in checks else True
     return dict(accepted=flag("converged"), reason=point.get("newton_convergence_reason"),
                 carrier_row_mode=mode, carrier_row_violations=violations, carrier_rows_passed=local,
                 carrier_row_max_ratio=float(point["carrier_row_max_ratio"]) if point.get("carrier_row_max_ratio") else None,
                 global_continuity_mode=global_mode, global_continuity_closure_satisfied=closed,
+                global_relative_qualified=qualified if global_mode in enabled else None,
                 global_continuity_passed=global_check, continuity_passed=passed)
 
 
@@ -91,13 +94,20 @@ def inspect_system(folder, nodes, *, compensated=False):
             raise ValueError("Expected three nodal blocks")
         entries = 0
         nonzero_rows = set()
+        identity_rows = set()
         for line in stream:
             i, j, raw = line.split()
             value = float(raw)
             if not (1 <= int(i) <= size and 1 <= int(j) <= size and math.isfinite(value)):
                 raise ValueError("Invalid Jacobian entry")
             if value:
-                nonzero_rows.add(int(i))
+                index = int(i)
+                if compensated and index > nodes:
+                    if index not in nonzero_rows and index == int(j) and value == 1.:
+                        identity_rows.add(index)
+                    else:
+                        identity_rows.discard(index)
+                nonzero_rows.add(index)
             entries += 1
         if count != entries or len(nonzero_rows) != size:
             raise ValueError("Incomplete Jacobian")
@@ -113,8 +123,15 @@ def inspect_system(folder, nodes, *, compensated=False):
                 raise ValueError("Invalid population or nonfinite vector")
             if compensated:
                 low, scale = float(row["state_low"]), float(row["column_scale"])
-                if not math.isfinite(low) or not math.isfinite(scale) or scale <= 0.:
+                if not math.isfinite(low) or not math.isfinite(scale):
                     raise ValueError("Invalid compensated state or column scale")
+                # Oxide-only vertices have two fixed zero carrier slots. Their
+                # multiplicative update is zero and the tangent uses unit rows.
+                if i >= nodes and values[3:] == [0., 0.]:
+                    if i + 1 not in identity_rows or any((scale, low, values[0], values[1])):
+                        raise ValueError("Invalid inactive carrier row")
+                elif scale <= 0.:
+                    raise ValueError("Invalid active column scale")
             if i < nodes:
                 fields.append(values[2:])
             elif values[2:] != fields[i % nodes]:

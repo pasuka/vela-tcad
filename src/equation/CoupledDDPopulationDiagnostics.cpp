@@ -90,7 +90,15 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
         carrierStatistics_.sgFormulation == FermiSgFormulation::EffectivePotential &&
         !electronQuantumPotentialConfig_.enabled && !impactIonizationEnabled_ &&
         bcs.thermionic.empty();
-    const bool supportedMobility = (integralFermi && mobilityConfig_.model == "masetti_field_lombardi") ||
+    const bool elementPhuMob = !usesFermiDirac_ && !impactIonizationEnabled_ &&
+        !electronQuantumPotentialConfig_.enabled && bcs.thermionic.empty() &&
+        mobilityConfig_.model == "phumob_field_lombardi" &&
+        mobilityConfig_.edgeAveraging == "element_box_phumob" &&
+        usesElementDistanceLombardi(mobilityConfig_) &&
+        !bandgapNarrowingConfig_.sentaurusSgAffinity_eV;
+    const bool mixedMaterials = integralFermi || elementPhuMob;
+    const bool supportedMobility = elementPhuMob ||
+        (integralFermi && mobilityConfig_.model == "masetti_field_lombardi") ||
         mobilityConfig_.model == "masetti" ||
         mobilityConfig_.model == "masetti_field" ||
         (mobilityConfig_.model == "constant" && !impactIonizationEnabled_);
@@ -102,17 +110,17 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
         std::any_of(bcs.psi.begin(), bcs.psi.end(), [&](const auto& entry) {
             const bool ohmic = bcs.ohmicPopulation.contains(entry.first);
             const bool thermionic = bcs.thermionic.contains(entry.first);
-            return (ohmic && thermionic) || (!ohmic && !thermionic && !integralFermi);
+            return (ohmic && thermionic) || (!ohmic && !thermionic && !mixedMaterials);
         }) ||
         (!bcs.thermionic.empty() && (impactIonizationEnabled_ || mobilityConfig_.model != "constant")) ||
         (mobilityConfig_.edgeAveraging != "legacy" && mobilityConfig_.edgeAveraging != "auto" &&
-         !(integralFermi && mobilityConfig_.edgeAveraging == "element_box_masetti")) ||
+         !elementPhuMob && !(integralFermi && mobilityConfig_.edgeAveraging == "element_box_masetti")) ||
         mobilityConfig_.carrierCurrentDiscretization != "scharfetter_gummel_edge" ||
         !supportedMobility ||
         mobilityConfig_.contactElectricFieldFallback ||
         (recombination_.augerEnabled() && regionalSources_.empty()) ||
         recombination_.bandToBandEnabled() ||
-        (!integralFermi && std::any_of(bands_.ni.begin(), bands_.ni.end(), [](Real v) { return v <= 0.; })) ||
+        (!mixedMaterials && std::any_of(bands_.ni.begin(), bands_.ni.end(), [](Real v) { return v <= 0.; })) ||
         (impactIonizationEnabled_ &&
          (!detail::usesElementEdgeGssLauxAvalancheSource(impactIonizationConfig_) ||
           impactIonizationConfig_.contactElectricFieldFallbackMode != "cell_gradient_magnitude")))
@@ -174,7 +182,7 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
 
     constexpr bool binary64 = compiledArithmeticPrecision == ArithmeticPrecision::Double;
     std::vector<ArithmeticReal> electronLogCorrection, holeLogCorrection;
-    if (!integralFermi && (vectorQfMobilityEnabled_ || qfMobilityEnabled_ ||
+    if (!integralFermi && (elementPhuMob || vectorQfMobilityEnabled_ || qfMobilityEnabled_ ||
         (includeImpactIonization && impactIonizationEnabled_))) {
         electronLogCorrection.resize(count);
         holeLogCorrection.resize(count);
@@ -250,8 +258,39 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
         }
         return detail::cellHighFieldMagnitudes(gradients,fieldFactor,mobilityConfig_.projectionFor(electron));
     };
-    const auto enFields = vectorQfMobilityEnabled_ ? vectorFields(true, electronCellDrops) : std::vector<Real>{};
-    const auto hpFields = vectorQfMobilityEnabled_ ? vectorFields(false, holeCellDrops) : std::vector<Real>{};
+    // Freeze mobility only for the linear correction. Rebuild it for every trial
+    // state, using cell-relative drops so a common voltage cannot hide the tails.
+    TransportState::PhuMobCells cells;
+    if (elementPhuMob) {
+        VectorXd potential(count), phin(count), phip(count);
+        detail::EdgeMobilityCarrierState live;
+        live.electrons = &electrons;
+        live.holes = &holes;
+        live.phin = &phin;
+        live.phip = &phip;
+        for (auto carrier : {CarrierType::Electron, CarrierType::Hole}) {
+            const bool electron = carrier == CarrierType::Electron;
+            auto& table = cells.values[electron ? 0 : 1];
+            table.resize(mesh_.numCells());
+            detail::PhuMobNodeTable samples;
+            samples.resize(count, mobilityConfig_, false);
+            for (Index id = 0; id < mesh_.numCells(); ++id) {
+                if (!detail::isTransportMaterial(cellMaterials_[id]))
+                    continue;
+                const auto& nodes = mesh_.getCell(id).node_ids;
+                const Index anchor = nodes.front();
+                for (const Index node : nodes) {
+                    potential[node] = static_cast<Real>(drop(anchor, node));
+                    (electron ? phin : phip)[node] = static_cast<Real>(qfDrop(electron, anchor, node));
+                }
+                table[id] = detail::elementBoxCellMobility(mesh_, doping_, *mobility_,
+                    cellMaterials_[id], id, carrier, &mobilityConfig_, &live, &potential, nullptr, &samples);
+            }
+        }
+    }
+    const bool useVectorFields = vectorQfMobilityEnabled_ && !elementPhuMob;
+    const auto enFields = useVectorFields ? vectorFields(true, electronCellDrops) : std::vector<Real>{};
+    const auto hpFields = useVectorFields ? vectorFields(false, holeCellDrops) : std::vector<Real>{};
 
     CoupledDDPhysicalDiagnostics result;
     auto& terms = result.unconstrainedTerms;
@@ -309,7 +348,7 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
             scatter(i,j,j,-g);
         }
         if (edge.length <= 1e-30 || edge.coupling == 0. ||
-            (integralFermi && (!edge.activeTransport || bands_.ni[i] <= 0. || bands_.ni[j] <= 0.)))
+            (mixedMaterials && (!edge.activeTransport || bands_.ni[i] <= 0. || bands_.ni[j] <= 0.)))
             return;
         const Real factor = fieldFactor / edge.length;
         const auto sg = [&](CarrierType carrier, const VectorXd& density,
@@ -317,14 +356,14 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
             const bool electron = carrier == CarrierType::Electron;
             // A prepared vector drive always uses the cell callback or the
             // contact electric field. Avoid two unused compensated log ratios.
-            const Real field = !electricDriveCells_.empty() ? 0. :
+            const Real field = elementPhuMob || !electricDriveCells_.empty() ? 0. :
                 static_cast<Real>(std::abs(qfMobilityEnabled_ ? qfDrop(electron,i,j) : dpsi)) * factor;
             const std::function<Real(Index)> cellDrive = [&](Index cell) { return fields[cell]; };
-            const auto* fieldSource = vectorQfMobilityEnabled_ ? &cellDrive : nullptr;
+            const auto* fieldSource = useVectorFields ? &cellDrive : nullptr;
             const detail::EdgeMobilityCarrierState mobilityState{
                 n(i), n(j), p(i), p(j), &n, &p, nullptr, nullptr, fieldSource, false,
                 electricDriveCells_.empty() ? nullptr : &electricDriveCells_};
-            const Real mu = compensatedSurfaceMobility
+            const Real mu = elementPhuMob ? cells.edge(*this, id, carrier) : compensatedSurfaceMobility
                 ? detail::edgeMobility(edgeCells_, mesh_, doping_, *mobility_, cellMaterials_,
                     id, carrier, field, &mobilityConfig_, &psi, &mobilityState, &low)
                 : cachedEdgeMobility(id, carrier, field, &psi,
@@ -545,7 +584,7 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
                 add(2*count+i, count+i, dn);
                 add(2*count+i, 2*count+i, dp);
             }
-        } else if (!integralFermi && (recombination_.srhEnabled() || !regionalSources_.empty())) {
+        } else if (!integralFermi && bands_.ni[i] > 0. && (recombination_.srhEnabled() || !regionalSources_.empty())) {
             Real excess;
             if constexpr (binary64) {
                 experimental::ExpansionProductSum product;

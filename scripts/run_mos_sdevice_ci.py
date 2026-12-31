@@ -162,13 +162,13 @@ def match_curve(rows, reference, swept, fixed, bias):
     return candidate
 
 
-def low_current(launcher, runner, work, *, writeback=False, verify_primal=False):
+def low_current(launcher, runner, work, *, writeback=False, verify_primal=False, compensated=False):
     """Retain the drain ramp and absolute gate steps of the n17 reference."""
     reports = []
     for steps in (1, 3):
         folder = work / f"gate_{steps * 50}mV"
         folder.mkdir()
-        reports.append(low_current_point(launcher, runner, folder, steps, writeback, verify_primal))
+        reports.append(low_current_point(launcher, runner, folder, steps, writeback, verify_primal, compensated))
     (work / "low_current.json").write_text(json.dumps(reports, indent=2, allow_nan=False), encoding="utf-8")
 
 
@@ -192,7 +192,77 @@ def writeback_control(runner, original, contacts, verify_primal):
     return audit(runner, deck, replay / "frozen", contacts, verify_primal=verify_primal)
 
 
-def low_current_point(launcher, runner, work, steps, writeback, verify_primal):
+def check_compensated_point(point, solver, equilibrium):
+    """Check the actual closure criterion and local rows on every accepted step."""
+    from validation.capture_density_baseline import convergence
+
+    status = convergence(point, solver)
+    criterion = "absolute" if equilibrium else "relative"
+    if (not status["accepted"] or status["reason"] != "compensated_population_residual"
+            or not status["carrier_rows_passed"] or not status["global_continuity_closure_satisfied"]
+            or status["global_relative_qualified"] != [not equilibrium] * 2
+            or any(point[f"global_{c}_continuity_closure_criterion"] != criterion
+                   for c in ("electron", "hole"))):
+        raise ValueError(f"Failed compensated {criterion} check at {point['bias_V']} V: {status}")
+    return dict(bias_V=float(point["bias_V"]), criterion=criterion,
+                violations=status["carrier_row_violations"], max_ratio=status["carrier_row_max_ratio"],
+                electron_mismatch=float(point["global_electron_absolute_mismatch"]),
+                hole_mismatch=float(point["global_hole_absolute_mismatch"]))
+
+
+def compensated_control(runner, original, contacts, goal, ports, native):
+    """Replay initialization and both ramps without borrowing a rounded DD state."""
+    from validation.capture_density_baseline import capture
+
+    replay = original.parent.parent / "compensated"
+    replay.mkdir()
+    for name in ("mesh.json", "materials.json", "doping.csv"):
+        shutil.copyfile(original.parent / name, replay / name)
+    stages = []
+    trajectory = []
+    for stage in range(3):
+        deck = replay / f"simulation_stage{stage:02}.json"
+        cfg = json.loads((original.parent / deck.name).read_text(encoding="utf-8"))
+        solver, sweep = cfg["solver"], cfg["sweep"]
+        solver["compensated_population_state"] = True
+        solver.pop("population_stopping_rule", None)
+        solver.pop("population_linear_defect", None)
+        if stage and sweep["initial_state_file"] != stages[-1]:
+            raise ValueError("Disconnected compensated ramp")
+        # Retain the initialization thresholds. Importing the ramp's minimum
+        # source scale here would hide the equilibrium row violations.
+        for key in ("carrier_row_convergence", "global_continuity_closure"):
+            solver[key]["mode"] = "enforce"
+        stages.append(sweep["write_state_file"])
+        deck.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        with deck.with_suffix(".log").open("wb") as log:
+            subprocess.run([runner, "--config", deck.name], cwd=replay,
+                           stdout=log, stderr=subprocess.STDOUT, check=True)
+        with (replay / cfg["output_csv"]).open(newline="", encoding="utf-8") as stream:
+            points = [check_compensated_point(row, solver, stage < 2 and float(row["bias_V"]) == 0.)
+                      for row in csv.DictReader(stream)]
+        if (not points or points[0]["bias_V"] != 0.
+                or not math.isclose(points[-1]["bias_V"], (0., .05, goal)[stage])):
+            raise ValueError(f"Incomplete compensated stage {stage}")
+        trajectory.append(points)
+    result = capture(runner, deck, replay / "frozen")
+    status = result["convergence"]
+    if (result["contact"] != "gate" or not math.isclose(result["inner_voltage_V"], goal)
+            or not result["compensated"] or not status["accepted"]
+            or status["reason"] != "compensated_population_residual" or not status["continuity_passed"]):
+        raise ValueError(f"Unqualified compensated checkpoint at {goal} V: {status}")
+    currents = {name: result["terminal_A_per_um"][name] for name in contacts}
+    for name, current in currents.items():
+        if not math.isclose(current, ports[name]["first_order_A_per_um"], rel_tol=0., abs_tol=1.e-6 * abs(native)):
+            raise ValueError(f"Raw compensated {name} current disagrees with the linear response")
+    if math.fabs(math.fsum(currents.values())) > 1.e-6 * abs(native) or currents["drain"] * native <= 0.:
+        raise ValueError("Unbalanced compensated currents or incorrect drain polarity")
+    return dict(raw_A_per_um=currents, convergence=status, trajectory=trajectory,
+                rhs_inf_by_block=result["rhs_inf_by_block"],
+                relative_error=(currents["drain"] - native) / abs(native))
+
+
+def low_current_point(launcher, runner, work, steps, writeback, verify_primal, compensated):
     from validation.audit_density_current import audit
 
     goal = steps / 20
@@ -233,6 +303,8 @@ def low_current_point(launcher, runner, work, steps, writeback, verify_primal):
         comparison[key] = dict(current_A_per_um=value, relative_error=(value-native)/abs(native),
                                same_sign=value*native > 0)
     controls = {}
+    if compensated:
+        controls["compensated"] = compensated_control(runner, deck, contacts, goal, ports, native)
     if writeback:
         trial = writeback_control(runner, deck, contacts, verify_primal)
         candidate = trial["contacts"]["drain"]
@@ -337,11 +409,13 @@ def main():
     parser.add_argument("--launcher", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--low-current-runner", type=Path)
+    parser.add_argument("--compensated-control", action="store_true",
+                        help="Replay the full density ramp with compensated state and enforce physical closure")
     parser.add_argument("--writeback-control", action="store_true",
                         help="Replay only the gate ramp with compensated Boltzmann potential writeback")
     parser.add_argument("--verify-primal", action="store_true", help="Also check with SciPy SuperLU")
     args = parser.parse_args()
-    if (args.writeback_control or args.verify_primal) and not args.low_current_runner:
+    if (args.compensated_control or args.writeback_control or args.verify_primal) and not args.low_current_runner:
         parser.error("Current controls require --low-current-runner")
     if args.low_current_runner and args.case != "simplemos":
         parser.error("--low-current-runner requires simplemos")
@@ -351,7 +425,8 @@ def main():
     print(f"sd-sim comparison artifacts: {work}", flush=True)
     if args.low_current_runner:
         low_current(args.launcher.resolve(strict=True), args.low_current_runner.resolve(strict=True), work,
-                    writeback=args.writeback_control, verify_primal=args.verify_primal)
+                    writeback=args.writeback_control, verify_primal=args.verify_primal,
+                    compensated=args.compensated_control)
         return
     func = simplemos if args.case == "simplemos" else d5
     func(args.launcher.resolve(strict=True), work)

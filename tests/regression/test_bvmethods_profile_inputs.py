@@ -110,6 +110,53 @@ class DensityComparisonTests(unittest.TestCase):
 
 
 class FrozenPopulationTests(unittest.TestCase):
+    def test_compensated_zero_scale_requires_an_inactive_identity_row(self):
+        import sys
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(p.parent), *sys.path]):
+            from validation.capture_density_baseline import inspect_system
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            matrix = "%%MatrixMarket matrix coordinate real general\n3 3 3\n1 1 2\n2 2 1\n3 3 1\n"
+            vectors = ("index,rhs,packed,potential_V,electrons_m3,holes_m3,state_low,column_scale\n"
+                       "0,0,1,1,0,0,0,0.025\n1,0,0,1,0,0,0,0\n2,0,0,1,0,0,0,0\n")
+
+            def check(m, v):
+                (root / "physical.mtx").write_text(m)
+                (root / "vectors.csv").write_text(v)
+                return inspect_system(root, 1, compensated=True)
+
+            self.assertEqual(check(matrix, vectors)["rows"], 3)
+            for m, v in ((matrix.replace("2 2 1", "2 1 1"), vectors),
+                         (matrix, vectors.replace(",1,0,0,0,", ",1,5,0,0,")),
+                         (matrix, vectors.replace("\n1,0,", "\n1,1,")),
+                         (matrix, vectors.replace("0.025", "0"))):
+                with self.assertRaises(ValueError):
+                    check(m, v)
+
+    def test_compensated_point_distinguishes_equilibrium_and_driven_checks(self):
+        import sys
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(p.parent), *sys.path]):
+            from run_mos_sdevice_ci import check_compensated_point
+            solver = dict(carrier_row_convergence={"mode": "enforce"},
+                          global_continuity_closure={"mode": "enforce"})
+            point = dict(bias_V="0", converged="1", newton_convergence_reason="compensated_population_residual",
+                         carrier_row_violations="0", carrier_row_max_ratio="1e-5",
+                         global_continuity_closure_satisfied="1")
+            for carrier in ("electron", "hole"):
+                point[f"global_{carrier}_continuity_closure_qualified"] = "0"
+                point[f"global_{carrier}_continuity_closure_criterion"] = "absolute"
+                point[f"global_{carrier}_absolute_mismatch"] = "1e-26"
+            self.assertEqual(check_compensated_point(point, solver, True)["criterion"], "absolute")
+            for change in (dict(carrier_row_violations="85"), dict(global_continuity_closure_satisfied="0"),
+                           dict(global_hole_continuity_closure_criterion="relative")):
+                with self.assertRaises(ValueError):
+                    check_compensated_point(dict(point, **change), solver, True)
+            # Zero gate voltage with a biased drain still requires relative closure.
+            with self.assertRaises(ValueError):
+                check_compensated_point(point, solver, False)
+
     def test_continuity_needs_both_physical_checks(self):
         import sys
         from unittest.mock import patch
@@ -127,6 +174,8 @@ class FrozenPopulationTests(unittest.TestCase):
             self.assertIs(state["continuity_passed"], False)
         missing = dict(point, global_hole_continuity_closure_qualified="0")
         self.assertIsNone(convergence(missing, solver)["continuity_passed"])
+        failed = dict(missing, global_continuity_closure_satisfied="0")
+        self.assertIs(convergence(failed, solver)["continuity_passed"], False)
         solver["global_continuity_closure"]["mode"] = "off"
         self.assertIsNone(convergence(point, solver)["continuity_passed"])
         with self.assertRaises(ValueError):

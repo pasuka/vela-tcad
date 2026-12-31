@@ -1112,7 +1112,7 @@ one checkpoint only. The inner voltage check alone cannot identify the iteration
 
 ### Low-current density diagnostic
 
-`simplemos_density_current_audit` runs the first 50 mV of the SimpleMOS
+`simplemos_density_current_audit` runs the 50 and 150 mV endpoints of the SimpleMOS
 gate ramp at Vd = 50 mV. It uses the MOS reference CI configuration and
 the original n17 mesh, models and drain ramp. The full raw curve test remains
 separate. To inspect another accepted classical double-precision SG or Tri3
@@ -1142,6 +1142,22 @@ for both carriers. Otherwise the status is null. The 2% local test applies
 only to the 50 mV estimate. Both points check the sum over conducting
 contacts. A passing estimate cannot qualify the raw sign or continuity.
 
+The SimpleMOS `--compensated-control` replays the generated initialization,
+drain and gate decks in a clean directory with full compensated density
+Newton. Initialization and both ramps enforce their own original local and
+global tolerances. The initialization keeps its small-source rows. The
+`trajectory` lists the accepted points by stage. At zero drain and gate
+bias both carriers must pass absolute closure below the source floor.
+This leaves relative closure unqualified. All driven points, including
+zero gate voltage at a nonzero drain bias, require relative closure.
+The frozen endpoint must match the terminal row and checkpoint. Insulator
+carrier slots require zero state, tail, scale and RHS with an identity row.
+The raw drain must have the reference polarity. Each conducting contact must
+match the ordinary-state linear response within one millionth of the
+reference drain magnitude, with the same budget on the signed sum. This
+checks the response independently of the reference table's low-current
+precision. The endpoint report keeps the signed error against that table.
+
 The runner accepts a new path in `density_flux_output_csv` for a density
 `newton_carrier_term_probe`. The legacy SG path emits one contribution per mesh edge
 and carrier with a blank cell field. The BVMethods path emits one
@@ -1170,7 +1186,7 @@ Without the flag the audit only needs the standard library.
 ```sh
 python tests/regression/isothermal_devices.py pn --launcher build/sd-sim --output build/pn-check --current-response --verify-primal
 python tests/regression/isothermal_devices.py bjt --launcher build/sd-sim --output build/bjt-check --current-response --verify-primal
-python scripts/run_mos_sdevice_ci.py simplemos --launcher build/sd-sim --low-current-runner build/vela_example_runner --output build/mos-check --writeback-control --verify-primal
+python scripts/run_mos_sdevice_ci.py simplemos --launcher build/sd-sim --low-current-runner build/vela_example_runner --output build/mos-check --compensated-control --writeback-control --verify-primal
 ```
 
 The PN and BJT commands first run the strict compensated SDevice controls

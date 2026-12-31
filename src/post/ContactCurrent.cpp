@@ -210,6 +210,9 @@ ContactCurrent::computeCompensatedContacts(const DDSolution& solution) const
     ScopedPerformanceTimer timer("post.contact_current");
     auto coordinates = scaling_;
     coordinates.stateVariables = "potential_density";
+    // This transport-only operator has no SRH source to integrate. Preserve
+    // the device's edge geometry and charge volumes independently.
+    coordinates.regionResolvedInterfaceAssembly.srhSignedTransportVolumeFraction = 0.;
     RecombinationModelConfig none;
     none.mechanisms.clear();
     CoupledDDAssembler assembler(mesh_,matdb_,doping_,thermalVoltage_,mobilityConfig_,none,

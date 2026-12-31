@@ -1915,6 +1915,65 @@ TEST_CASE("Separate SG bands retain the native near-equilibrium electron and hol
     CHECK(hole == -detail::sgSeparateBandArgument(psi1, psi0, band1, band0, false));
 }
 
+TEST_CASE("Compensated PhuMob preserves interface transport, inactive rows and raw contact flux",
+          "[element_box][population][compensated]")
+{
+    auto mesh = surfaceMesh();
+    MaterialDatabase materials;
+    DopingModel doping(mesh.numNodes());
+    for (Index i = 0; i < mesh.numNodes(); ++i)
+        doping.setNodeDoping(i, 1e24 * (i + 1), 1e23);
+    auto mobility = elementLombardiConfig();
+    mobility.model = "phumob_field_lombardi";
+    mobility.highFieldDrivingForce = "quasi_fermi_gradient";
+    mobility.highFieldGradientDiscretization = "element_vertex_partial_layer";
+    auto spec = scaling();
+    spec.enabled = true;
+    spec.V0 = constants::Vt_300;
+    spec.C0 = 1e21;
+    spec.D0 = .01;
+    spec.stateVariables = "potential_density";
+    spec.regionResolvedInterfaceAssembly.poissonChargeNodeVolume = "signed_transport";
+    spec.regionResolvedInterfaceAssembly.srhSignedTransportVolumeFraction = 1.;
+    BandgapNarrowingConfig narrowing;
+    narrowing.model = "old_slotboom";
+    CoupledDDAssembler dd(mesh, materials, doping, constants::Vt_300, mobility,
+        recombinationModelConfig({"srh"}), narrowing, {}, {}, {}, spec);
+    DDSolution state;
+    state.psi = VectorXd::LinSpaced(5, 0.04, 0.10);
+    state.n = VectorXd::LinSpaced(5, 2e22, 5e22);
+    state.p = VectorXd::LinSpaced(5, 5e21, 2e22);
+    state.n[3] = state.p[3] = 0.;
+    state.populationLow = VectorXd::Zero(15);
+    const auto x = dd.packPopulation(state.psi, state.n, state.p);
+    const VectorXd ordinary = dd.residual(x, {});
+    const auto comp = dd.compensatedPopulationDiagnostics(
+        state.psi, state.n, state.p, state.populationLow, {});
+    for (const int offset : {0, 5, 10}) {
+        CAPTURE(offset);
+        const auto block = ordinary.segment<5>(offset);
+        REQUIRE(block.norm() > 0.);
+        CHECK((comp.residual.segment<5>(offset) - block).norm() < 1.e-11 * block.norm());
+    }
+    CoupledDDBoundaryConditions gate;
+    gate.psi[3] = state.psi[3] / spec.V0;
+    SparseMatrixd jacobian;
+    const auto constrained = dd.compensatedPopulationDiagnostics(
+        state.psi, state.n, state.p, state.populationLow, gate, false, &jacobian);
+    CHECK_FALSE(constrained.constrainedTerms[3].electronContinuityActive);
+    CHECK_FALSE(constrained.constrainedTerms[3].holeContinuityActive);
+    for (const int i : {3, 8, 13}) {
+        CHECK(std::abs(constrained.residual[i]) < 1.e-14);
+        CHECK(jacobian.coeff(i, i) == 1.);
+    }
+    ContactCurrent post(mesh, materials, doping, mobility, 300., spec, narrowing);
+    const auto port = post.computeCompensatedContacts(state).at("test").totals;
+    const auto& row = comp.unconstrainedTerms[1];
+    const Real factor = -constants::q * dd.continuityResidualScale();
+    CHECK(port.electronCurrent == Catch::Approx(factor * row.electronFlux).epsilon(1.e-12));
+    CHECK(port.holeCurrent == Catch::Approx(factor * row.holeFlux).epsilon(1.e-12));
+}
+
 TEST_CASE("Separate SG bands linearize both PhuMob population equations",
           "[element_box_transport][sg_drift]")
 {

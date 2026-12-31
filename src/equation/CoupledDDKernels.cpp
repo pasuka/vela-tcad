@@ -87,7 +87,12 @@ void CoupledDDAssembler::buildEdgeAssemblyKernels()
     prepareBoxMasettiCells();
     const bool cacheMobility = !surfaceMobilityEnabled_ &&
         !isPhuMobModel(mobilityConfig_) && mobilityConfig_.model != "ialmob";
-    const bool cacheIntrinsicDrift = bgnEnabled_ && usesLegacyPopulationState();
+    // Compensated Boltzmann SG consumes the intrinsic-density drift even
+    // when the ordinary PhuMob residual uses the general population path.
+    const bool cacheIntrinsicDrift = bgnEnabled_ && (usesLegacyPopulationState() ||
+        (usesPopulationState() && !usesFermiDirac_ &&
+         mobilityConfig_.model == "phumob_field_lombardi" &&
+         mobilityConfig_.edgeAveraging == "element_box_phumob"));
     const bool vertexMasetti = usesVertexSampledMasetti(mobilityConfig_);
     using LowFieldMobilities = std::array<Real, 2>;
     struct CellVertexMobilities {

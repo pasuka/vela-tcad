@@ -782,7 +782,16 @@ Newton numerical and geometry controls added for explicit validation profiles:
   with Ohmic contacts, Masetti mobility, optional SRH, and optional
   element-edge SG/GSS-Laux avalanche. Voltage-driven thermionic Schottky
   contacts also support compensation with constant mobility and avalanche
-  disabled. It defaults to `false`. This path
+  disabled. The classical Boltzmann path also accepts
+  `phumob_field_lombardi` with `element_box_phumob`, total impurity,
+  element-distance surface fields and edge SG. This combination supports
+  dielectric gate boundaries, signed transport charge/SRH volumes and
+  Old Slotboom narrowing. It excludes independent SG band offsets,
+  thermionic contacts, avalanche and quantum corrections. The cell
+  mobility uses live carrier densities and compensated potential and
+  quasi-Fermi differences at each residual evaluation. The unknowns
+  remain potential and the two carrier concentrations.
+  Compensation defaults to `false`. This path
   uses physical residual ceilings of `8e-28 C/m` (Poisson) and
   `5e-22 A/µm` (each continuity equation), with backtracking on the live
   residual. A continuity row can also meet its binary64 roundoff bound
