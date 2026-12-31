@@ -162,17 +162,37 @@ def match_curve(rows, reference, swept, fixed, bias):
     return candidate
 
 
-def low_current(launcher, runner, work):
+def low_current(launcher, runner, work, *, writeback=False, verify_primal=False):
     """Retain the drain ramp and absolute gate steps of the n17 reference."""
     reports = []
     for steps in (1, 3):
         folder = work / f"gate_{steps * 50}mV"
         folder.mkdir()
-        reports.append(low_current_point(launcher, runner, folder, steps))
+        reports.append(low_current_point(launcher, runner, folder, steps, writeback, verify_primal))
     (work / "low_current.json").write_text(json.dumps(reports, indent=2, allow_nan=False), encoding="utf-8")
 
 
-def low_current_point(launcher, runner, work, steps):
+def writeback_control(runner, original, contacts, verify_primal):
+    """Start at the identical drain checkpoint. Change only the writeback rule."""
+    from validation.audit_density_current import audit
+
+    replay = original.parent.parent / "writeback"
+    replay.mkdir()
+    cfg = json.loads(original.read_text(encoding="utf-8"))
+    for name in ("mesh_file", "node_doping_file", "materials_file"):
+        cfg[name] = str((original.parent / cfg[name]).resolve())
+    sweep = cfg["sweep"]
+    sweep["initial_state_file"] = str((original.parent / sweep["initial_state_file"]).resolve())
+    cfg["solver"]["population_writeback"] = "boltzmann_psi_compensated"
+    deck = replay / original.name
+    deck.write_text(json.dumps(cfg), encoding="utf-8")
+    with (replay / "runner.log").open("wb") as log:
+        subprocess.run([runner, "--config", deck.name], cwd=replay, stdout=log,
+                       stderr=subprocess.STDOUT, check=True)
+    return audit(runner, deck, replay / "frozen", contacts, verify_primal=verify_primal)
+
+
+def low_current_point(launcher, runner, work, steps, writeback, verify_primal):
     from validation.audit_density_current import audit
 
     goal = steps / 20
@@ -191,7 +211,8 @@ def low_current_point(launcher, runner, work, steps):
     os.environ.update(VELA_LINEAR_SOLVER="umfpack", VELA_LINEAR_THREADS="1", OMP_NUM_THREADS="1",
                       OPENBLAS_NUM_THREADS="1")
     deck = work / "simplemos_des_vela/simulation_stage02.json"
-    report = audit(runner, deck, work / "frozen", ["source", "drain", "substrate"])
+    contacts = ["source", "drain", "substrate"]
+    report = audit(runner, deck, work / "frozen", contacts, verify_primal=verify_primal)
     summary = json.loads((work / "frozen/summary.json").read_text())
     if summary["contact"] != "gate" or not math.isclose(summary["inner_voltage_V"], goal):
         raise ValueError(f"Expected {goal} V gate checkpoint")
@@ -211,7 +232,18 @@ def low_current_point(launcher, runner, work, steps):
         value = ports["drain"][key + "_A_per_um"]
         comparison[key] = dict(current_A_per_um=value, relative_error=(value-native)/abs(native),
                                same_sign=value*native > 0)
-    return dict(gate_V=goal, reference_A_per_um=native, drain=comparison,
+    controls = {}
+    if writeback:
+        trial = writeback_control(runner, deck, contacts, verify_primal)
+        candidate = trial["contacts"]["drain"]
+        if candidate["raw_A_per_um"] * native <= 0.:
+            raise ValueError("Writeback control failed to recover the drain polarity")
+        for name in contacts:
+            if not math.isclose(trial["contacts"][name]["first_order_A_per_um"],
+                                ports[name]["first_order_A_per_um"], rel_tol=1e-8):
+                raise ValueError(f"Writeback changed the first-order estimate at {name}")
+        controls["writeback"] = dict(drain=candidate, convergence=trial["convergence"])
+    return dict(**controls, gate_V=goal, reference_A_per_um=native, drain=comparison,
                 convergence=report["convergence"], estimate_gate_applied=steps == 1,
                 selected_contact_sums_A_per_um=report["selected_contact_sums_A_per_um"])
 
@@ -305,7 +337,12 @@ def main():
     parser.add_argument("--launcher", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--low-current-runner", type=Path)
+    parser.add_argument("--writeback-control", action="store_true",
+                        help="Replay only the gate ramp with compensated Boltzmann potential writeback")
+    parser.add_argument("--verify-primal", action="store_true", help="Also check with SciPy SuperLU")
     args = parser.parse_args()
+    if (args.writeback_control or args.verify_primal) and not args.low_current_runner:
+        parser.error("Current controls require --low-current-runner")
     if args.low_current_runner and args.case != "simplemos":
         parser.error("--low-current-runner requires simplemos")
     output = args.output.resolve()
@@ -313,7 +350,8 @@ def main():
     work = Path(tempfile.mkdtemp(prefix=f"{args.case}-", dir=output))
     print(f"sd-sim comparison artifacts: {work}", flush=True)
     if args.low_current_runner:
-        low_current(args.launcher.resolve(strict=True), args.low_current_runner.resolve(strict=True), work)
+        low_current(args.launcher.resolve(strict=True), args.low_current_runner.resolve(strict=True), work,
+                    writeback=args.writeback_control, verify_primal=args.verify_primal)
         return
     func = simplemos if args.case == "simplemos" else d5
     func(args.launcher.resolve(strict=True), work)

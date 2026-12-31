@@ -1136,7 +1136,9 @@ the state nor its convergence status. For SimpleMOS, inspect
 `low_current.json` at 50 and 150 mV gate bias. Both points report the
 raw, operator and estimated currents, signed relative errors and polarity,
 plus solver acceptance, local row violations and global closure.
-`continuity_passed` is null for missing checks. The 2% local test applies
+A known local or global failure sets `continuity_passed` to false.
+A pass requires a measured zero violation count and qualified closure
+for both carriers. Otherwise the status is null. The 2% local test applies
 only to the 50 mV estimate. Both points check the sum over conducting
 contacts. A passing estimate cannot qualify the raw sign or continuity.
 
@@ -1157,3 +1159,45 @@ before summing and compares contact cuts to the terminal operator.
 The tool normalizes orientation, sums adjacent cell contributions and
 requires identical support including zero edges. Nodal RHS and current
 vectors alone cannot determine a unique set of directed edge fluxes.
+
+### Low-current response and convergence controls
+
+Use a build with HDF5 state support, UMFPACK and the
+`sentaurus_u2022_12` constants profile. The optional `--verify-primal`
+flag requires NumPy and SciPy in the regression Python environment.
+Without the flag the audit only needs the standard library.
+
+```sh
+python tests/regression/isothermal_devices.py pn --launcher build/sd-sim --output build/pn-check --current-response --verify-primal
+python tests/regression/isothermal_devices.py bjt --launcher build/sd-sim --output build/bjt-check --current-response --verify-primal
+python scripts/run_mos_sdevice_ci.py simplemos --launcher build/sd-sim --low-current-runner build/vela_example_runner --output build/mos-check --writeback-control --verify-primal
+```
+
+The PN and BJT commands first run the strict compensated SDevice controls
+at 250, 300, 350 and 400 K. They replay the generated stages from scratch
+in ordinary density coordinates with the physical checks in report mode.
+This isolates the numerical experiment from the original configuration.
+Each nonzero terminal estimate must match the compensated endpoint to
+relative 1e-8. Inspect `pn_response.json` or `bjt_response.json` for
+individual currents, row violations and closure status. This test compares
+two Vela numerical paths on identical inputs. It is not an independent
+simulator reference.
+
+The SimpleMOS control starts at the same drain checkpoint and changes
+only `population_writeback` to `boltzmann_psi_compensated` for the gate
+ramp. It checks raw drain polarity at 50 and 150 mV and tests each
+first-order estimate for stability to relative 1e-8 across writeback
+choices. Inspect `low_current.json` and the `writeback/frozen` folders.
+The production defaults and the original reference thresholds are unchanged.
+
+With `--verify-primal`, the audit solves `J dx = RHS` once using
+row and column equilibration and SuperLU. In original coordinates it checks
+the maximum componentwise backward error
+`abs(J dx - RHS) / (abs(J) abs(dx) + abs(RHS))`, with zero for an exact
+zero row residual at zero scale. It independently evaluates
+`I_operator + grad(I) dot dx` for each terminal. The backward error and
+the gap to the adjoint estimate (relative to the larger magnitude) must
+each be below 1e-8, consistent with the existing transpose solve check.
+The two estimates share a linearization. Agreement tests the algebra only.
+It cannot establish nonlinear convergence or authorize a change to the
+raw terminal current.

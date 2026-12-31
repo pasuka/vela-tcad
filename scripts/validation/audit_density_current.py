@@ -152,6 +152,67 @@ def check_port(edges, adjoint, contact, current):
     return total
 
 
+def primal_step(system):
+    """Solve J dx = -F independently of the runner's transpose solve, once per state."""
+    import numpy as np
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.linalg import splu
+
+    rhs = np.array([float(row["rhs"]) for row in table(system / "vectors.csv")])
+    with (system / "physical.mtx").open() as stream:
+        next(stream)
+        n, m, nnz = map(int, next(stream).split())
+        entries = [(int(i)-1, int(j)-1, float(x)) for i, j, x in map(str.split, stream)]
+    if not n or n != m or n != len(rhs) or len(entries) != nnz:
+        raise ValueError("Unexpected frozen system dimensions")
+    rows, cols, values = zip(*entries)
+    matrix = coo_matrix((values, (rows, cols)), shape=(n, n)).tocsc()
+    # Scale both axes to retain minority carrier columns at very low density.
+    def scales(a, axis):
+        peak = abs(a).max(axis=axis).toarray().ravel()
+        if not np.all(np.isfinite(peak) & (peak > 0)):
+            raise ValueError("Invalid primal scaling")
+        return peak
+
+    row = scales(matrix, 1)
+    scaled = matrix.multiply((1 / row)[:, None]).tocsc()
+    col = scales(scaled, 0)
+    step = splu(scaled.multiply(1 / col).tocsc()).solve(rhs / row) / col
+    # Componentwise backward error in the original, unequilibrated equations.
+    residual = abs(matrix @ step - rhs)
+    scale = abs(matrix) @ abs(step) + abs(rhs)
+    if not np.isfinite(step).all() or not np.isfinite(scale).all():
+        raise ValueError("Nonfinite primal response")
+    error = float(np.max(np.divide(residual, scale, out=residual.copy(), where=scale != 0)))
+    if not error < 1e-8:
+        raise ValueError(f"Inconsistent frozen primal step: {error}")
+    return step, error
+
+
+def port_response(raw, current, delta, gradient, step):
+    """Report sensitivity of the sign without interpreting it as convergence."""
+    estimate = math.fsum([current, *delta.values()])
+    if not all(math.isfinite(x) for x in (raw, current, estimate)):
+        raise ValueError("Nonfinite terminal current")
+
+    def sign(x):
+        return (x > 0) - (x < 0)
+
+    result = dict(raw_A_per_um=raw, operator_A_per_um=current, correction_A_per_um=delta,
+                  first_order_A_per_um=estimate, raw_sign=sign(raw), first_order_sign=sign(estimate),
+                  sign_changed=sign(raw) != sign(estimate),
+                  operator_minus_raw_A_per_um=current-raw, first_order_minus_raw_A_per_um=estimate-raw)
+    if step is not None:
+        terms = [g * float(dx) for g, dx in zip(gradient, step, strict=True)]
+        primal = math.fsum([current, *terms])
+        scale = max(abs(primal), abs(estimate))
+        gap = abs(primal - estimate) / scale if scale else 0.
+        if not math.isfinite(primal) or not gap < 1e-8:
+            raise ValueError(f"Primal and adjoint terminal estimates disagree: {gap}")
+        result.update(primal_A_per_um=primal, primal_adjoint_relative_gap=gap)
+    return result
+
+
 def correction(system, adjoint, n):
     if len(adjoint) != n or any(int(a["node_id"]) != i for i, a in enumerate(adjoint)):
         raise ValueError("Unexpected adjoint ordering")
@@ -177,10 +238,10 @@ def correction(system, adjoint, n):
     rhs = table(system / "vectors.csv")
     blocks_delta = {k: math.fsum(lam[i]*float(rhs[i]["rhs"]) for i in range(b*n, (b+1)*n))
                     for b, k in enumerate(blocks)}
-    return rel, blocks_delta
+    return rel, blocks_delta, g
 
 
-def audit(runner, deck, folder, contacts, edge_reference=None):
+def audit(runner, deck, folder, contacts, edge_reference=None, *, verify_primal=False):
     cfg = read(deck)
     solver = cfg["solver"]
     if (solver.get("primary_variable_coordinates") != "unit" or solver.get("compensated_population_state")
@@ -195,6 +256,9 @@ def audit(runner, deck, folder, contacts, edge_reference=None):
     if edge_reference:
         result["edge_comparison"] = compare_edges(
             table(edge_reference), table(folder / "edges.csv"), folder / "edges_delta.csv")
+    step = None
+    if verify_primal:
+        step, result["primal_componentwise_backward_error"] = primal_step(folder / "system")
     edges = table(folder / "edges.csv")
     for i, name in enumerate(contacts):
         raw = baseline["terminal_A_per_um"][name]
@@ -204,12 +268,12 @@ def audit(runner, deck, folder, contacts, edge_reference=None):
         if not data["read_only"] or data["nodes"] != baseline["nodes"] or data["contact"] != name:
             raise ValueError("Unexpected terminal probe")
         adjoint = table(folder / (tag+".csv"))
-        rel, delta = correction(folder / "system", adjoint, data["nodes"])
+        rel, delta, gradient = correction(folder / "system", adjoint, data["nodes"])
         current = data["current_A_per_um"]
         cut = check_port(edges, adjoint, name, current)
-        result["contacts"][name] = dict(raw_A_per_um=raw, operator_A_per_um=current,
-                                        edge_cut_A_per_um=cut, adjoint_relative_defect=rel, correction_A_per_um=delta,
-                                        first_order_A_per_um=math.fsum([current, *delta.values()]))
+        port = port_response(raw, current, delta, gradient, step)
+        port.update(edge_cut_A_per_um=cut, adjoint_relative_defect=rel)
+        result["contacts"][name] = port
     result["selected_contact_sums_A_per_um"] = {
         k: math.fsum(r[k + "_A_per_um"] for r in result["contacts"].values())
         for k in ("raw", "operator", "first_order")}
@@ -223,5 +287,8 @@ if __name__ == "__main__":
         parser.add_argument("--"+arg, type=Path, required=True)
     parser.add_argument("--contact", action="append", required=True)
     parser.add_argument("--edge-reference", type=Path, help="Oriented reference flux CSV, same mesh and state")
+    parser.add_argument("--verify-primal", action="store_true",
+                        help="Cross-check the adjoint estimate with a SciPy SuperLU solve")
     args = parser.parse_args()
-    print(json.dumps(audit(args.runner, args.deck, args.output, args.contact, args.edge_reference)))
+    print(json.dumps(audit(args.runner, args.deck, args.output, args.contact, args.edge_reference,
+                           verify_primal=args.verify_primal)))

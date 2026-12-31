@@ -16,7 +16,8 @@ from run_mos_sdevice_ci import stage_simplemos
 from test_sdevice_orchestrator import nonlinear_junction
 from vela_sdevice.materials import default_models_par_path
 from vela_sdevice.plt import read_plt_document
-from validation.capture_density_baseline import capture
+from validation.capture_density_baseline import capture, terminal_point
+from validation.audit_density_current import audit
 
 
 def stage(work, case, temperature, *, intervals=40, pn_goal=0.2, refine_junction=False):
@@ -87,13 +88,12 @@ def check_checkpoint(runner, folder, final_index, case):
     if summary["compensated"] != (case in ("pn", "bjt")):
         raise ValueError("Unexpected frozen Newton coordinates")
     if case != "pn":
-        return
+        return summary
 
     # The equilibrium archive has the same mesh and node count. It must
     # still be rejected at the end of the forward-bias ramp.
     probe = json.loads((frozen / "probe.json").read_text(encoding="utf-8"))
     # Same bias and state, but a different printed current must also fail.
-    from validation.capture_density_baseline import terminal_point
     cfg = json.loads(deck.read_text(encoding="utf-8"))
     with (folder / cfg["output_csv"]).open(newline="", encoding="utf-8") as stream:
         rows = list(csv.reader(stream))
@@ -116,9 +116,57 @@ def check_checkpoint(runner, folder, final_index, case):
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if not result.returncode or "does not match accepted contact biases" not in result.stdout:
         raise ValueError(f"Unexpected cross-stage probe result: {result.stdout}")
+    return summary
 
 
-def run(launcher, root, case, temp, *, intervals=40, pn_goal=0.2, refine_junction=False):
+def compare_response(runner, output, final_index, contacts, env, verify_primal, control):
+    """Replay the same generated device with ordinary density coordinates.
+
+    The original compensated sweep and its physical gates are the control.
+    Never reuse its initial state or any of its output files in the replay.
+    """
+    trial = output.parent / "ordinary"
+    trial.mkdir()
+    for name in ("mesh.json", "materials.json", "doping.csv"):
+        shutil.copyfile(output / name, trial / name)
+    for i in range(final_index + 1):
+        filename = f"simulation_stage{i:02d}.json"
+        cfg = json.loads((output / filename).read_text(encoding="utf-8"))
+        solver = cfg["solver"]
+        if solver["compensated_population_state"] is not True:
+            raise ValueError("Expected a compensated control")
+        solver["compensated_population_state"] = False
+        if i:
+            solver.update(population_stopping_rule="native_approx", population_linear_defect="eft",
+                          line_search=False)
+            for gate in ("carrier_row_convergence", "global_continuity_closure"):
+                solver[gate]["mode"] = "report"
+        deck = trial / filename
+        deck.write_text(json.dumps(cfg), encoding="utf-8")
+        with deck.with_suffix(".log").open("wb") as log:
+            subprocess.run([runner, "--config", filename], cwd=trial, env=env, check=True,
+                           stdout=log, stderr=subprocess.STDOUT)
+
+    # Use the checkpoint-bound table from capture, including away from 300 K.
+    if (not control["compensated"] or control["convergence"]["continuity_passed"] is not True
+            or control["convergence"]["reason"] != "compensated_population_residual"):
+        raise ValueError("Unqualified control for terminal response")
+    result = audit(runner, deck, trial / "response", sorted(contacts), verify_primal=verify_primal)
+    ports = {}
+    for name, port in result["contacts"].items():
+        ref = control["terminal_A_per_um"][name]
+        estimate = port["first_order_A_per_um"]
+        # Each selected bias has a nonzero signal. Check every terminal on
+        # its own scale, including the weakest minority-carrier current.
+        if not math.isfinite(ref) or ref == 0 or abs(estimate/ref - 1.) > 1e-8:
+            raise ValueError(f"{name}: first-order estimate {estimate} vs compensated {ref}")
+        ports[name] = dict(port, control_A_per_um=ref)
+    return dict(convergence=result["convergence"], ports=ports,
+                primal_backward_error=result.get("primal_componentwise_backward_error"))
+
+
+def run(launcher, root, case, temp, *, intervals=40, pn_goal=0.2, refine_junction=False,
+        response=False, verify_primal=False):
     work = Path(tempfile.mkdtemp(dir=root, prefix=f"{case}-{temp}-"))
     print(work, flush=True)
     terminal, goal, contacts = stage(
@@ -195,9 +243,9 @@ def run(launcher, root, case, temp, *, intervals=40, pn_goal=0.2, refine_junctio
                     if (not all(map(math.isfinite, (electron, hole, total)))
                             or abs(electron - hole - total) > 8 * math.ulp(scale)):
                         raise ValueError(f"Inconsistent current components for {name} at {temp} K")
-    if temp == 300:
-        runner = launcher.with_name("vela_example_runner" + launcher.suffix)
-        check_checkpoint(runner, output, len(stages) - 1, case)
+    runner = launcher.with_name("vela_example_runner" + launcher.suffix)
+    if temp == 300 or response:
+        control = check_checkpoint(runner, output, len(stages) - 1, case)
     si = next(m for m in read("materials.json")["materials"] if m["name"] == "Si")
     if solver["temperature_K"] != temp or si["temperature_K"] != temp:
         raise ValueError("Inconsistent temperature")
@@ -221,7 +269,11 @@ def run(launcher, root, case, temp, *, intervals=40, pn_goal=0.2, refine_junctio
     peak = max(map(abs, currents))
     if not peak or abs(math.fsum(currents)) > 0.01 * peak:
         raise ValueError(f"Terminal current imbalance at {temp} K: {currents}")
-    return dict(temperature_K=temp, imbalance=abs(math.fsum(currents)) / peak, ni_cm3=si["intrinsic_carrier_density_cm3"],
+    comparison = {}
+    if response:
+        comparison["response"] = compare_response(
+            runner, output, len(stages) - 1, contacts, env, verify_primal, control)
+    return dict(**comparison, temperature_K=temp, imbalance=abs(math.fsum(currents)) / peak, ni_cm3=si["intrinsic_carrier_density_cm3"],
                 current_A_per_um=rows[-1][terminal]["total_current_A_per_um"], bias_V=goal)
 
 
@@ -232,9 +284,17 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--pn-mesh-sweep", action="store_true",
                         help="Check compensated PN current on five meshes in both bias directions")
+    parser.add_argument("--current-response", action="store_true",
+                        help="Compare ordinary first-order terminal currents with strict PN/BJT controls")
+    parser.add_argument("--verify-primal", action="store_true", help="Also check with SciPy SuperLU")
     args = parser.parse_args()
+    if args.verify_primal and not args.current_response:
+        parser.error("--verify-primal requires --current-response")
+    if args.current_response and (args.case == "mos" or args.pn_mesh_sweep):
+        parser.error("--current-response requires a PN or BJT temperature sweep")
     if args.pn_mesh_sweep and args.case != "pn":
         parser.error("--pn-mesh-sweep requires pn")
+    args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=True)
     if args.pn_mesh_sweep:
         results = []
@@ -269,6 +329,15 @@ def main():
                 graded.append(dict(row, intervals=intervals, reference_A_per_um=target))
         (args.output / "pn_graded.json").write_text(json.dumps(graded, indent=2))
         print(results)
+        return
+    if args.current_response:
+        os.environ.update(VELA_LINEAR_SOLVER="umfpack", VELA_LINEAR_THREADS="1", OMP_NUM_THREADS="1")
+        goals = (-0.2, 0.01, 0.2) if args.case == "pn" else (None,)
+        results = [run(args.launcher.resolve(), args.output, args.case, temp, pn_goal=goal,
+                       response=True, verify_primal=args.verify_primal)
+                   for goal in goals for temp in (250, 300, 350, 400)]
+        (args.output / (args.case + "_response.json")).write_text(
+            json.dumps(results, indent=2, allow_nan=False), encoding="utf-8")
         return
     results = [run(args.launcher.resolve(), args.output, args.case, t) for t in (250, 300, 350, 400)]
     if not all(x["ni_cm3"] < y["ni_cm3"] for x, y in zip(results, results[1:])):

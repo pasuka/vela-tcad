@@ -110,6 +110,66 @@ class DensityComparisonTests(unittest.TestCase):
 
 
 class FrozenPopulationTests(unittest.TestCase):
+    def test_continuity_needs_both_physical_checks(self):
+        import sys
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(p.parent), *sys.path]):
+            from validation.capture_density_baseline import convergence
+        solver = dict(carrier_row_convergence={"mode": "report"},
+                      global_continuity_closure={"mode": "report"})
+        point = dict(converged="1", carrier_row_violations="0", global_continuity_closure_satisfied="1",
+                     global_electron_continuity_closure_qualified="1",
+                     global_hole_continuity_closure_qualified="1")
+        self.assertTrue(convergence(point, solver)["continuity_passed"])
+        for changes in (dict(carrier_row_violations="1"), dict(global_continuity_closure_satisfied="0")):
+            state = convergence(dict(point, **changes), solver)
+            self.assertTrue(state["accepted"])
+            self.assertIs(state["continuity_passed"], False)
+        missing = dict(point, global_hole_continuity_closure_qualified="0")
+        self.assertIsNone(convergence(missing, solver)["continuity_passed"])
+        solver["global_continuity_closure"]["mode"] = "off"
+        self.assertIsNone(convergence(point, solver)["continuity_passed"])
+        with self.assertRaises(ValueError):
+            convergence(dict(point, carrier_row_violations="-1"), solver)
+
+    @unittest.skipUnless(importlib.util.find_spec("scipy"), "Optional SuperLU audit requires SciPy")
+    def test_primal_step_on_unequilibrated_nonsymmetric_system(self):
+        import sys
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(p.parent), *sys.path]):
+            from validation.audit_density_current import primal_step
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            matrix = "%%MatrixMarket matrix coordinate real general\n2 2 3\n1 1 1e-20\n1 2 2e-20\n2 2 1e12\n"
+            (path / "physical.mtx").write_text(matrix)
+            (path / "vectors.csv").write_text("rhs\n5e-20\n2e12\n")
+            step, error = primal_step(path)
+            self.assertAlmostEqual(step[0], 1.)
+            self.assertAlmostEqual(step[1], 2.)
+            self.assertLess(error, 1e-14)
+            (path / "physical.mtx").write_text(matrix.replace("1 1 1e-20", "1 1 0"))
+            with self.assertRaisesRegex(ValueError, "scaling"):
+                primal_step(path)
+
+    def test_current_sign_and_independent_linear_response(self):
+        import sys
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(p.parent), *sys.path]):
+            from validation.audit_density_current import port_response
+        # The terminal current is I = -2 + 3*x + y, evaluated at zero.
+        # The independent Newton step (2, -1) gives a positive current of 3.
+        delta = dict(poisson=1., electron=4., hole=0.)
+        r = port_response(-1., -2., delta, [3., 1.], [2., -1.])
+        self.assertEqual((r["raw_A_per_um"], r["operator_A_per_um"], r["primal_A_per_um"]), (-1., -2., 3.))
+        self.assertTrue(r["sign_changed"])
+        self.assertEqual(port_response(0., 0., {}, [], [])["primal_adjoint_relative_gap"], 0.)
+        with self.assertRaisesRegex(ValueError, "disagree"):
+            port_response(-1., -2., delta, [3., 1.], [-2., 1.])
+        with self.assertRaises(ValueError):
+            port_response(-1., -2., delta, [3., 1.], [2.])
+        with self.assertRaises(ValueError):
+            port_response(float("nan"), -2., delta, [], None)
+
     def test_frozen_provenance_and_terminal_coverage(self):
         import json
         import sys

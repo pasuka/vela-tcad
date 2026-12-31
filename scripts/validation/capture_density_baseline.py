@@ -57,16 +57,28 @@ def terminal_point(table, sweep):
 
 
 def convergence(point, solver):
+    """Distinguish a failed physical check from one that was never evaluated."""
+    def flag(key):
+        return {"0": False, "1": True, "false": False, "true": True}.get(point.get(key))
+
     violations = int(point["carrier_row_violations"]) if point.get("carrier_row_violations") else None
-    value = point.get("global_continuity_closure_satisfied")
-    closed = {"0": False, "1": True, "false": False, "true": True}.get(value)
+    if violations is not None and violations < 0:
+        raise ValueError("Negative violation count")
     mode = solver.get("carrier_row_convergence", {}).get("mode")
-    return dict(accepted=True, reason=point.get("newton_convergence_reason"),
-                carrier_row_mode=mode, carrier_row_violations=violations,
+    global_mode = solver.get("global_continuity_closure", {}).get("mode")
+    enabled = ("report", "enforce")
+    local = violations == 0 if mode in enabled and violations is not None else None
+    closed = flag("global_continuity_closure_satisfied")
+    qualified = [flag("global_" + carrier + "_continuity_closure_qualified")
+                 for carrier in ("electron", "hole")]
+    global_check = closed if global_mode in enabled and all(qualified) else None
+    checks = (local, global_check)
+    passed = False if False in checks else None if None in checks else True
+    return dict(accepted=flag("converged"), reason=point.get("newton_convergence_reason"),
+                carrier_row_mode=mode, carrier_row_violations=violations, carrier_rows_passed=local,
                 carrier_row_max_ratio=float(point["carrier_row_max_ratio"]) if point.get("carrier_row_max_ratio") else None,
-                global_continuity_closure_satisfied=closed,
-                continuity_passed=(violations == 0 and closed)
-                if violations is not None and mode in ("report", "enforce") and closed is not None else None)
+                global_continuity_mode=global_mode, global_continuity_closure_satisfied=closed,
+                global_continuity_passed=global_check, continuity_passed=passed)
 
 
 def inspect_system(folder, nodes, *, compensated=False):
