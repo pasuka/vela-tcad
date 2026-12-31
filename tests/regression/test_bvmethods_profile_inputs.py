@@ -150,12 +150,56 @@ class FrozenPopulationTests(unittest.TestCase):
                 point[f"global_{carrier}_absolute_mismatch"] = "1e-26"
             self.assertEqual(check_compensated_point(point, solver, True)["criterion"], "absolute")
             for change in (dict(carrier_row_violations="85"), dict(global_continuity_closure_satisfied="0"),
+                           dict(carrier_row_max_ratio="1.01"), dict(carrier_row_max_ratio="nan"),
                            dict(global_hole_continuity_closure_criterion="relative")):
                 with self.assertRaises(ValueError):
                     check_compensated_point(dict(point, **change), solver, True)
             # Zero gate voltage with a biased drain still requires relative closure.
             with self.assertRaises(ValueError):
                 check_compensated_point(point, solver, False)
+
+    def test_simplemos_replay_requires_drain_bias_and_connected_state(self):
+        import sys
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(p.parent), *sys.path]):
+            from run_mos_sdevice_ci import check_simplemos_stage
+
+        cfg = dict(solver=dict(state_variables="potential_density", primary_variable_coordinates="unit",
+                               mobility=dict(model="phumob_field_lombardi")),
+                   contacts=[dict(name=c, bias=.05 if c == "drain" else 0.)
+                             for c in ("drain", "source", "gate", "substrate")],
+                   sweep=dict(contact="gate", start=0., stop=2.5, initial_state_file="drain.h5"))
+        check_simplemos_stage(cfg, 2, 2.5, "drain.h5")
+        for change in (dict(contact="drain"), dict(stop=.15), dict(initial_state_file="zero.h5")):
+            with self.assertRaises(ValueError):
+                check_simplemos_stage(dict(cfg, sweep={**cfg["sweep"], **change}), 2, 2.5, "drain.h5")
+        cfg["contacts"][0]["bias"] = 0.
+        with self.assertRaises(ValueError):
+            check_simplemos_stage(cfg, 2, 2.5, "drain.h5")
+
+    def test_full_gate_curve_checks_intermediate_steps_and_low_current_sign(self):
+        import sys
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(p.parent), *sys.path]):
+            from run_mos_sdevice_ci import full_gate_curve
+
+        def row(v, current):
+            return dict(bias_contact="gate", bias_V=v, contact_drain_total_A_per_um=current,
+                        contact_source_total_A_per_um=-current, contact_gate_total_A_per_um=0.,
+                        contact_substrate_total_A_per_um=0.)
+
+        targets = [(0., 2.e-15), (.05, 8.e-15), (.1, 3.e-14)]
+        a, b, c = [row(*t) for t in targets]
+        extra = row(.025, 4.e-15)
+        result = full_gate_curve([a, extra, b, c], targets)
+        self.assertEqual([r["gate_V"] for r in result["points"]], [0., .05, .1])
+        for bad in ([a, c], [a, b], [a, b, b, c], [a, b, c, extra],
+                    [a, b, row(.05 + 1.e-12, 8.e-15), c],
+                    [a, dict(b, bias_contact="drain"), c], [a, row(.05, -8.e-15), c],
+                    [a, dict(extra, contact_source_total_A_per_um=0.), b, c],
+                    [a, row(.025, float("nan")), b, c], [a, b, row(.1, 3.1e-14)]):
+            with self.subTest(points=bad), self.assertRaises(ValueError):
+                full_gate_curve(bad, targets)
 
     def test_continuity_needs_both_physical_checks(self):
         import sys

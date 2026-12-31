@@ -1160,6 +1160,24 @@ for both carriers. Otherwise the status is null. The 2% local test applies
 only to the 50 mV estimate. Both points check the sum over conducting
 contacts. A passing estimate cannot qualify the raw sign or continuity.
 
+With `VELA_ENABLE_MOS_REFERENCE_CI=ON`, `simplemos_idvg_sdevice` also
+runs the full gate sweep using compensated density Newton. For a direct run
+use `python scripts/run_mos_sdevice_ci.py simplemos --launcher build/sd-sim --full-bias-runner build/vela_example_runner --output build/mos-check`.
+The original comparison and the compensated replay share the n17 mesh,
+silicon parameters, 0.05 V drain bias and 51 archived gate targets from
+0 to 2.5 V. The replay starts from initialization and checks every accepted
+step against the same stage-specific continuity criteria as the low-current
+control below. The replay checks the fixed electrode biases, stage-to-stage
+checkpoint chain, Unit density coordinates and high-field PhuMob/Lombardi
+model. Each target must match exactly one accepted bias within 1e-11 V. Every gate step must have positive drain current and a
+terminal imbalance at most one millionth of the drain current. Targets must
+occur in order without interpolation. Both curves retain the existing 2%
+limits on maximum full-scale error and relative endpoint error. Inspect
+`compensated_curve.json` for the signed relative error at each target,
+including weak inversion where the full-scale metric can hide differences.
+The replay changes stopping rules and can change the number of accepted
+steps. It does not change the default solver or the native reference.
+
 The SimpleMOS `--compensated-control` replays the generated initialization,
 drain and gate decks in a clean directory with full compensated density
 Newton. Initialization and both ramps enforce their own original local and

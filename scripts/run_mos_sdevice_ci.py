@@ -199,7 +199,9 @@ def check_compensated_point(point, solver, equilibrium):
     status = convergence(point, solver)
     criterion = "absolute" if equilibrium else "relative"
     if (not status["accepted"] or status["reason"] != "compensated_population_residual"
+            or status["carrier_row_mode"] != "enforce" or status["global_continuity_mode"] != "enforce"
             or not status["carrier_rows_passed"] or not status["global_continuity_closure_satisfied"]
+            or status["carrier_row_max_ratio"] is None or not 0. <= status["carrier_row_max_ratio"] <= 1.
             or status["global_relative_qualified"] != [not equilibrium] * 2
             or any(point[f"global_{c}_continuity_closure_criterion"] != criterion
                    for c in ("electron", "hole"))):
@@ -210,7 +212,25 @@ def check_compensated_point(point, solver, equilibrium):
                 hole_mismatch=float(point["global_hole_absolute_mismatch"]))
 
 
-def compensated_control(runner, original, contacts, goal, ports, native):
+def check_simplemos_stage(cfg, stage, goal, previous_state):
+    """Bind each ramp to the n17 operating point before solving it."""
+    solver, sweep = cfg["solver"], cfg["sweep"]
+    contact = ("source", "drain", "gate")[stage]
+    stop = (0., .05, goal)[stage]
+    expected = dict(source=0., drain=.05 if stage == 2 else 0., gate=0., substrate=0.)
+    biases = {c["name"]: c["bias"] for c in cfg["contacts"]}
+    if (len(cfg["contacts"]) != len(expected) or biases.keys() != expected.keys()
+            or any(not math.isclose(biases[c], v, rel_tol=0., abs_tol=1.e-11) for c, v in expected.items())
+            or sweep["contact"] != contact or sweep["start"] != 0.
+            or not math.isclose(sweep["stop"], stop, rel_tol=0., abs_tol=1.e-11)
+            or sweep.get("initial_state_file") != previous_state):
+        raise ValueError(f"Incorrect SimpleMOS bias or state chain at stage {stage}")
+    if (solver["state_variables"] != "potential_density" or solver["primary_variable_coordinates"] != "unit"
+            or solver["mobility"]["model"] != "phumob_field_lombardi"):
+        raise ValueError(f"Unexpected SimpleMOS transport at stage {stage}")
+
+
+def replay_compensated(runner, original, goal):
     """Replay initialization and both ramps without borrowing a rounded DD state."""
     from validation.capture_density_baseline import capture
 
@@ -218,31 +238,32 @@ def compensated_control(runner, original, contacts, goal, ports, native):
     replay.mkdir()
     for name in ("mesh.json", "materials.json", "doping.csv"):
         shutil.copyfile(original.parent / name, replay / name)
-    stages = []
+    previous_state = None
     trajectory = []
     for stage in range(3):
         deck = replay / f"simulation_stage{stage:02}.json"
         cfg = json.loads((original.parent / deck.name).read_text(encoding="utf-8"))
+        check_simplemos_stage(cfg, stage, goal, previous_state)
         solver, sweep = cfg["solver"], cfg["sweep"]
         solver["compensated_population_state"] = True
         solver.pop("population_stopping_rule", None)
         solver.pop("population_linear_defect", None)
-        if stage and sweep["initial_state_file"] != stages[-1]:
-            raise ValueError("Disconnected compensated ramp")
         # Retain the initialization thresholds. Importing the ramp's minimum
         # source scale here would hide the equilibrium row violations.
         for key in ("carrier_row_convergence", "global_continuity_closure"):
             solver[key]["mode"] = "enforce"
-        stages.append(sweep["write_state_file"])
+        previous_state = sweep["write_state_file"]
         deck.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
         with deck.with_suffix(".log").open("wb") as log:
             subprocess.run([runner, "--config", deck.name], cwd=replay,
                            stdout=log, stderr=subprocess.STDOUT, check=True)
         with (replay / cfg["output_csv"]).open(newline="", encoding="utf-8") as stream:
-            points = [check_compensated_point(row, solver, stage < 2 and float(row["bias_V"]) == 0.)
-                      for row in csv.DictReader(stream)]
+            rows = list(csv.DictReader(stream))
+        points = [check_compensated_point(row, solver, stage < 2 and float(row["bias_V"]) == 0.)
+                  for row in rows]
         if (not points or points[0]["bias_V"] != 0.
-                or not math.isclose(points[-1]["bias_V"], (0., .05, goal)[stage])):
+                or any(row["bias_contact"] != sweep["contact"] for row in rows)
+                or not math.isclose(points[-1]["bias_V"], sweep["stop"], rel_tol=0., abs_tol=1.e-11)):
             raise ValueError(f"Incomplete compensated stage {stage}")
         trajectory.append(points)
     result = capture(runner, deck, replay / "frozen")
@@ -251,13 +272,18 @@ def compensated_control(runner, original, contacts, goal, ports, native):
             or not result["compensated"] or not status["accepted"]
             or status["reason"] != "compensated_population_residual" or not status["continuity_passed"]):
         raise ValueError(f"Unqualified compensated checkpoint at {goal} V: {status}")
+    return result, trajectory, rows
+
+
+def compensated_control(runner, original, contacts, goal, ports, native):
+    result, trajectory, _ = replay_compensated(runner, original, goal)
     currents = {name: result["terminal_A_per_um"][name] for name in contacts}
     for name, current in currents.items():
         if not math.isclose(current, ports[name]["first_order_A_per_um"], rel_tol=0., abs_tol=1.e-6 * abs(native)):
             raise ValueError(f"Raw compensated {name} current disagrees with the linear response")
     if math.fabs(math.fsum(currents.values())) > 1.e-6 * abs(native) or currents["drain"] * native <= 0.:
         raise ValueError("Unbalanced compensated currents or incorrect drain polarity")
-    return dict(raw_A_per_um=currents, convergence=status, trajectory=trajectory,
+    return dict(raw_A_per_um=currents, convergence=result["convergence"], trajectory=trajectory,
                 rhs_inf_by_block=result["rhs_inf_by_block"],
                 relative_error=(currents["drain"] - native) / abs(native))
 
@@ -320,7 +346,60 @@ def low_current_point(launcher, runner, work, steps, writeback, verify_primal, c
                 selected_contact_sums_A_per_um=report["selected_contact_sums_A_per_um"])
 
 
-def simplemos(launcher, work):
+def full_gate_curve(points, reference):
+    """Match requested biases in a strict ramp, ignoring only intermediate steps."""
+    if not reference or not points:
+        raise ValueError("Missing SimpleMOS curve")
+    scale = max(abs(i) for _, i in reference)
+    records = []
+    previous = -math.inf
+    for point in points:
+        bias = float(point["bias_V"])
+        currents = [float(point[f"contact_{name}_total_A_per_um"])
+                    for name in ("drain", "source", "substrate", "gate")]
+        if (point["bias_contact"] != "gate" or not math.isfinite(bias) or bias <= previous
+                or not all(map(math.isfinite, currents)) or currents[0] <= 0.):
+            raise ValueError(f"Invalid gate sweep or drain polarity at {bias} V")
+        previous = bias
+        imbalance = abs(math.fsum(currents)) / currents[0]
+        if imbalance > 1.e-6:
+            raise ValueError(f"Terminal current imbalance at {bias} V")
+        if records and math.isclose(bias, records[-1]["gate_V"], rel_tol=0., abs_tol=1.e-11):
+            raise ValueError(f"Duplicate gate target near {bias} V")
+        if len(records) == len(reference):
+            raise ValueError("Unexpected point after the last gate target")
+        target, native = reference[len(records)]
+        if math.isclose(bias, target, rel_tol=0., abs_tol=1.e-11):
+            if not math.isfinite(native) or native <= 0.:
+                raise ValueError(f"Invalid reference at {target} V")
+            records.append(dict(gate_V=target, native_A_per_um=native, drain_A_per_um=currents[0],
+                                relative_error=currents[0] / native - 1., imbalance=imbalance))
+        elif bias > target:
+            raise ValueError(f"Skipped gate target {target} V")
+    if len(records) != len(reference):
+        raise ValueError("Incomplete gate sweep")
+    maximum = max(abs(r["drain_A_per_um"] - r["native_A_per_um"]) for r in records) / scale
+    endpoint = abs(records[-1]["relative_error"])
+    if max(maximum, endpoint) > .02:
+        raise ValueError("Compensated SimpleMOS curve exceeds the 2% full-scale or endpoint gate")
+    return dict(points=records, accepted_steps=len(points), max_full_scale_current_error=maximum,
+                endpoint_relative_error=endpoint)
+
+
+def full_gate_control(runner, work, reference):
+    original = work / "simplemos_des_vela/simulation_stage02.json"
+    result, trajectory, rows = replay_compensated(runner, original, 2.5)
+    curve = full_gate_curve(rows, reference)
+    currents = {c: float(rows[-1][f"contact_{c}_total_A_per_um"])
+                for c in ("source", "drain", "gate", "substrate")}
+    if currents != result["terminal_A_per_um"]:
+        raise ValueError("Terminal currents differ from the frozen endpoint")
+    curve.update(trajectory=trajectory, rhs_inf_by_block=result["rhs_inf_by_block"])
+    (work / "compensated_curve.json").write_text(
+        json.dumps(curve, indent=2, allow_nan=False), encoding="utf-8")
+
+
+def simplemos(launcher, work, *, full_bias_runner=None):
     stage_simplemos(work)
     with (work / "reference.csv").open(encoding="ascii", newline="") as stream:
         reference = [(float(row["gate_V"]), float(row["drain_A_per_um"])) for row in csv.DictReader(stream)]
@@ -345,6 +424,10 @@ def simplemos(launcher, work):
     (work / "comparison.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     if max(maximum, endpoint) > 0.02:
         raise ValueError(f"SimpleMOS current error exceeds 2%: {report}")
+    if full_bias_runner:
+        os.environ.update(VELA_LINEAR_SOLVER="umfpack", VELA_LINEAR_THREADS="1",
+                          OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
+        full_gate_control(full_bias_runner, work, reference)
     return report
 
 
@@ -408,6 +491,8 @@ def main():
     parser.add_argument("case", choices=("simplemos", "templates-ldmos"))
     parser.add_argument("--launcher", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--full-bias-runner", type=Path,
+                        help="Replay all SimpleMOS gate targets with strict compensated density Newton")
     parser.add_argument("--low-current-runner", type=Path)
     parser.add_argument("--compensated-control", action="store_true",
                         help="Replay the full density ramp with compensated state and enforce physical closure")
@@ -417,6 +502,8 @@ def main():
     args = parser.parse_args()
     if (args.compensated_control or args.writeback_control or args.verify_primal) and not args.low_current_runner:
         parser.error("Current controls require --low-current-runner")
+    if args.full_bias_runner and (args.case != "simplemos" or args.low_current_runner):
+        parser.error("--full-bias-runner requires a separate SimpleMOS run")
     if args.low_current_runner and args.case != "simplemos":
         parser.error("--low-current-runner requires simplemos")
     output = args.output.resolve()
@@ -427,6 +514,9 @@ def main():
         low_current(args.launcher.resolve(strict=True), args.low_current_runner.resolve(strict=True), work,
                     writeback=args.writeback_control, verify_primal=args.verify_primal,
                     compensated=args.compensated_control)
+        return
+    if args.full_bias_runner:
+        simplemos(args.launcher.resolve(strict=True), work, full_bias_runner=args.full_bias_runner.resolve(strict=True))
         return
     func = simplemos if args.case == "simplemos" else d5
     func(args.launcher.resolve(strict=True), work)

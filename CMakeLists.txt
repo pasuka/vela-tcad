@@ -2841,7 +2841,7 @@ if(VELA_ENABLE_MOS_REFERENCE_CI)
     add_dependencies(sd-sim vela_example_runner)
     add_test(NAME simplemos_idvg_sdevice
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_mos_sdevice_ci.py"
-            simplemos --launcher $<TARGET_FILE:sd-sim>
+            simplemos --launcher $<TARGET_FILE:sd-sim> --full-bias-runner $<TARGET_FILE:vela_example_runner>
             --output "${CMAKE_CURRENT_BINARY_DIR}/mos-sdevice-reports")
     add_test(NAME simplemos_density_current_audit
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_mos_sdevice_ci.py"
