@@ -201,6 +201,69 @@ class FrozenPopulationTests(unittest.TestCase):
             with self.subTest(points=bad), self.assertRaises(ValueError):
                 full_gate_curve(bad, targets)
 
+    def test_replay_policy_separates_absolute_pass_from_failed_closure(self):
+        import sys
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(p.parent), *sys.path]):
+            from validation.assess_density_replay import assess
+
+        solver = dict(state_variables="potential_density", primary_variable_coordinates="unit",
+                      carrier_row_convergence={"mode": "report"},
+                      global_continuity_closure={"mode": "report"})
+        zero = dict(bias_V="0", converged="1", carrier_row_violations="0",
+                    global_continuity_closure_satisfied="1",
+                    global_electron_continuity_closure_qualified="0",
+                    global_hole_continuity_closure_qualified="0")
+        self.assertFalse(assess(solver, [zero])["replay_indicated"])
+        local = dict(zero, bias_V="0.05", carrier_row_violations="1")
+        leak = dict(zero, bias_V="0.1", global_continuity_closure_satisfied="0")
+        result = assess(solver, [zero, local, leak])
+        self.assertEqual(result["first_failure"]["index"], 1)
+        self.assertEqual(result["failed_points"], 2)
+        self.assertEqual(result["absolute_only_passes"], 1)
+        self.assertTrue(assess(solver, [leak])["replay_indicated"])
+        for bad in ([], [dict(zero, converged="0")], [dict(zero, carrier_row_violations="")],
+                    [dict(zero, global_continuity_closure_satisfied="")]):
+            with self.assertRaises(ValueError):
+                assess(solver, bad)
+        with self.assertRaises(ValueError):
+            assess(dict(solver, compensated_population_state=True), [zero])
+
+    def test_replay_stage_requires_ordered_bias_and_matching_contact(self):
+        import csv
+        import json
+        import sys
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(p.parent), *sys.path]):
+            from validation.assess_density_replay import assess_stage
+
+        solver = dict(state_variables="potential_density", primary_variable_coordinates="unit",
+                      carrier_row_convergence={"mode": "report"},
+                      global_continuity_closure={"mode": "report"})
+        point = dict(bias_V=0, bias_contact="anode", converged=1, carrier_row_violations=0,
+                     global_continuity_closure_satisfied=1,
+                     global_electron_continuity_closure_qualified=1,
+                     global_hole_continuity_closure_qualified=1)
+        with tempfile.TemporaryDirectory() as directory:
+            deck = Path(directory) / "stage.json"
+            sweep = dict(start=0., stop=-1., contact="anode")
+            deck.write_text(json.dumps(dict(sweep=sweep, solver=solver, output_csv="iv.csv")))
+
+            def run(biases, contact="anode"):
+                with (deck.parent / "iv.csv").open("w", newline="") as stream:
+                    writer = csv.DictWriter(stream, fieldnames=point.keys())
+                    writer.writeheader()
+                    for v in biases:
+                        writer.writerow(dict(point, bias_V=v, bias_contact=contact))
+                return assess_stage(deck)
+
+            self.assertFalse(run([0., -.25, -1.])["replay_indicated"])
+            for values in ([0., 0., -1.], [0., -.5, -.3, -1.], [0., -.9]):
+                with self.assertRaises(ValueError):
+                    run(values)
+            with self.assertRaises(ValueError):
+                run([0., -1.], "cathode")
+
     def test_continuity_needs_both_physical_checks(self):
         import sys
         from unittest.mock import patch

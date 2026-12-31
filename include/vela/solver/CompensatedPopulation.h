@@ -13,7 +13,8 @@ namespace vela::population {
 // Both Newton paths solve J dx = -F after applying their own column scaling.
 // Reject an invalid tangent before modifying it. In particular, std::max alone
 // can silently discard a NaN when the same row has another finite entry.
-inline bool equilibrateRows(SparseMatrixd& jacobian, const VectorXd& residual, VectorXd& rhs)
+inline bool equilibrateRows(SparseMatrixd& jacobian, const VectorXd& residual, VectorXd& rhs,
+                            VectorXd* retainedScale = nullptr)
 {
     const auto n = jacobian.rows();
     if (!n || jacobian.cols() != n || residual.size() != n || !residual.allFinite())
@@ -31,6 +32,8 @@ inline bool equilibrateRows(SparseMatrixd& jacobian, const VectorXd& residual, V
     for (int col = 0; col < jacobian.outerSize(); ++col)
         for (SparseMatrixd::InnerIterator it(jacobian,col); it; ++it)
             it.valueRef() /= scale[it.row()];
+    if (retainedScale)
+        *retainedScale = std::move(scale);
     return true;
 }
 

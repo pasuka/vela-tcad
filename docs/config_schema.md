@@ -802,7 +802,22 @@ Newton numerical and geometry controls added for explicit validation profiles:
   avalanche generation fixed during linearization. Uniform SRH alone
   is frozen. Regional sources and uniform PhuMob Auger (with or without
   SRH) include the derivatives of the total recombination rate.
-  This path and BVMethods density refinement share
+  For experiments only, set `VELA_COMPENSATED_REUSE_TANGENT=1` to allow
+  a single chord step in the legacy compensated element-box PhuMob path
+  without impact ionization. After an undamped Newton step with maximum
+  scaled correction at most `1e-3`, the solver retains the equilibrated
+  tangent and its row and column scales. It evaluates a fresh physical
+  residual at every trial. Above unit merit the chord must reduce merit
+  by at least 20%, otherwise it must still decrease it. On rejection the
+  solver rebuilds at the accepted state without charging an iteration.
+  This flag neither enables compensation nor changes the convergence
+  thresholds or the BVMethods iteration policy. Profiling records
+  `compensated_population.chord_attempts`, `chord_accepted` and
+  `chord_refresh` under the same prefix when those events occur.
+
+  This path and BVMethods density refinement share physical residual
+  block norms, local checks on constrained equations, global closure on
+  physical contact fluxes with separate carrier contact sets, and
   [row equilibration and compensated updates](../include/vela/solver/CompensatedPopulation.h).
   Both retain the rounding error of the step product and the addition, and
   store a physical potential in volts with low parts for potential, electron

@@ -10,6 +10,7 @@
 #include "vela/simulation/PseudoArclength.h"
 #include <nlohmann/json.hpp>
 #include "vela/solver/CompensatedPopulation.h"
+#include "../src/solver/NewtonInternal.h"
 using namespace vela;
 
 TEST_CASE("Compensated density updates retain sub-ULP steps and product error", "[population][compensated]") {
@@ -35,7 +36,13 @@ TEST_CASE("Compensated row scaling preserves the Newton correction and rejects i
     VectorXd solution(3), rhs;
     solution << 1., -2., 3.;
     const VectorXd residual = -(a*solution);
-    REQUIRE(population::equilibrateRows(a, residual, rhs));
+    const SparseMatrixd original = a;
+    VectorXd rowScale;
+    REQUIRE(population::equilibrateRows(a, residual, rhs, &rowScale));
+    // The same factors must solve a new RHS in the original row units.
+    const VectorXd next = solution.reverse();
+    const VectorXd newResidual = -(original * next);
+    CHECK((a * next + newResidual.cwiseQuotient(rowScale)).lpNorm<Eigen::Infinity>() < 1.e-14);
     CHECK((a*solution-rhs).lpNorm<Eigen::Infinity>() < 1.e-14);
     CHECK(a.coeff(0,2) == -1.);
     // A non-finite off-diagonal must not hide behind a finite row maximum.
@@ -44,6 +51,73 @@ TEST_CASE("Compensated row scaling preserves the Newton correction and rejects i
     a.coeffRef(0,2) = 0.;
     a.coeffRef(1,1) = 0.;
     CHECK_FALSE(population::equilibrateRows(a, residual, rhs));
+}
+
+TEST_CASE("A rejected density chord preserves the accepted residual for a fresh Newton step",
+          "[population][compensated]") {
+    CoupledDDPhysicalDiagnostics accepted;
+    accepted.residual = VectorXd::Constant(3, 10.);
+    Real error = 10.;
+    const auto merit = [](const auto& state) { return state.residual.norm() / std::sqrt(3.); };
+    const auto attempt = [&](bool chord, Real value) {
+        return newton_detail::acceptPopulationTrial(chord, error, accepted, [&] {
+            if (value < 0.)
+                throw std::domain_error("invalid trial population");
+            CoupledDDPhysicalDiagnostics trial;
+            trial.residual = VectorXd::Constant(3, value);
+            return trial;
+        }, merit);
+    };
+    CHECK_FALSE(attempt(true, -1.));
+    CHECK_FALSE(attempt(true, std::numeric_limits<Real>::quiet_NaN()));
+    CHECK_FALSE(attempt(true, 9.));
+    CHECK(error == 10.);
+    CHECK(accepted.residual.isConstant(10.));
+    CHECK_THROWS_AS(attempt(false, -1.), std::domain_error);
+    REQUIRE(attempt(false, 9.));
+    CHECK(accepted.residual.isConstant(9.));
+    REQUIRE(attempt(true, 1.05));
+    REQUIRE(attempt(true, 0.99));
+    CHECK(accepted.residual.isConstant(0.99));
+}
+
+TEST_CASE("Density refinement checks physical flux at separate carrier contacts",
+          "[population][compensated]") {
+    NewtonConfig cfg;
+    cfg.carrierRowConvergence.mode = "enforce";
+    cfg.globalContinuityClosure.mode = "enforce";
+    CoupledDDPhysicalDiagnostics state;
+    state.residual = VectorXd::Zero(6);
+    state.constrainedTerms.resize(2);
+    state.constrainedTerms[0].electronContinuityActive = false;
+    state.constrainedTerms[1].holeContinuityActive = false;
+    state.unconstrainedTerms.resize(2);
+    auto& left = state.unconstrainedTerms[0];
+    auto& right = state.unconstrainedTerms[1];
+    left.electronFlux = right.electronRecombination = 3.;
+    right.holeFlux = left.holeRecombination = 2.;
+    const auto evaluate = [&] {
+        return newton_detail::populationConvergence(state, 2, {0}, {1}, cfg);
+    };
+    const auto balanced = evaluate();
+    CHECK(balanced.carrierRows.satisfied);
+    CHECK(balanced.globalContinuity.satisfied);
+    CHECK(balanced.globalContinuity.electron.contactFlux == 3.);
+    CHECK(balanced.globalContinuity.hole.contactFlux == 2.);
+    right.electronRecombination = 1.;
+    const auto leak = evaluate();
+    CHECK(leak.carrierRows.satisfied);
+    CHECK_FALSE(leak.globalContinuity.electron.satisfied);
+    CHECK(leak.globalContinuity.hole.satisfied);
+    right.electronRecombination = 3.;
+    // Give this row a physical source so the default qualification applies.
+    state.constrainedTerms[1].electronRecombination = 2.;
+    state.constrainedTerms[1].electronFluxAbsSum = 3.;
+    state.constrainedTerms[1].electronResidual = 1.;
+    const auto local = evaluate();
+    CHECK(local.carrierRows.qualifiedRowCount == 1);
+    CHECK_FALSE(local.carrierRows.satisfied);
+    CHECK(local.globalContinuity.satisfied);
 }
 
 TEST_CASE("Compensated solution stores volts and three independent tails", "[population][compensated]") {

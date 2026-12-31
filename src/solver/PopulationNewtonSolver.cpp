@@ -1,4 +1,7 @@
-#include "vela/solver/NewtonSolver.h"
+#include "NewtonInternal.h"
+#include "vela/core/PerformanceProfiler.h"
+#include <cstdlib>
+#include <string_view>
 #include "vela/solver/LinearSolver.h"
 #include "vela/solver/CompensatedPopulation.h"
 #include "vela/numerics/ExpansionProductSum.h"
@@ -366,27 +369,25 @@ NewtonResult NewtonSolver::solveCompensatedPopulation(const DDSolution& initial)
         }
         return error;
     };
-    // Assemble the frozen PhuMob tangent while the live cell mobilities are
-    // available. Each line-search trial overwrites the matrix after the solve;
-    // only the tangent of the accepted state reaches the next linear solve.
+    // A small undamped update may keep one tangent for a chord step.
+    // Its row and density scales must stay bound to that same state.
     const bool jointAssembly = cfg_.mobility.edgeAveraging == "element_box_phumob" &&
         cfg_.impactIonization.model == "none";
+    const char* reuseSetting = std::getenv("VELA_COMPENSATED_REUSE_TANGENT");
+    const bool allowReuse = jointAssembly && reuseSetting && std::string_view(reuseSetting) == "1";
+    bool reuse = false;
+    VectorXd rowScale, densityScale;
     SparseMatrixd jacobian;
-    const auto evaluate = [&](const VectorXd& x, const VectorXd& tails) {
+    const auto evaluate = [&](const VectorXd& x, const VectorXd& tails, bool keep = false) {
         return assembler->compensatedPopulationDiagnostics(
             x.head(count), x.segment(count,count), x.tail(count), tails, boundary, true,
-            jointAssembly ? &jacobian : nullptr);
-    };
-    const auto blockInfo = [&](const VectorXd& residual) {
-        const auto blocks = ResidualNorm::computeBlocks(residual,count);
-        return NewtonBlockResidualInfo{blocks.psi,blocks.phin,blocks.phip,blocks.combined};
+            jointAssembly && !keep ? &jacobian : nullptr);
     };
     const auto gates = [&](const CoupledDDPhysicalDiagnostics& physical, NewtonResult& result) {
-        result.finalBlockNorms = blockInfo(physical.residual);
-        result.finalCarrierRowConvergence = evaluateCarrierRowConvergence(
-            physical.constrainedTerms,cfg_.carrierRowConvergence);
-        result.finalGlobalContinuityClosure = evaluateGlobalContinuityClosure(
-            physical.unconstrainedTerms,contacts,contacts,cfg_.globalContinuityClosure);
+        auto checks = newton_detail::populationConvergence(physical, count, contacts, contacts, cfg_);
+        result.finalBlockNorms = checks.blockNorms;
+        result.finalCarrierRowConvergence = std::move(checks.carrierRows);
+        result.finalGlobalContinuityClosure = checks.globalContinuity;
         const auto& block = cfg_.blockAbsoluteConvergence;
         return (!result.finalCarrierRowConvergence.enforced || result.finalCarrierRowConvergence.satisfied) &&
                (!result.finalGlobalContinuityClosure.enforced || result.finalGlobalContinuityClosure.satisfied) &&
@@ -402,14 +403,14 @@ NewtonResult NewtonSolver::solveCompensatedPopulation(const DDSolution& initial)
     Real currentMerit = merit(physical);
     result.initialResidualNorm = currentMerit;
     result.failureDiagnostics.failureReason = "compensated population Newton iteration budget exhausted";
-    for (int iteration = 0; iteration <= cfg_.maxIter; ++iteration) {
+    while (result.iters <= cfg_.maxIter) {
         if (currentMerit <= 1. && gates(physical,result)) {
             result.converged = true;
             result.convergenceReason = "compensated_population_residual";
             result.failureDiagnostics.failureReason.clear();
             break;
         }
-        if (iteration == cfg_.maxIter)
+        if (result.iters == cfg_.maxIter)
             break;
 
         // Separate transport corrections omit the already evaluated avalanche source.
@@ -417,28 +418,44 @@ NewtonResult NewtonSolver::solveCompensatedPopulation(const DDSolution& initial)
             assembler->compensatedPopulationDiagnostics(state.head(count), state.segment(count,count),
                 state.tail(count), low, boundary, false, &jacobian);
         VectorXd rhs;
-        if (!population::equilibrateRows(jacobian, physical.residual, rhs)) {
+        if (reuse) {
+            incrementPerformanceCounter("compensated_population.chord_attempts");
+            rhs = -physical.residual.cwiseQuotient(rowScale);
+        } else if (!population::equilibrateRows(jacobian, physical.residual, rhs,
+                                                allowReuse ? &rowScale : nullptr)) {
             result.failureDiagnostics.failureReason = "invalid compensated population Jacobian row";
             break;
         }
         for (int row : prescribed) rhs[row] = 0.;
         VectorXd delta;
         try {
-            delta = linear.solve(jacobian,rhs,prescribed);
+            if (!reuse || rhs.allFinite())
+                delta = linear.solve(jacobian,rhs,prescribed);
         } catch (const std::runtime_error& error) {
-            result.failureDiagnostics.failureReason = error.what();
-            break;
+            if (!reuse) {
+                result.failureDiagnostics.failureReason = error.what();
+                break;
+            }
         }
-        delta.head(count) *= scaling.V0;
-        delta.tail(2*count).array() *= state.tail(2*count).array();
-        if (!delta.allFinite()) {
+        const bool small = allowReuse && !reuse && delta.lpNorm<Eigen::Infinity>() <= 1.e-3;
+        if (small)
+            densityScale = state.tail(2*count);
+        if (delta.size()) {
+            delta.head(count) *= scaling.V0;
+            if (reuse)
+                delta.tail(2*count).array() *= densityScale.array();
+            else
+                delta.tail(2*count).array() *= state.tail(2*count).array();
+        }
+        if (!reuse && !delta.allFinite()) {
             result.failureDiagnostics.failureReason = "nonfinite compensated population correction";
             break;
         }
 
         bool accepted = false;
         Real alpha = cfg_.dampingFactor;
-        for (int attempt = 1; attempt <= 20; ++attempt, alpha *= 0.5) {
+        const int attempts = reuse ? (delta.size() && delta.allFinite() ? 1 : 0) : 20;
+        for (int attempt = 1; attempt <= attempts; ++attempt, alpha *= 0.5) {
             VectorXd trial(state.size()), trialLow(state.size());
             for (Eigen::Index i = 0; i < state.size(); ++i) {
                 const auto value = population::correctedCoordinate(state[i], low[i], delta[i], alpha);
@@ -447,20 +464,21 @@ NewtonResult NewtonSolver::solveCompensatedPopulation(const DDSolution& initial)
             }
             if (!positiveCarriers(trial, trialLow))
                 continue;
-            auto candidate = evaluate(trial,trialLow);
-            const Real candidateMerit = merit(candidate);
-            if (candidateMerit >= currentMerit)
+            const bool keep = small && alpha == 1.;
+            if (!newton_detail::acceptPopulationTrial(reuse, currentMerit, physical,
+                    [&] { return evaluate(trial, trialLow, keep); }, merit))
                 continue;
             state.swap(trial);
             low.swap(trialLow);
-            physical = std::move(candidate);
-            currentMerit = candidateMerit;
-            result.iters = iteration+1;
+            if (reuse)
+                incrementPerformanceCounter("compensated_population.chord_accepted");
+            ++result.iters;
             NewtonIterationInfo info;
             info.iter = result.iters;
-            info.event = "compensated_population";
+            info.event = reuse ? "compensated_population_chord" : "compensated_population";
+            reuse = keep;
             info.residualNorm = currentMerit;
-            info.blockResiduals = blockInfo(physical.residual);
+            info.blockResiduals = newton_detail::blockResidualInfo(physical.residual, count);
             info.dampingFactor = alpha;
             info.lineSearchAttempts = attempt;
             info.lineSearchAccepted = true;
@@ -469,6 +487,15 @@ NewtonResult NewtonSolver::solveCompensatedPopulation(const DDSolution& initial)
                 result.history.push_back(info);
             accepted = true;
             break;
+        }
+        if (!accepted && reuse) {
+            // A rejected chord must neither consume the iteration budget nor
+            // leave its trial tangent associated with the last accepted state.
+            reuse = false;
+            incrementPerformanceCounter("compensated_population.chord_refresh");
+            physical = evaluate(state, low);
+            currentMerit = merit(physical);
+            continue;
         }
         if (!accepted) {
             result.failureDiagnostics.failureReason = "compensated population line search rejected correction";

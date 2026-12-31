@@ -1194,6 +1194,23 @@ reference drain magnitude, with the same budget on the signed sum. This
 checks the response independently of the reference table's low-current
 precision. The endpoint report keeps the signed error against that table.
 
+To assess an ordinary Unit potential-density stage offline, enable both
+`carrier_row_convergence` and `global_continuity_closure` in report or
+enforce mode. Preserve the output CSV alongside its generated deck.
+
+```bash
+python scripts/validation/assess_density_replay.py path/to/simulation_stage02.json
+```
+
+The CSV must follow one monotone voltage ramp on the specified contact,
+including both endpoints. For a fixed bias, supply one point.
+The tool flags a replay on the first failed local or global check and
+counts all failures. A pass below the source floor is recorded separately
+and does not demonstrate relative closure. A flag is evidence for trying
+a supported compensated run from initialization. The tool never modifies
+a checkpoint or replaces ordinary results. A clean stage says nothing
+about other stages, model support or current accuracy against a reference.
+
 The runner accepts a new path in `density_flux_output_csv` for a density
 `newton_carrier_term_probe`. The legacy SG path emits one contribution per mesh edge
 and carrier with a blank cell field. The BVMethods path emits one

@@ -144,7 +144,11 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
         hp[node] = low[2 * count + node] / p[node];
     }
 
-    if (surfaceMobilityEnabled_) {
+    if (surfaceMobilityEnabled_ && elementPhuMob) {
+        // Element Lombardi evaluates the live field from compensated cell drops.
+        // Only the static distances and normals are needed from the surface model.
+        detail::prepareSurfaceMobilityGeometry(mobilityConfig_, mesh_, edgeCells_, &cellMaterials_);
+    } else if (surfaceMobilityEnabled_) {
         detail::updateSurfaceMobilityCellGeometry(
             mobilityConfig_, mesh_, edgeCells_, psi,
             mobilityConfig_.surface.coordinateFieldFactor, &cellMaterials_);
@@ -277,24 +281,28 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
             live.phin = &drive;
             live.phip = &drive;
         }
-        for (auto carrier : {CarrierType::Electron, CarrierType::Hole}) {
-            const bool electron = carrier == CarrierType::Electron;
-            auto& table = cells.values[electron ? 0 : 1];
-            table.resize(mesh_.numCells());
-            detail::PhuMobNodeTable samples;
-            samples.resize(count, mobilityConfig_, false);
-            for (Index id = 0; id < mesh_.numCells(); ++id) {
-                if (!detail::isTransportMaterial(cellMaterials_[id]))
-                    continue;
-                const auto& nodes = mesh_.getCell(id).node_ids;
-                const Index anchor = nodes.front();
-                for (const Index node : nodes) {
-                    potential[node] = static_cast<Real>(drop(anchor, node));
-                    if (elementDrive)
-                        drive[node] = static_cast<Real>(qfDrop(electron, anchor, node));
+        std::array<detail::PhuMobNodeTable, 2> samples;
+        for (int k = 0; k < 2; ++k) {
+            cells.values[k].resize(mesh_.numCells());
+            samples[k].resize(count, mobilityConfig_, false);
+        }
+        for (Index id = 0; id < mesh_.numCells(); ++id) {
+            if (!detail::isTransportMaterial(cellMaterials_[id]))
+                continue;
+            const auto& nodes = mesh_.getCell(id).node_ids;
+            const Index anchor = nodes.front();
+            for (const Index node : nodes)
+                potential[node] = static_cast<Real>(drop(anchor, node));
+            for (int k = 0; k < 2; ++k) {
+                if (elementDrive) {
+                    drive[anchor] = 0.;
+                    for (const Index node : nodes)
+                        if (node != anchor)
+                            drive[node] = static_cast<Real>(qfDrop(k == 0, anchor, node));
                 }
-                table[id] = detail::elementBoxCellMobility(mesh_, doping_, *mobility_,
-                    cellMaterials_[id], id, carrier, &mobilityConfig_, &live, &potential, nullptr, &samples);
+                const auto carrier = k == 0 ? CarrierType::Electron : CarrierType::Hole;
+                cells.values[k][id] = detail::elementBoxCellMobility(mesh_, doping_, *mobility_,
+                    cellMaterials_[id], id, carrier, &mobilityConfig_, &live, &potential, nullptr, &samples[k]);
             }
         }
     }
@@ -311,10 +319,17 @@ CoupledDDPhysicalDiagnostics CoupledDDAssembler::compensatedPopulationDiagnostic
     const Real continuityScale = continuityResidualScale();
     const Real poissonScale = scaling_.permittivityReference_F_per_m * scaling_.V0;
     std::vector<Eigen::Triplet<Real>> jacobian;
-    if (transportJacobian)
+    std::vector<unsigned char> prescribed;
+    if (transportJacobian) {
         jacobian.reserve(20 * mesh_.numEdges() + 5 * count);
+        prescribed.resize(3 * count);
+        for (const auto& entry : bcs.psi)
+            prescribed.at(entry.first) = 1;
+        for (const auto& entry : bcs.ohmicPopulation)
+            prescribed.at(count + entry.first) = prescribed.at(2 * count + entry.first) = 1;
+    }
     const auto add = [&](int row, int column, Real value) {
-        if (row < count ? !bcs.psi.contains(row) : !bcs.ohmicPopulation.contains(row % count))
+        if (!prescribed[row])
             jacobian.emplace_back(row,column,value);
     };
     const auto scatter = [&](int i, int j, int column, Real value) {

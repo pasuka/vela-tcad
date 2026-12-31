@@ -503,10 +503,7 @@ DDSolution NewtonSolver::refineBvDensity(
         if (!physical.residual.allFinite())
             throw std::runtime_error("Nonfinite BVMethods refinement residual");
         norm=physical.residual.lpNorm<Eigen::Infinity>();
-        checks.blockNorms=blockResidualInfo(physical.residual,n);
-        checks.carrierRows=evaluateCarrierRowConvergence(physical.constrainedTerms,cfg_.carrierRowConvergence);
-        checks.globalContinuity=evaluateGlobalContinuityClosure(
-            physical.unconstrainedTerms,electrons,holes,cfg_.globalContinuityClosure);
+        checks = populationConvergence(physical, n, electrons, holes, cfg_);
         if ((checks.carrierRows.satisfied && checks.globalContinuity.satisfied) || iterations==6) {
             auto result=makeSolution(*assembler,x,0);
             population::storePhysicalState(result,psi,std::move(low));

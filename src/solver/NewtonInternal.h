@@ -5,6 +5,9 @@
 #include "vela/solver/NewtonSolver.h"
 #include "vela/numerics/ResidualNorm.h"
 #include "vela/solver/LinearSolver.h"
+#include <cmath>
+#include <stdexcept>
+#include <utility>
 
 namespace vela::newton_detail {
 
@@ -37,6 +40,43 @@ ResidualBlockNormValue residualScalesFromConfig(
     const ResidualBlockNormValue& initialBlocks);
 
 NewtonBlockResidualInfo blockResidualInfo(const VectorXd& residual, Index nodeCount);
+
+// A chord is speculative. Only publish the new diagnostics on acceptance,
+// so the caller can rebuild the tangent at the last accepted state.
+template<class Evaluate, class Merit>
+bool acceptPopulationTrial(bool chord, Real& currentMerit, CoupledDDPhysicalDiagnostics& current,
+                           Evaluate evaluate, Merit merit)
+{
+    CoupledDDPhysicalDiagnostics candidate;
+    try {
+        candidate = evaluate();
+    } catch (const std::domain_error&) {
+        if (chord)
+            return false;
+        throw;
+    }
+    const Real next = merit(candidate);
+    if (!std::isfinite(next) || next >= currentMerit ||
+        (chord && next > 1. && next > .8 * currentMerit))
+        return false;
+    current = std::move(candidate);
+    currentMerit = next;
+    return true;
+}
+
+// Dirichlet rows are excluded from the local balance, but their original
+// transport flux is needed for the global continuity check. BV contacts can
+// prescribe a different set of nodes for each carrier.
+inline NewtonStateConvergenceEvaluation populationConvergence(
+    const CoupledDDPhysicalDiagnostics& physical, Index nodes,
+    const std::vector<Index>& electronContacts, const std::vector<Index>& holeContacts,
+    const NewtonConfig& config)
+{
+    return {blockResidualInfo(physical.residual, nodes),
+            evaluateCarrierRowConvergence(physical.constrainedTerms, config.carrierRowConvergence),
+            evaluateGlobalContinuityClosure(physical.unconstrainedTerms, electronContacts,
+                                            holeContacts, config.globalContinuityClosure)};
+}
 
 CoupledDDBoundaryConditions naturalCarrierBoundaries(const CoupledDDBoundaryConditions& bcs);
 
