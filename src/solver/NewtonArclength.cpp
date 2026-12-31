@@ -2,6 +2,7 @@
 #include "vela/equation/BvMethodsCoupledRuntime.h"
 #include "vela/solver/LinearSolver.h"
 #include "vela/numerics/ExpansionProductSum.h"
+#include "vela/solver/CompensatedPopulation.h"
 #include "vela/numerics/WeightedSparseRows.h"
 #include "vela/equation/SplitDDRuntime.h"
 #include "vela/numerics/SplitContactVoltage.h"
@@ -498,35 +499,21 @@ DDSolution NewtonSolver::refineBvDensity(
             physical.unconstrainedTerms,electrons,holes,cfg_.globalContinuityClosure);
         if ((checks.carrierRows.satisfied && checks.globalContinuity.satisfied) || iterations==6) {
             auto result=makeSolution(*assembler,x,0);
-            result.populationPsi.resize(0);
-            result.populationPotentialScale_V=0.;
-            result.psi=psi;
-            result.populationLow=low;
+            population::storePhysicalState(result,psi,std::move(low));
             return result;
         }
         VectorXd columns=VectorXd::Ones(3*n);
         for (int i=n;i<3*n;++i) if(x[i]>0.)columns[i]=x[i];
         auto matrix=runtime.jacobian(x,bc,protectedStep && cfg_.populationDerivativeRecovery=="after_protection",&columns);
         protectedStep=false;
-        VectorXd rowMax=VectorXd::Zero(3*n);
-        for (int col=0;col<matrix.outerSize();++col)
-            for (SparseMatrixd::InnerIterator it(matrix,col);it;++it)
-                rowMax[it.row()]=std::max(rowMax[it.row()],std::abs(it.value()));
-        if (!rowMax.allFinite() || (rowMax.array()<=0.).any())
+        VectorXd rhs;
+        if (!population::equilibrateRows(matrix,physical.residual,rhs))
             throw std::runtime_error("Invalid BVMethods refinement tangent");
-        for (int col=0;col<matrix.outerSize();++col)
-            for (SparseMatrixd::InnerIterator it(matrix,col);it;++it)
-                it.valueRef()/=rowMax[it.row()];
-        const VectorXd step=linear.solve(matrix,-physical.residual.cwiseQuotient(rowMax));
+        const VectorXd step=linear.solve(matrix,rhs);
         if (!step.allFinite()) throw std::runtime_error("Nonfinite density refinement step");
         for (int i=0;i<3*n;++i) {
-            experimental::ExpansionProductSum sum;
-            sum.add(i<n ? psi[i] : x[i]);
-            sum.add(low[i]);
-            sum.addProduct(step[i],i<n ? vt : columns[i]);
-            const auto value=sum.parts();
-            if (!std::isfinite(value.high) || !std::isfinite(value.low))
-                throw std::runtime_error("Nonfinite BVMethods refinement candidate");
+            const auto value=population::correctedCoordinate(
+                i<n ? psi[i] : x[i],low[i],step[i],i<n ? vt : columns[i]);
             if(i<n) {
                 psi[i]=value.high;
                 x[i]=psi[i]/vt;

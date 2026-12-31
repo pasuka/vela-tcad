@@ -1,5 +1,6 @@
 #include "vela/solver/NewtonSolver.h"
 #include "vela/solver/LinearSolver.h"
+#include "vela/solver/CompensatedPopulation.h"
 #include "vela/numerics/ExpansionProductSum.h"
 #include "vela/numerics/SplitCoordinate.h"
 #include "vela/core/PhysicalConstants.h"
@@ -283,7 +284,7 @@ NewtonResult NewtonSolver::solveCompensatedPopulation(const DDSolution& initial)
     const int count = mesh_.numNodes();
     if (initial.psi.size() != count || initial.n.size() != count || initial.p.size() != count ||
         !initial.psi.allFinite() || !initial.n.allFinite() || !initial.p.allFinite() ||
-        (initial.populationLow.size() && initial.populationLow.size() != 3*count))
+        (initial.populationLow.size() && (initial.populationLow.size() != 3*count || !initial.populationLow.allFinite())))
         throw std::invalid_argument("Invalid compensated population initial state");
 
     VectorXd state(3*count);
@@ -410,18 +411,11 @@ NewtonResult NewtonSolver::solveCompensatedPopulation(const DDSolution& initial)
         SparseMatrixd jacobian;
         assembler->compensatedPopulationDiagnostics(state.head(count), state.segment(count,count),
             state.tail(count), low, boundary, false, &jacobian);
-        VectorXd rowMax = VectorXd::Zero(state.size());
-        for (int column = 0; column < jacobian.outerSize(); ++column)
-            for (SparseMatrixd::InnerIterator it(jacobian,column); it; ++it)
-                rowMax[it.row()] = std::max(rowMax[it.row()],std::abs(it.value()));
-        if ((rowMax.array() <= 0.).any() || !rowMax.allFinite()) {
+        VectorXd rhs;
+        if (!population::equilibrateRows(jacobian, physical.residual, rhs)) {
             result.failureDiagnostics.failureReason = "invalid compensated population Jacobian row";
             break;
         }
-        for (int column = 0; column < jacobian.outerSize(); ++column)
-            for (SparseMatrixd::InnerIterator it(jacobian,column); it; ++it)
-                it.valueRef() /= rowMax[it.row()];
-        VectorXd rhs = -physical.residual.cwiseQuotient(rowMax);
         for (int row : prescribed) rhs[row] = 0.;
         VectorXd delta;
         try {
@@ -442,11 +436,7 @@ NewtonResult NewtonSolver::solveCompensatedPopulation(const DDSolution& initial)
         for (int attempt = 1; attempt <= 20; ++attempt, alpha *= 0.5) {
             VectorXd trial(state.size()), trialLow(state.size());
             for (Eigen::Index i = 0; i < state.size(); ++i) {
-                experimental::ExpansionProductSum sum;
-                sum.add(state[i]);
-                sum.add(low[i]);
-                sum.add(alpha*delta[i]);
-                const auto value = sum.parts();
+                const auto value = population::correctedCoordinate(state[i], low[i], delta[i], alpha);
                 trial[i] = value.high;
                 trialLow[i] = value.low;
             }
@@ -484,10 +474,7 @@ NewtonResult NewtonSolver::solveCompensatedPopulation(const DDSolution& initial)
     result.finalResidualNorm = currentMerit;
     result.solution = makeSolution(*assembler,assembler->packPopulation(
         state.head(count),state.segment(count,count),state.tail(count)),result.iters);
-    result.solution.psi = state.head(count);
-    result.solution.populationPsi.resize(0);
-    result.solution.populationPotentialScale_V = 0.;
-    result.solution.populationLow = std::move(low);
+    population::storePhysicalState(result.solution, state.head(count), std::move(low));
     result.solution.converged = result.converged;
     return result;
 }

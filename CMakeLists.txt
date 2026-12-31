@@ -2815,6 +2815,13 @@ if(VELA_ENABLE_ISOTHERMAL_CI)
         set_tests_properties(isothermal_${_thermal_case}_sdevice PROPERTIES LABELS "isothermal;sdevice" TIMEOUT 3600)
         vela_set_windows_msys2_test_path(isothermal_${_thermal_case}_sdevice)
     endforeach()
+    add_test(NAME isothermal_pn_compensated_mesh_sweep
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/regression/isothermal_devices.py"
+            pn --pn-mesh-sweep --launcher $<TARGET_FILE:sd-sim>
+            --output "${CMAKE_CURRENT_BINARY_DIR}/isothermal-pn-mesh")
+    set_tests_properties(isothermal_pn_compensated_mesh_sweep PROPERTIES
+        LABELS "isothermal;sdevice" TIMEOUT 600)
+    vela_set_windows_msys2_test_path(isothermal_pn_compensated_mesh_sweep)
 endif()
 
 option(VELA_ENABLE_MOS_REFERENCE_CI "Register SimpleMOS Id-Vg and Templates LDMOS D5 Id-Vd sd-sim regressions" OFF)

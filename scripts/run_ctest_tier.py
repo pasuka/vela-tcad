@@ -31,6 +31,7 @@ REQUIRED = {
           for direction in ("forward", "reverse")),
         *(f"reference_u2022_transportmodels_{model}{sweep}"
           for model in ("", "dg_") for sweep in ("idvg", "idvd")),
+        "isothermal_pn_compensated_mesh_sweep",
         *(f"isothermal_{device}_sdevice" for device in ("pn", "bjt", "mos")),
     },
     "full": {

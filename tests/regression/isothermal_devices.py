@@ -19,11 +19,11 @@ from vela_sdevice.plt import read_plt_document
 from validation.capture_density_baseline import capture
 
 
-def stage(work, case, temperature):
+def stage(work, case, temperature, *, intervals=40, pn_goal=0.2):
     physics = f"Physics {{ Temperature={temperature} Recombination(SRH(TempDependence) Auger) }}"
     if case == "pn":
-        nonlinear_junction(work)
-        grid, terminal, goal = "mesh", "anode", 0.2
+        nonlinear_junction(work, intervals=intervals)
+        grid, terminal, goal = "mesh", "anode", pn_goal
         contacts = ["anode", "cathode"]
         # Exercise a regional parameter on each side of the PN junction.
         (work / "models.par").write_text('''Region = "left" {
@@ -101,10 +101,10 @@ def check_checkpoint(runner, folder, final_index, case):
         raise ValueError(f"Unexpected cross-stage probe result: {result.stdout}")
 
 
-def run(launcher, root, case, temp):
+def run(launcher, root, case, temp, *, intervals=40, pn_goal=0.2):
     work = Path(tempfile.mkdtemp(dir=root, prefix=f"{case}-{temp}-"))
     print(work, flush=True)
-    terminal, goal, contacts = stage(work, case, temp)
+    terminal, goal, contacts = stage(work, case, temp, intervals=intervals, pn_goal=pn_goal)
     if case in ("pn", "bjt"):
         # Keep CMD/PAR physics and the existing continuity gates. The legacy
         # operator otherwise inherits contact QF references on warm starts.
@@ -135,6 +135,10 @@ def run(launcher, root, case, temp):
     def read(name):
         return json.loads((output / name).read_text(encoding="utf-8"))
 
+    if case == "pn":
+        mesh = read("mesh.json")
+        if len(mesh["nodes"]) != 2*(intervals+1) or len(mesh["triangles"]) != 2*intervals:
+            raise ValueError("Unexpected PN mesh dimensions")
     stages = read("run_manifest.json")["stages"]
     if not stages or not all(s["runner_exit_code"] == 0 and s["goal_reached"] for s in stages):
         raise ValueError("Incomplete solve")
@@ -208,8 +212,33 @@ def main():
     parser.add_argument("case", choices=["pn", "bjt", "mos"])
     parser.add_argument("--launcher", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--pn-mesh-sweep", action="store_true",
+                        help="Check compensated PN current on five meshes in both bias directions")
     args = parser.parse_args()
+    if args.pn_mesh_sweep and args.case != "pn":
+        parser.error("--pn-mesh-sweep requires pn")
     args.output.mkdir(parents=True, exist_ok=True)
+    if args.pn_mesh_sweep:
+        results = []
+        for intervals in (20, 40, 80, 160, 320):
+            currents = []
+            for goal in (-0.2, 0.01, 0.2):
+                row = run(args.launcher.resolve(), args.output, "pn", 300,
+                          intervals=intervals, pn_goal=goal)
+                results.append(dict(row, intervals=intervals))
+                currents.append(row["current_A_per_um"])
+            reverse, small, forward = currents
+            if not reverse < 0 < small < forward:
+                raise ValueError(f"Unexpected PN polarity or current ordering at {intervals} intervals")
+        (args.output / "pn_mesh_sweep.json").write_text(json.dumps(results, indent=2))
+        # Refinement need not be monotone. Compare the finest pair against
+        # the coarsest at the same bias, without imposing a convergence order.
+        for goal in (-0.2, 0.01, 0.2):
+            values = [r["current_A_per_um"] for r in results if r["bias_V"] == goal]
+            if len(values) != 5 or abs(values[-1]-values[-2]) >= abs(values[1]-values[0]):
+                raise ValueError(f"PN mesh refinement did not reduce the current gap at {goal} V: {values}")
+        print(results)
+        return
     results = [run(args.launcher.resolve(), args.output, args.case, t) for t in (250, 300, 350, 400)]
     if not all(x["ni_cm3"] < y["ni_cm3"] for x, y in zip(results, results[1:])):
         raise ValueError("Intrinsic concentration must increase with temperature")

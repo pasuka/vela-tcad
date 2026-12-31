@@ -1010,6 +1010,17 @@ end of the forward sweep. Agreement with external curves at other
 temperatures is outside these tests. See `isothermal-reports` for the
 emitted CMD files, logs and current summaries in A/um.
 
+Run `ctest --test-dir <build> -R '^isothermal_pn_compensated_mesh_sweep$' --no-tests=error --output-on-failure`
+for the additional standard-tier PN check. It uses the same two-region
+junction at 300 K with 20, 40, 80, 160 and 320 lateral intervals and
+separate ramps to -0.2, 0.01 and 0.2 V. Each run checks the mesh dimensions,
+compensated convergence and terminal balance. The final currents must have
+the expected polarity and ordering. At each bias the current difference
+between the two finest meshes must be smaller than between the two coarsest.
+This checks a refinement trend without assuming monotone convergence or
+establishing a continuum reference. See `isothermal-pn-mesh/pn_mesh_sweep.json`
+for the currents in A/um and terminal imbalance.
+
 ### Frozen density systems
 
 Use a completed single-voltage stage and its unmodified mesh, material,

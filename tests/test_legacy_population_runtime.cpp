@@ -9,7 +9,61 @@
 #include "vela/core/PhysicalConstants.h"
 #include "vela/simulation/PseudoArclength.h"
 #include <nlohmann/json.hpp>
+#include "vela/solver/CompensatedPopulation.h"
 using namespace vela;
+
+TEST_CASE("Compensated density updates retain sub-ULP steps and product error", "[population][compensated]") {
+    // The rounded product is exactly 1. Its exact difference from 1 is -2^-54.
+    const double eps = std::ldexp(1., -27);
+    const auto cancelled = population::correctedCoordinate(-1., 0., 1. + eps, 1. - eps);
+    CHECK(cancelled.high + cancelled.low == -eps*eps);
+    for (double value : {0.5, 1.e-20, 1.e20}) {
+        const double ulp = std::nextafter(value, INFINITY) - value;
+        experimental::ExpansionCoefficient x{value, 0.};
+        for (int i=0; i<8; ++i)
+            x = population::correctedCoordinate(x.high, x.low, ulp, 0.125);
+        CHECK(x.high == std::nextafter(value, INFINITY));
+        CHECK(x.low == 0.);
+    }
+}
+
+TEST_CASE("Compensated row scaling preserves the Newton correction and rejects invalid rows",
+          "[population][compensated]") {
+    SparseMatrixd a(3,3);
+    a.insert(0,0)=1.e-30; a.insert(0,2)=-2.e-30;
+    a.insert(1,1)=1.e25; a.insert(2,2)=0.5;
+    VectorXd solution(3), rhs;
+    solution << 1., -2., 3.;
+    const VectorXd residual = -(a*solution);
+    REQUIRE(population::equilibrateRows(a, residual, rhs));
+    CHECK((a*solution-rhs).lpNorm<Eigen::Infinity>() < 1.e-14);
+    CHECK(a.coeff(0,2) == -1.);
+    // A non-finite off-diagonal must not hide behind a finite row maximum.
+    a.coeffRef(0,2) = std::numeric_limits<double>::quiet_NaN();
+    CHECK_FALSE(population::equilibrateRows(a, residual, rhs));
+    a.coeffRef(0,2) = 0.;
+    a.coeffRef(1,1) = 0.;
+    CHECK_FALSE(population::equilibrateRows(a, residual, rhs));
+}
+
+TEST_CASE("Compensated solution stores volts and three independent tails", "[population][compensated]") {
+    DDSolution state;
+    state.stateVariables = "potential_density";
+    state.n = state.p = VectorXd::Ones(2);
+    state.populationPsi = VectorXd::Ones(2);
+    state.populationPotentialScale_V = 0.025;
+    const VectorXd psi = VectorXd::Constant(2, 0.025);
+    VectorXd tails = VectorXd::LinSpaced(6, 1.e-22, 6.e-22);
+    population::storePhysicalState(state, psi, tails);
+    CHECK(state.psi == psi);
+    CHECK(state.populationPsi.size() == 0);
+    CHECK(state.populationPotentialScale_V == 0.);
+    CHECK(state.populationLow == tails);
+    CHECK_THROWS_AS(population::storePhysicalState(state, psi, VectorXd::Zero(4)), std::invalid_argument);
+    tails[4] = INFINITY;
+    CHECK_THROWS_AS(population::storePhysicalState(state, psi, tails), std::invalid_argument);
+}
+
 
 TEST_CASE("Boltzmann writeback preserves common potential equilibrium and protection ownership", "[legacy_population][writeback]") {
     const double vt=.025852,psi=10.,n=1e20,p=1e10;

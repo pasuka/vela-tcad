@@ -789,6 +789,12 @@ Newton numerical and geometry controls added for explicit validation profiles:
   of 16 machine epsilons times the sum of absolute flux and source terms.
   In the Boltzmann path, the SG/Poisson correction holds mobility, SRH
   recombination and avalanche generation fixed during linearization.
+  This path and BVMethods density refinement share
+  [row equilibration and compensated updates](../include/vela/solver/CompensatedPopulation.h).
+  Both retain the rounding error of the step product and the addition, and
+  store a physical potential in volts with low parts for potential, electron
+  density and hole density. Each solver retains its own step limits, model
+  restrictions and convergence tests.
   HDF5 checkpoints store the three low components as one bundle. It is
   supported for voltage-controlled sweeps. Terminal totals use the compensated
   transport fluxes. Spatial fields in VTU retain the usual binary64 output
