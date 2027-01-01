@@ -55,6 +55,10 @@ def main():
     names = [c["name"] for c in deck["contacts"]]
     fields = ["bias_V", "converged", "current_contact", "current_total_A_per_um", "current_electron_A_per_um", "current_hole_A_per_um"]
     fields += [f"contact_{name}_{carrier}_A_per_um" for name in names for carrier in ("electron", "hole", "total")]
+    if mode.startswith("density_"):
+        fields += ["failure_reason", "iterations", "carrier_row_violations", "global_continuity_closure_satisfied",
+                   "final_psi_residual_norm", "final_electron_continuity_residual_norm",
+                   "final_hole_continuity_residual_norm"]
     with Path(deck["output_csv"]).open("w", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
@@ -70,6 +74,18 @@ def main():
                 current = bias * 1e-7 * (1 if n == 0 else -1)
                 row.update({f"contact_{name}_electron_A_per_um": current,
                             f"contact_{name}_hole_A_per_um": 0, f"contact_{name}_total_A_per_um": current})
+            if mode.startswith("density_"):
+                fail = (mode == "density_late" and index == 1 and point == 1
+                        and not deck["solver"].get("compensated_population_state"))
+                row.update(carrier_row_violations=int(fail), global_continuity_closure_satisfied=1,
+                           final_psi_residual_norm=0, final_electron_continuity_residual_norm=int(fail),
+                           final_hole_continuity_residual_norm=0)
+                if (index == 1 and point == 1 and mode in ("density_stall", "density_repeat", "density_io")
+                        and (mode == "density_repeat" or not deck["solver"].get("compensated_population_state"))):
+                    reason = ("output file unavailable" if mode == "density_io"
+                              else "coupled line search rejected update; best_trial_merit=12")
+                    writer.writerow(dict(row, converged=0, iterations=3, failure_reason=reason))
+                    return 1
             writer.writerow(row); stream.flush()
             metadata = {**sweep["vtk_field_data"], "Bias_V": bias, "PointIndex": point, "t": t,
                         "GoalReached": int(t == 1 or start == goal), "goal_reached": int(t == 1 or start == goal)}

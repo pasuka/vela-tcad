@@ -367,11 +367,30 @@ Real sgBoltzmannPopulationContinuityFluxFromDrift(
             population0, population1, ArithmeticReal(eta.hi), Vt, coef,
             relativeCorrection0, relativeCorrection1, signedDpsiCorrection);
     const auto correction = numerics::SplitCoordinate{signedDpsiCorrection, 0.}.divided(Vt);
+    // In a nearly uniform population the two Bernoulli factors must differ
+    // by exactly the drift. Rounding expm1 and B separately can leave a
+    // one-ULP imbalance between equal through currents. B(|u|) <= 1, so
+    // use the affine form only where diffusion cannot cancel the drift.
+    const auto drift = eta.added(correction);
+    const double scale = std::min(population0, population1);
+    const double limit = std::min(std::sqrt(std::numeric_limits<double>::epsilon()),
+                                  0.5 * std::abs(drift.hi));
+    if (std::abs(population0 - population1) <= limit * scale &&
+        relativeCorrection0 > -1. && relativeCorrection1 > -1.) {
+        using numerics::SplitCoordinate;
+        const auto n0 = SplitCoordinate{1., relativeCorrection0}.scaled(population0);
+        const auto n1 = SplitCoordinate{1., relativeCorrection1}.scaled(population1);
+        const auto diff = n0.added({-n1.hi, -n1.lo});
+        const auto upwind = drift.hi >= 0. ? n0 : n1;
+        if (std::abs(diff.hi) <= limit * upwind.hi)
+            return drift.multiplied(upwind).added(diff.scaled(bernoulli(std::abs(drift.hi))))
+                .scaled(coef).hi;
+    }
     const double logCorrection0 = std::log1p(relativeCorrection0);
     const double logCorrection1 = std::log1p(relativeCorrection1);
     const auto imbalance = eta.added(sgPopulationLogRatioCompensated(population0, population1))
         .added(correction).added(numerics::SplitCoordinate::sum(logCorrection0, -logCorrection1));
-    return populationFluxFromLogImbalance(population0, population1, eta.added(correction).hi,
+    return populationFluxFromLogImbalance(population0, population1, drift.hi,
                                           coef, relativeCorrection0, relativeCorrection1, imbalance.hi);
 }
 

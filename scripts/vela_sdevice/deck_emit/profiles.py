@@ -41,6 +41,16 @@ def _merge(dst: dict, src: dict, prefix: str, overridden: list, decisions: list,
             _decision(decisions, "sidecar", value, path, value, "Sidecar override", "W207", index)
 
 
+def continuity_gates(max_iter, mode="enforce"):
+    """Source-aware thresholds shared by continuation and adaptive initialization."""
+    return {
+        "carrier_row_convergence": dict(mode=mode, eps_row=0.001, scale_floor=1e-30,
+                                        min_source_scale_fraction=0.0, min_source_scale=1e-18,
+                                        min_newton_max_iter=max_iter),
+        "global_continuity_closure": dict(mode=mode, tolerance=0.01, source_floor=1e-14),
+    }
+
+
 def apply_voltage_profile(stage: StageControls, *, split_electron_initialization,
                           population_strategy, igbt_voltage_stage, igbt_breakdown,
                           bank_rose_threshold):

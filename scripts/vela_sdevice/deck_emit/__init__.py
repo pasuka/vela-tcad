@@ -33,7 +33,7 @@ from .coefficients import v2_key, _set, slot_idvd_coefficients
 from .interfaces import bind_interfaces
 from .physics import apply_interface_transport, emit_physics
 from .profiles import (AVALANCHE_PROFILES, PN2D_OBTUSE_PROFILE, apply_two_terminal_population,
-                       apply_sidecar, apply_voltage_profile)
+                       apply_sidecar, apply_voltage_profile, continuity_gates)
 from .slot import apply_extended_update, apply_idvd_controls, bind_load_line
 from .execution import execution_groups, link_population_secants, resolve_dependencies, solve_resolution
 from .solve import _bias, _ordered_times, _voltage_steps, expand_times, step_controls, voltage_ramp
@@ -76,6 +76,7 @@ class EmitOptions:
     two_terminal_population: bool = False
     allow_mixed_extended80: bool = False
     population_rhs_controls: bool = False
+    adaptive_population: bool = False
 
 
 @dataclass
@@ -425,14 +426,17 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         _decision(decisions, "CurrentPlot", measurements, "current_plot.json", added,
                   "Evaluate spatial requests on selected current rows. Added implicit nodal fields listed here.")
     # Numerical coordinates do not override the named regions from CMD/PAR.
+    regional_controls = {
+        "state_variables", "primary_variable_coordinates", "quasi_fermi_reference",
+        "quasi_fermi_update_limit_V", "compensated_population_state", "continuity_row_scaling",
+    }
+    if options.adaptive_population:
+        regional_controls.update(("carrier_row_convergence", "global_continuity_closure"))
     regional_population = (
         solver_overrides.get("state_variables") == "potential_density"
         and solver_overrides.get("primary_variable_coordinates") == "unit"
         and set(sidecar) <= {"schema", "description", "solver"}
-        and set(solver_overrides) <= {
-            "state_variables", "primary_variable_coordinates", "quasi_fermi_reference",
-            "quasi_fermi_update_limit_V", "compensated_population_state", "continuity_row_scaling",
-        })
+        and set(solver_overrides) <= regional_controls)
     regional = apply_regional_physics(
         ir["physics"], mesh, report, solver,
         special_profile=slot_context or slot_idvd_population or bvmethods_strategy or two_terminal
@@ -764,13 +768,11 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
             # currents. Use the existing source-aware row and closure gates.
             deck["solver"].update(
                 quasi_fermi_update_limit_V=0.1,
-                carrier_row_convergence={"mode": "enforce", "eps_row": 0.001,
-                    "scale_floor": 1e-30, "min_source_scale_fraction": 0.0,
-                    "min_source_scale": 1e-18, "min_newton_max_iter": deck["solver"]["max_iter"]},
                 continuity_row_scaling={"enabled": True, "flux_fraction": 0.0,
                     "scale_floor": 1e-30, "min_source_scale": 1e-18,
                     "min_weight": 1e-12, "max_weight": 1e18},
-                global_continuity_closure={"mode": "enforce", "tolerance": 0.01, "source_floor": 1e-14})
+                **continuity_gates(deck["solver"]["max_iter"],
+                                   "report" if options.adaptive_population else "enforce"))
             _decision(decisions, "Coupled", source["equations"], "solver.method", "newton",
                       ("Continue the accepted state with population coordinates"
                        if use_sidecar and solver_overrides.get("state_variables") == "potential_density"
@@ -778,11 +780,7 @@ def _emit(ir: dict, mesh: dict, report: dict, work_dir: str, cmd_name: str, sha:
         if sti_bv:
             deck["solver"]["line_search"] = False
         if sti_bv and (not input_state or sti_binding) and method == "newton":
-            deck["solver"].update(
-                carrier_row_convergence={"mode": "enforce", "eps_row": 0.001,
-                    "scale_floor": 1e-30, "min_source_scale_fraction": 0.0,
-                    "min_source_scale": 1e-18, "min_newton_max_iter": deck["solver"]["max_iter"]},
-                global_continuity_closure={"mode": "enforce", "tolerance": 0.01, "source_floor": 1e-14})
+            deck["solver"].update(continuity_gates(deck["solver"]["max_iter"]))
         _decision(decisions, "Iterations", cmd_iterations,
                   "solver.max_iter", deck["solver"]["max_iter"], "Stage value takes precedence", "W201", index)
         sweep = {"mode": "iv", "contact": contact, "current_contact": contact,

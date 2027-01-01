@@ -811,7 +811,12 @@ Newton numerical and geometry controls added for explicit validation profiles:
   by at least 20%, otherwise it must still decrease it. On rejection the
   solver rebuilds at the accepted state without charging an iteration.
   This flag neither enables compensation nor changes the convergence
-  thresholds or the BVMethods iteration policy. Profiling records
+  thresholds or the BVMethods iteration policy. The experimental value
+  `extended` also permits reuse for bulk `constant`, `masetti` and
+  `masetti_field` mobility on the compensated legacy path without
+  thermionic contacts or avalanche. It preserves the original PhuMob
+  eligibility and still requires the compensated operator to support the
+  deck. Profiling records
   `compensated_population.chord_attempts`, `chord_accepted` and
   `chord_refresh` under the same prefix when those events occur.
 

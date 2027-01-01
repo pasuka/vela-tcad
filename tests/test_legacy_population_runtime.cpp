@@ -9,7 +9,7 @@
 #include "vela/core/PhysicalConstants.h"
 #include "vela/simulation/PseudoArclength.h"
 #include <nlohmann/json.hpp>
-#include "vela/solver/CompensatedPopulation.h"
+#include "../src/solver/CompensatedCorrection.h"
 #include "../src/solver/NewtonInternal.h"
 using namespace vela;
 
@@ -51,6 +51,28 @@ TEST_CASE("Compensated row scaling preserves the Newton correction and rejects i
     a.coeffRef(0,2) = 0.;
     a.coeffRef(1,1) = 0.;
     CHECK_FALSE(population::equilibrateRows(a, residual, rhs));
+}
+
+TEST_CASE("Compensated corrections respect fixed coordinates and reuse the same row units",
+          "[population][compensated]") {
+    LinearSolver linear;
+    SparseMatrixd tangent(3,3);
+    tangent.insert(0,0) = 1.;
+    tangent.insert(1,0) = -3.e12;
+    tangent.insert(1,1) = 2.e12;
+    tangent.insert(1,2) = 1.e12;
+    tangent.insert(2,2) = 1.e-12;
+    tangent.makeCompressed();
+    VectorXd residual(3), scales;
+    residual << 5., -4.e12, -2.e-12;
+    const auto first = population::solveCorrection(linear, tangent, residual, {0}, &scales);
+    CHECK(first.isApprox((VectorXd(3) << 0., 1., 2.).finished(), 1.e-12));
+    residual << 4., -2.e12, 2.e-12;
+    const auto next = population::solveCorrection(linear, tangent, residual, {0}, &scales, true);
+    CHECK(next.isApprox((VectorXd(3) << 0., 2., -2.).finished(), 1.e-12));
+    scales[1] = 0.;
+    CHECK_THROWS_AS(population::solveCorrection(linear, tangent, residual, {0}, &scales, true),
+                    std::invalid_argument);
 }
 
 TEST_CASE("A rejected density chord preserves the accepted residual for a fresh Newton step",

@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 
+from .. import adaptive_density
 from ..cmd_parser import parse_cmd_file
 from ..keyword_audit import math_keywords, solve_observation
 from ..linear_selection import resolve_linear_solver
@@ -466,6 +467,7 @@ class DeviceRun:
             for kind in ("lossy", "inert"):
                 for parameter in material_report[kind]:
                     self.log("MATERIAL", json.dumps({"status": kind, **parameter}))
+            self.adaptive = getattr(self.options, "adaptive_population", False)
             self.result = emit_stage_plan(self.ir, mesh_qualification=mesh, materials_report=material_report,
                 work_dir=self.work.name, cmd_basename=self.cmd.name, cmd_sha256=self.ir["source"]["sha256"],
                 options=EmitOptions(exit_on_failure=self.options.exit_on_failure, threads=self.options.threads,
@@ -474,13 +476,25 @@ class DeviceRun:
                     defer_current_times=True, pn2d_population=bool(obtuse_case) or getattr(self.options, "pn2d_population", False),
                     compensated_population=bool(obtuse_case) or (
                         transport is None and getattr(self.options, "compensated_population", False)),
-                    pn2d_obtuse_qualification=obtuse_case,
+                    adaptive_population=self.adaptive, pn2d_obtuse_qualification=obtuse_case,
                     two_terminal_population=getattr(self.options, "two_terminal_population", False),
                     allow_mixed_extended80=getattr(self.options, "allow_mixed_extended80", False),
                     population_linear_defect=getattr(self.options, "population_linear_defect", None),
                     population_rhs_controls=getattr(self.options, "population_rhs_controls", False),
                     diagnostics=tuple(getattr(self.options, "diagnostic", ())), equilibrium_seed=equilibrium_seed),
                 sidecar=sidecar, slot_context=slot_context, metal_reduction=reduction)
+            self.probing_density = self.adaptive
+            if self.probing_density:
+                if (precision != "double" or self.arithmetic_input is not None
+                        or getattr(self.options, "compensated_population", False)
+                        or getattr(self.options, "trenchgate_nmos_bv", None)
+                        or any(s.get("break") for s in self.result.stage_plan["stages"])):
+                    raise RunError("E407", "Adaptive population requires a double voltage sweep without stops")
+                try:
+                    adaptive_density.prepare(self.result.decks)
+                except ValueError as error:
+                    raise RunError("E407", str(error)) from error
+                self.manifest["adaptive_population"] = {"policy": "continuity", "selection": "pending"}
             if material_report.get("slot_idvd_population_coordinates"):
                 contacts = self.result.decks[0]["contacts"]
                 audit = _slot_idvd_ohmic_polarity(self.work, contacts)
@@ -530,7 +544,9 @@ class DeviceRun:
                 self.publisher = OutputPublisher(self.cmd.parent, self.work, self.result)
                 count = 1 if self.options.initial_only else len(self.result.decks)
                 accepted_currents = {}
-                for index in range(count):
+                index = -1
+                while index + 1 < count:
+                    index += 1
                     self.stage = index
                     self.history_before = None
                     if self.interrupted:
@@ -592,13 +608,40 @@ class DeviceRun:
                         raise RunError("E406", f"Generated deck '{stage['deck']}' was rejected by runner", stderr=stderr)
                     if status not in (0, 1):
                         raise RunError("E503", f"Solver terminated abnormally (exit code {status})", stderr=stderr)
-                    if (status == 0 and self.manifest["linear_solver"]["source"] in ("cli", "cmd")
+                    if ((status == 0 or self.adaptive) and self.manifest["linear_solver"]["source"] in ("cli", "cmd")
                             and runtime["linear_solve_trace"]["status"] in ("override_not_observed", "unreported")):
                         raise RunError("E503", "Explicit linear solver selection could not be verified", stderr=stderr)
+                    if self.adaptive:
+                        try:
+                            violation = adaptive_density.first_failure(records)
+                        except ValueError as error:
+                            raise RunError("E503", str(error)) from error
+                        if self.probing_density:
+                            trigger = None
+                            if status == 1 and not reached:
+                                trigger = adaptive_density.newton_failure(self.work / stage["csv"], len(records))
+                            elif (status == 0 and reached and records
+                                  and (self.work / stage["output_state"]).is_file()):
+                                trigger = violation
+                            if trigger:
+                                audit = self.manifest["adaptive_population"]
+                                audit.update(selection="compensated", trigger=dict(stage=index, **trigger))
+                                self.log("INFO", "Restarting density chain: " + json.dumps(audit))
+                                adaptive_density.promote(self.result.decks)
+                                self.probing_density = False
+                                self.manifest["stages"].clear()
+                                accepted_currents.clear()
+                                self._write_plan()
+                                index = -1
+                                continue
+                        elif status == 0 and violation:
+                            raise RunError("E503", "Compensated stage failed continuity checks")
                     if index == 0 and (status != 0 or not records):
                         raise RunError("E501", "Equilibrium stage failed", stderr=stderr)
-                    if (status != 0 or not (reached or stopped)) and self.result.stage_plan["exit_on_failure"]:
-                        raise RunError("E502", f"Stage {index} failed with ExitOnFailure", stderr=stderr)
+                    if (status != 0 or not (reached or stopped)) and (
+                            self.adaptive or self.result.stage_plan["exit_on_failure"]):
+                        detail = "failed during adaptive density solve" if self.adaptive else "failed with ExitOnFailure"
+                        raise RunError("E502", f"Stage {index} {detail}", stderr=stderr)
                     if not records or not (self.work / stage["output_state"]).is_file():
                         raise RunError("E503", f"Stage {index} produced no accepted state for the next stage", stderr=stderr)
                     runtime["checkpoint"] = accepted_checkpoint(self.work, stage, self.extended_states.get(index))
@@ -630,6 +673,16 @@ class DeviceRun:
                         self._write_plan()
                         if strict_extended80:
                             self._require_extended80(runner)
+                if self.adaptive:
+                    # Publish only a complete chain. A failed replay must never
+                    # leak trial points or partial compensated curves.
+                    if self.probing_density:
+                        self.manifest["adaptive_population"]["selection"] = "ordinary"
+                    try:
+                        for completed in range(count):
+                            self.publisher.update(completed, final=True)
+                    except (OSError, ValueError) as error:
+                        raise RunError("E602", f"Output writer failed: {error}") from error
                 fields = resolve_plot_fields(self.publisher.last_vtu, self.ir["plot"]["fields"])
                 if fields:
                     self.manifest["final_plot_fields"] = fields
@@ -989,7 +1042,7 @@ class DeviceRun:
         lines, errors = queue.Queue(), queue.Queue()
         stop = threading.Event()
         progress_count = [0]
-        report_progress = not self.options.quiet or self.invocation is not None
+        report_progress = not self.adaptive and (not self.options.quiet or self.invocation is not None)
 
         def read_output():
             for line in self.proc.stdout:
@@ -1014,7 +1067,8 @@ class DeviceRun:
         regional_mixed = self.manifest["arithmetic"]["capability_check"] == "regional_qf_mixed"
         # A capability probe cannot confirm the precision of an individual solve.
         # Keep output private until its stage summary agrees with the request.
-        writer = None if strict or regional_mixed else threading.Thread(target=publish, daemon=True)
+        writer = (None if strict or regional_mixed or self.adaptive
+                  else threading.Thread(target=publish, daemon=True))
         reader.start()
         if writer:
             writer.start()
@@ -1087,7 +1141,11 @@ class DeviceRun:
         if strict and index not in self.extended_states:
             return self.proc.returncode, [], "\n".join(captured), reported_precision, None
         try:
-            records = self.publisher.update(index, final=True)
+            if self.adaptive:
+                read_rows = adaptive_density.accepted_rows if self.proc.returncode == 0 else accepted_records
+                records = read_rows(self.work / stage["csv"])
+            else:
+                records = self.publisher.update(index, final=True)
         except (OSError, ValueError) as error:
             raise RunError("E602", f"Output writer failed: {error}") from error
         if report_progress:

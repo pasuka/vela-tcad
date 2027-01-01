@@ -147,6 +147,105 @@ Auger {{
     return cmd
 
 
+class AdaptiveDensityTests(unittest.TestCase):
+    @staticmethod
+    def deck(parent=None):
+        return dict(solver=dict(method="newton", max_iter=40, state_variables="potential_density",
+                                primary_variable_coordinates="unit", population_stopping_rule="native_approx",
+                                population_linear_defect="eft", mobility={"model": "masetti"},
+                                global_continuity_closure={"mode": "report", "tolerance": .003}),
+                    sweep=dict(mode="iv", initial_state_file=parent,
+                               write_state_file="ramp.h5" if parent else "init.h5"))
+
+    def test_restart_preserves_thresholds_and_changes_the_whole_chain(self):
+        from vela_sdevice.adaptive_density import prepare, promote
+        decks = [self.deck(), self.deck("init.h5")]
+        prepare(decks)
+        for deck in decks:
+            self.assertEqual(deck["solver"]["carrier_row_convergence"]["mode"], "report")
+            self.assertNotIn("compensated_population_state", deck["solver"])
+        promote(decks)
+        for deck in decks:
+            s = deck["solver"]
+            self.assertTrue(s["compensated_population_state"])
+            self.assertNotIn("population_stopping_rule", s)
+            self.assertNotIn("population_linear_defect", s)
+            self.assertEqual(s["global_continuity_closure"],
+                             {"tolerance": .003, "mode": "enforce", "source_floor": 1e-14})
+            self.assertEqual(s["carrier_row_convergence"]["mode"], "enforce")
+
+    def test_unsupported_modes_do_not_bypass_ordinary_or_strict_guards(self):
+        from vela_sdevice.adaptive_density import prepare
+        for key, value in (("arithmetic_precision", "extended80"), ("state_variables", "potential_quasi_fermi"),
+                           ("coupled_operator", "bvmethods_tri3_qf"), ("compensated_population_state", True),
+                           ("global_continuity_closure", {"mode": "enforce"}),
+                           ("electron_quantum_potential", {"enabled": True}),
+                           ("impact_ionization", {"model": "van_overstraeten"})):
+            deck = self.deck()
+            deck["solver"][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                prepare([deck])
+        with self.assertRaises(ValueError):
+            prepare([self.deck("unverified.h5")])
+        deck = self.deck()
+        deck["sweep"]["external_circuit"] = {}
+        with self.assertRaises(ValueError):
+            prepare([deck])
+
+    def test_initial_and_warm_stages_use_source_aware_thresholds_with_explicit_precedence(self):
+        from vela_sdevice.adaptive_density import prepare, promote
+        decks = [self.deck(), self.deck("init.h5")]
+        decks[0]["solver"]["carrier_row_convergence"] = {"min_source_scale": 0., "eps_row": 1e-6}
+        decks[1]["solver"]["global_continuity_closure"]["source_floor"] = 1e-20
+        prepare(decks)
+        promote(decks)
+        initial, warm = [d["solver"] for d in decks]
+        self.assertEqual(initial["carrier_row_convergence"]["min_source_scale"], 0.)
+        self.assertEqual(initial["carrier_row_convergence"]["eps_row"], 1e-6)
+        self.assertEqual(warm["carrier_row_convergence"]["min_source_scale"], 1e-18)
+        self.assertEqual(initial["global_continuity_closure"]["source_floor"], 1e-14)
+        self.assertEqual(warm["global_continuity_closure"]["source_floor"], 1e-20)
+
+    def test_only_complete_terminal_newton_rejections_allow_replay(self):
+        from vela_sdevice.adaptive_density import accepted_rows, newton_failure
+        header = ("bias_V,converged,iterations,failure_reason,final_psi_residual_norm,"
+                  "final_electron_continuity_residual_norm,final_hole_continuity_residual_norm\n")
+        failure = "0,0,20,coupled Newton iteration budget exhausted,0,1e-6,0\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "stage.csv"
+            path.write_text(header + failure)
+            self.assertEqual(newton_failure(path, 0)["iterations"], 20)
+            self.assertIsNone(newton_failure(path, 1))
+            with self.assertRaises(ValueError):
+                accepted_rows(path)
+            good = failure.replace(",0,20,", ",1,20,")
+            path.write_text(header + good + good.rstrip())
+            with self.assertRaises(ValueError):
+                accepted_rows(path)
+            for row in (failure.rstrip(), failure.replace("1e-6", "nan"),
+                        failure.replace(",0,20,", ",1,20,"), failure.replace("20,", "0,"),
+                        failure.replace("exhausted", "exhausted unexpectedly"), failure[:-3] + "\n"):
+                with self.subTest(row=row):
+                    path.write_text(header + row)
+                    self.assertIsNone(newton_failure(path, 0))
+
+    def test_assess_all_rows_and_do_not_escalate_on_absolute_pass(self):
+        from vela_sdevice.adaptive_density import first_failure
+        clean = dict(bias_V="0", carrier_row_violations="0", global_continuity_closure_satisfied="1",
+                     global_electron_continuity_closure_qualified="0", final_psi_residual_norm="1e-14",
+                     final_electron_continuity_residual_norm="0", final_hole_continuity_residual_norm="0")
+        self.assertIsNone(first_failure([clean]))
+        leak = dict(clean, bias_V=".05", global_continuity_closure_satisfied="0")
+        bad = dict(clean, bias_V=".1", carrier_row_violations="1")
+        self.assertEqual(first_failure([clean, leak, bad])["point"], 1)
+        self.assertTrue(first_failure([leak])["global_failure"])
+        self.assertEqual(first_failure([bad])["carrier_row_violations"], 1)
+        for key in ("carrier_row_violations", "final_electron_continuity_residual_norm",
+                    "global_continuity_closure_satisfied", "bias_V"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                first_failure([leak, dict(clean, **{key: "nan"})])
+
+
 class OrchestratorTests(unittest.TestCase):
     def test_workbench_main_log_keeps_progress_at_info_and_streams_it_at_error(self):
         inputs(self.root, multistage=True)
@@ -943,6 +1042,129 @@ Scharfetter {
         self.assert_exit(4, failed)
         self.assertIn("E407", failed.stderr)
         self.assertFalse(self.calls())
+
+    def test_adaptive_population_runs_once_or_restarts_after_a_late_failure(self):
+        from run_mos_sdevice_ci import stage_simplemos
+        stage_simplemos(self.root)
+        work = self.root / "simplemos_des_vela"
+        for mode, selection, calls in (("density_clean", "ordinary", 3), ("density_late", "compensated", 5)):
+            with self.subTest(mode=mode):
+                self.count.unlink(missing_ok=True)
+                done = self.call("simplemos_des.cmd", "--adaptive-population", "--keep-intermediate",
+                                 "--allow-lossy", "--vela-config", "numerics.json",
+                                 "--physical-constants-profile", "sentaurus_u2022_12", mode=mode)
+                self.assert_exit(0, done)
+                manifest = json.loads((work / "run_manifest.json").read_text())
+                audit = manifest["adaptive_population"]
+                self.assertEqual(audit["selection"], selection)
+                self.assertEqual(len(self.calls()), calls)
+                self.assertEqual([s["index"] for s in manifest["stages"]], [0, 1, 2])
+                if selection == "compensated":
+                    self.assertEqual(audit["trigger"]["stage"], 1)
+                    self.assertEqual(audit["trigger"]["point"], 1)
+                for i in range(3):
+                    solver = json.loads((work / f"simulation_stage{i:02}.json").read_text())["solver"]
+                    self.assertEqual(solver.get("compensated_population_state", False), selection == "compensated")
+
+    def test_adaptive_regional_sweep_preserves_materials_and_explicit_checks(self):
+        cmd = silicon_slab(self.root)
+        sidecar = self.root / "numerics.json"
+        solver = dict(state_variables="potential_density", primary_variable_coordinates="unit",
+                      quasi_fermi_reference="none", quasi_fermi_update_limit_V=0.,
+                      continuity_row_scaling={"enabled": False})
+        args = [str(cmd), "--adaptive-population", "--vela-config", str(sidecar)]
+        for mode in (None, "report", "enforce"):
+            with self.subTest(mode=mode):
+                if mode:
+                    solver.update(carrier_row_convergence={"mode": mode, "eps_row": 1e-5},
+                                  global_continuity_closure={"mode": mode, "tolerance": .004})
+                sidecar.write_text(json.dumps({"schema": "vela.sdevice_sidecar.v1", "solver": solver}))
+                done = self.call(*args, mode="density_late")
+                if mode == "enforce":
+                    self.assert_exit(4, done)
+                    self.assertIn("cannot replace", done.stderr)
+                    continue
+                self.assert_exit(0, done)
+                for index in range(2):
+                    active = json.loads((self.work / f"simulation_stage{index:02}.json").read_text())["solver"]
+                    blocks = {r["name"]: r for r in active["region_physics"]}
+                    self.assertEqual(blocks["left"]["tau_n_s"], 2e-8)
+                    self.assertEqual(blocks["right"]["mun_cm2_V_s"], 500)
+                    self.assertTrue(active["compensated_population_state"])
+                    self.assertEqual(active["carrier_row_convergence"]["eps_row"], 1e-5 if mode else .001)
+                    self.assertEqual(active["global_continuity_closure"]["tolerance"], .004 if mode else .01)
+
+    def test_adaptive_slab_current_matches_uniform_conductivity(self):
+        runner = os.environ.get("VELA_EXAMPLE_RUNNER")
+        if not runner:
+            self.skipTest("VELA_EXAMPLE_RUNNER unavailable")
+        cmd = silicon_slab(self.root, right_mu=1000)
+        (self.root / "models.par").write_bytes(default_models_par_path().read_bytes())
+        cmd.write_text('''File { Grid="mesh.grd" Parameter="models.par" Current="curve.plt" Plot="final.tdr" }
+Electrode { { Name="anode" Voltage=0 } { Name="cathode" Voltage=0 } }
+Physics { Temperature=300 Recombination(SRH(TempDependence)) }
+Math { Extrapolate RelErrControl Digits=5 Iterations=40 }
+Solve {
+ Coupled(Iterations=100) { Poisson }
+ Coupled { Poisson Electron Hole }
+ Quasistationary(InitialStep=0.1 MaxStep=0.25 MinStep=1e-6 Increment=1.4
+     Goal { Name="anode" Voltage=0.2 }) { Coupled { Poisson Electron Hole } }
+}
+''')
+        sidecar = self.root / "numerics.json"
+        solver = dict(method="newton", state_variables="potential_density", primary_variable_coordinates="unit",
+                      quasi_fermi_reference="none", quasi_fermi_update_limit_V=0.,
+                      continuity_row_scaling={"enabled": False})
+        sidecar.write_text(json.dumps({"schema": "vela.sdevice_sidecar.v1", "solver": solver}))
+        # Ohmic n-type slab, 2 um long, 1 um wide. J = q n mu E, per um depth.
+        constants = json.loads(subprocess.check_output([runner, "--physical-constants"], timeout=10))
+        expected = constants["q_C"] * 1e15 * 1417 * (0.2 / 2e-4) * 1e-8
+        original = cmd.read_text()
+        for srh in (True, False):
+            with self.subTest(srh=srh):
+                cmd.write_text(original if srh else original.replace("Recombination(SRH(TempDependence))", ""))
+                (self.root / "curve.plt").unlink(missing_ok=True)
+                self.assert_exit(0, self.call(str(cmd), "--adaptive-population", "--exit-on-failure",
+                                              "--plot-final-only", "--threads", "1", "--vela-config", str(sidecar),
+                                              env={"VELA_EXAMPLE_RUNNER": runner}))
+                manifest = json.loads((self.work / "run_manifest.json").read_text())
+                self.assertEqual(len(manifest["stages"]), 2)
+                self.assertTrue(all(s["goal_reached"] for s in manifest["stages"]))
+                _, curve = read_plt_document((self.root / "curve.plt").read_text())
+                ia, ic = (curve[-1][name]["total_current_A_per_um"] for name in ("anode", "cathode"))
+                self.assertAlmostEqual(ia / expected, 1., delta=1e-7)
+                self.assertAlmostEqual(ic / ia, -1., delta=1e-8)
+
+    def test_adaptive_newton_replay_is_bounded_and_fails_closed(self):
+        from run_mos_sdevice_ci import stage_simplemos
+        stage_simplemos(self.root)
+        work = self.root / "simplemos_des_vela"
+        for mode, expected, sequence in (("density_io", 5, [0, 1]),
+                                         ("density_repeat", 5, [0, 1, 0, 1]),
+                                         ("density_stall", 0, [0, 1, 0, 1, 2])):
+            with self.subTest(mode=mode):
+                self.count.unlink(missing_ok=True)
+                done = self.call("simplemos_des.cmd", "--adaptive-population", "--keep-intermediate",
+                                 "--allow-lossy", "--vela-config", "numerics.json", "--exit-on-failure",
+                                 "--physical-constants-profile", "sentaurus_u2022_12", mode=mode)
+                self.assert_exit(expected, done)
+                self.assertEqual([c["stage"] for c in self.calls()], sequence)
+                manifest = json.loads((work / "run_manifest.json").read_text())
+                audit = manifest["adaptive_population"]
+                if mode == "density_io":
+                    self.assertNotIn("trigger", audit)
+                else:
+                    self.assertEqual(audit["selection"], "compensated")
+                    self.assertEqual(audit["trigger"]["reason"], "coupled line search rejected update")
+                    self.assertEqual(audit["trigger"]["accepted_points"], 1)
+                    self.assertEqual(audit["trigger"]["stage"], 1)
+                    self.assertEqual(audit["trigger"]["iterations"], 3)
+                if expected:
+                    self.assertFalse(manifest["outputs"])
+                    self.assertFalse(list(self.root.glob("*.plt")))
+                else:
+                    self.assertTrue((self.root / "IdVg_simplemos.plt").is_file())
+                    self.assertTrue(all(s["goal_reached"] for s in manifest["stages"]))
 
     def test_mixed_extended80_needs_compensated_two_terminal_opt_in(self):
         source = self.cmd.read_text()

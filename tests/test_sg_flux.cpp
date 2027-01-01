@@ -1802,6 +1802,32 @@ TEST_CASE("DDAssembler cached geometry matches fresh reference assembly", "[sg][
     requireSystemsMatch(cached.matrix(), cached.rhs(), referenceHoles.A, referenceHoles.b);
 }
 
+TEST_CASE("Uniform SG through current obeys the drift law and reverses exactly",
+          "[sg][population][operator_consistency]") {
+    using vela::numerics::SplitCoordinate;
+    constexpr double n = 0x1p50;
+    constexpr double vt = 0.025;
+    const auto flux = [](double a, double b, SplitCoordinate drift, double ca, double cb) {
+        return vela::sgBoltzmannPopulationContinuityFluxFromDrift(
+            a, b, drift, vt, 1., ca, cb, 0.);
+    };
+    // B(-u)-B(u)=u. With a power-of-two density the exact uniform
+    // current is representable, including for a non-dyadic input voltage.
+    for (double u : {0.01, 0.7, 1.25, 2.7, 3.875, 10.}) {
+        CHECK(flux(n, n, {u, 0.}, 0., 0.) == n*u);
+        CHECK(flux(n, n, {-u, 0.}, 0., 0.) == -n*u);
+        // A low part carried as an endpoint correction must give the
+        // same flux as its exactly representable neighboring density.
+        constexpr double dn = 0x1p-28;
+        const auto forward = flux(n, n*(1.+dn), {u, 0.}, 0., 0.);
+        CHECK(forward == flux(n, n, {u, 0.}, 0., dn));
+        CHECK(forward == -flux(n*(1.+dn), n, {-u, 0.}, 0., 0.));
+        const long double exact = n*(static_cast<long double>(u) -
+            (static_cast<long double>(u)/std::expm1(static_cast<long double>(u)))*dn);
+        CHECK(std::abs(forward / exact - 1.) < 5e-16L);
+    }
+}
+
 TEST_CASE("Population SG retains sub-ULP endpoint corrections", "[sg][population]") {
     using vela::sgBoltzmannPopulationContinuityFlux;
     constexpr double vt = 0.025;

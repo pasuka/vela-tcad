@@ -111,6 +111,40 @@ outside the Bank–Rose path selects Vela merit backtracking and records W201
 for the difference in damping rules. Use `--check` to inspect the stage decks
 and `decisions.json` without solving.
 
+Use `sd-sim --adaptive-population` to try an ordinary classical voltage
+sweep first. This opt-in policy requires an uninterrupted sequence of
+double-precision legacy Newton stages starting from initialization.
+Select `potential_density` and `unit` in the deck. Explicitly enforced
+checks, restored starts, circuit and current controls, break criteria,
+quantum corrections and avalanche are outside the policy.
+
+Initialization and continuation use the same source-aware defaults for
+missing thresholds. The carrier row test uses `eps_row=0.001`,
+`scale_floor=1e-30`, `min_source_scale_fraction=0` and
+`min_source_scale=1e-18`. The global check uses `tolerance=0.01` and
+`source_floor=1e-14`. Explicit thresholds take precedence. Supported
+regional silicon decks retain their CMD/PAR parameters and may supply
+`carrier_row_convergence` and `global_continuity_closure` in the numerical
+sidecar. Existing restrictions on supported regional models still apply.
+
+The ordinary trial records both checks. After each successful stage, the
+driver inspects every accepted point. A local violation or a failed global
+closure triggers a single restart of the entire chain with compensated
+population state and both checks enforced. Absolute closure below the
+source floor alone does not trigger replay. The same restart is available
+when the ordinary runner exits with code 1 before the goal and its final
+CSV row confirms a coupled Newton line-search rejection or exhausted
+iteration budget. This recovery runs before `ExitOnFailure`. A missing
+diagnostic, an unrelated failure or an incomplete compensated sweep fails
+the run. Only a complete selected chain publishes curves.
+
+Inspect `adaptive_population` in `run_manifest.json` for the selection,
+trigger stage, bias and residual norms in Poisson, electron and hole
+order. A continuity trigger identifies the accepted point. A Newton
+trigger reports the rejected CSV row (zero-based), reason, iterations
+and number of accepted points. Use `--compensated-population` on its
+supported devices to skip the ordinary trial.
+
 PN2D's explicit compensated population path derives the existing atomic
 avalanche bundle for its qualified OldSlotboom, Masetti and Van Overstraeten
 GradQF combination on a non-obtuse mesh. The default `sd-sim` entry point

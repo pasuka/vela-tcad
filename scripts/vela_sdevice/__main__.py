@@ -156,6 +156,8 @@ def main(argv=None):
                             help="Use the historical PN2D controls, including mixed precision on extended inputs")
     device.add_argument("--allow-mixed-extended80", action="store_true",
                         help="Use mixed ExtendedPrecision(80) with regional QF or compensated two-terminal transport")
+    device.add_argument("--adaptive-population", action="store_true",
+                        help="Retry a Unit density voltage chain with compensation on continuity or Newton failure")
     device.add_argument("--compensated-population", action="store_true",
                         help="Compensate two-terminal density states or a classical MOS box gate sweep")
     device.add_argument("-i", action="store_true", dest="initial_only",

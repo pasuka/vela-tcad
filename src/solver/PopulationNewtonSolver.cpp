@@ -3,7 +3,7 @@
 #include <cstdlib>
 #include <string_view>
 #include "vela/solver/LinearSolver.h"
-#include "vela/solver/CompensatedPopulation.h"
+#include "CompensatedCorrection.h"
 #include "vela/numerics/ExpansionProductSum.h"
 #include "vela/numerics/SplitCoordinate.h"
 #include "vela/core/PhysicalConstants.h"
@@ -371,10 +371,15 @@ NewtonResult NewtonSolver::solveCompensatedPopulation(const DDSolution& initial)
     };
     // A small undamped update may keep one tangent for a chord step.
     // Its row and density scales must stay bound to that same state.
-    const bool jointAssembly = cfg_.mobility.edgeAveraging == "element_box_phumob" &&
-        cfg_.impactIonization.model == "none";
-    const char* reuseSetting = std::getenv("VELA_COMPENSATED_REUSE_TANGENT");
-    const bool allowReuse = jointAssembly && reuseSetting && std::string_view(reuseSetting) == "1";
+    const char* setting = std::getenv("VELA_COMPENSATED_REUSE_TANGENT");
+    const std::string_view policy = setting ? setting : "";
+    const bool phuMob = cfg_.mobility.edgeAveraging == "element_box_phumob";
+    // Preserve the original "1" scope. Bulk reuse is a separate experiment.
+    const bool bulk = policy == "extended" && boundary.thermionic.empty() &&
+        (cfg_.mobility.model == "masetti" || cfg_.mobility.model == "constant" ||
+         cfg_.mobility.model == "masetti_field");
+    const bool jointAssembly = (phuMob || bulk) && cfg_.impactIonization.model == "none";
+    const bool allowReuse = jointAssembly && (policy == "1" || policy == "extended");
     bool reuse = false;
     VectorXd rowScale, densityScale;
     SparseMatrixd jacobian;
@@ -417,20 +422,12 @@ NewtonResult NewtonSolver::solveCompensatedPopulation(const DDSolution& initial)
         if (!jointAssembly)
             assembler->compensatedPopulationDiagnostics(state.head(count), state.segment(count,count),
                 state.tail(count), low, boundary, false, &jacobian);
-        VectorXd rhs;
-        if (reuse) {
+        if (reuse)
             incrementPerformanceCounter("compensated_population.chord_attempts");
-            rhs = -physical.residual.cwiseQuotient(rowScale);
-        } else if (!population::equilibrateRows(jacobian, physical.residual, rhs,
-                                                allowReuse ? &rowScale : nullptr)) {
-            result.failureDiagnostics.failureReason = "invalid compensated population Jacobian row";
-            break;
-        }
-        for (int row : prescribed) rhs[row] = 0.;
         VectorXd delta;
         try {
-            if (!reuse || rhs.allFinite())
-                delta = linear.solve(jacobian,rhs,prescribed);
+            delta = population::solveCorrection(linear, jacobian, physical.residual, prescribed,
+                                                allowReuse ? &rowScale : nullptr, reuse);
         } catch (const std::runtime_error& error) {
             if (!reuse) {
                 result.failureDiagnostics.failureReason = error.what();

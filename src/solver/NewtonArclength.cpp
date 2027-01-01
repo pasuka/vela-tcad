@@ -2,7 +2,7 @@
 #include "vela/equation/BvMethodsCoupledRuntime.h"
 #include "vela/solver/LinearSolver.h"
 #include "vela/numerics/ExpansionProductSum.h"
-#include "vela/solver/CompensatedPopulation.h"
+#include "CompensatedCorrection.h"
 #include "vela/numerics/WeightedSparseRows.h"
 #include "vela/equation/SplitDDRuntime.h"
 #include "vela/numerics/SplitContactVoltage.h"
@@ -513,10 +513,7 @@ DDSolution NewtonSolver::refineBvDensity(
         for (int i=n;i<3*n;++i) if(x[i]>0.)columns[i]=x[i];
         auto matrix=runtime.jacobian(x,bc,protectedStep && cfg_.populationDerivativeRecovery=="after_protection",&columns);
         protectedStep=false;
-        VectorXd rhs;
-        if (!population::equilibrateRows(matrix,physical.residual,rhs))
-            throw std::runtime_error("Invalid BVMethods refinement tangent");
-        const VectorXd step=linear.solve(matrix,rhs);
+        const VectorXd step = population::solveCorrection(linear, matrix, physical.residual);
         if (!step.allFinite()) throw std::runtime_error("Nonfinite density refinement step");
         for (int i=0;i<3*n;++i) {
             const auto value=population::correctedCoordinate(

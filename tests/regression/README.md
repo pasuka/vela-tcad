@@ -1096,7 +1096,7 @@ Use the same device mesh and original node IDs throughout.
   `var_before`, `rhs_before` (RHS1) and `direction` (SOL). Preserve
   the same order in both axes. Blocks 0, 2 and 3 represent potential,
   electrons and holes. Collapse the 11 identical circuit aliases to
-  block 1, node −1, verifying duplicate entries before retaining one.
+  block 1, node -1, verifying duplicate entries before retaining one.
 - The Vela directory contains `physical.mtx` and `vectors.csv` from
   `frozen_population`. Optionally supply the CSV from
   `newton_carrier_term_probe` with `solved_equation_terms` enabled for
